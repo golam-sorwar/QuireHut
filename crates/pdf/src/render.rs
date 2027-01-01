@@ -98,7 +98,11 @@ fn candidates() -> Vec<PathBuf> {
     }
     // Development checkouts only; release builds look beside the executable.
     if cfg!(debug_assertions) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium");
+        // A build for another processor is told while it is compiled where the engine for it is.
+        let root = option_env!("FF_PDFIUM_FOR_TESTS").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium"),
+            PathBuf::from,
+        );
         v.extend([root.join("lib").join(file), root.join("bin").join(file)]);
     }
     v

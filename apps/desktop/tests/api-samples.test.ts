@@ -100,6 +100,41 @@ describe('Sample data', () => {
     expect(field.choices).toEqual([]);
     w.unmount();
   });
+  it('adds the linked tables of an API description beside the others and keeps their links', async () => {
+    const w = mount(SampleData, { props: { project } });
+    await press(w, 'Create linked tables');
+    const field = (name: string, kind: string, reference: string | null = null) => ({
+      ...{ name, kind, reference, min: null, max: null, empty: 0, unique: false, choices: [] },
+    });
+    const found = {
+      definition: {
+        seed: 1,
+        tables: [
+          { name: 'customers', rows: 10, fields: [field('id', 'sequence')] },
+          { name: 'visits', rows: 10, fields: [field('customer', 'link', 'customers.id')] },
+        ],
+      },
+      links: 1,
+      leftOut: 2,
+    };
+    const call = vi.mocked(bridge.call).getMockImplementation()!;
+    let answer: () => unknown = () => found;
+    vi.mocked(bridge.call).mockImplementation((async (name: any, args: any) =>
+      args?.params?.description ? answer() : call(name, args)) as typeof bridge.call);
+    await press(w, 'Use API description');
+    expect(project.samples.tables.map((t) => t.name)).toEqual(['customers', 'orders', 'customers2', 'visits']);
+    expect(project.samples.tables[3]!.fields[0]!.reference).toBe('customers2.id');
+    expect(project.samples.tables[1]!.fields.find((f) => f.kind === 'link')?.reference).toBe('customers.id');
+    expect(w.text()).toContain('Added 2 tables with 1 link');
+    expect(w.text()).toContain('2 parts left out');
+    answer = () => {
+      throw new bridge.AppError({ code: 'invalidRequest', detail: 'Choose an OpenAPI 3 description.' });
+    };
+    await press(w, 'Use API description');
+    expect(project.samples.tables).toHaveLength(4);
+    expect(w.text()).toContain('Choose an OpenAPI 3 description.');
+    w.unmount();
+  });
   it('only uses CSV headings when chosen for that sample', async () => {
     const w = mount(SampleData, { props: { project } });
     await press(w, 'Use file structure');

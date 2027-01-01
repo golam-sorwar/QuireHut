@@ -3,6 +3,8 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Session } from '@/bindings/Session';
 import type { Place } from '@/notes/links/place';
 import type { DataTable } from '@/lib/data';
+import type { HandOffSize } from '@/bindings/HandOffSize';
+import type { HandOffTarget } from '@/bindings/HandOffTarget';
 
 export type Rows = () => string[][] | undefined | Promise<string[][] | undefined>;
 export interface Transfer {
@@ -34,7 +36,10 @@ export interface Transfer {
   picture?: () => Promise<string>;
   records?: () => (DataTable & { kinds?: string[][] }) | Promise<DataTable>;
   openSheet?: () => Promise<OpenedFile>;
-  mock?: () => void;
+  /** Gives the way to take it back, when there is one. */
+  mock?: () => void | (() => string | undefined);
+  /** How large the rows for the mock server are. */
+  mockSize?: HandOffSize;
   /** Looks for a table when the choices are shown, such as the one at the cursor. */
   findTable?: () => DataTable | undefined;
   /** Words of an open document. They can become a task, and there is no sense in sending them to a document again. */
@@ -51,8 +56,8 @@ export const labels = {
   api: 'API Studio',
   spreadsheet: 'Spreadsheet Studio',
   mock: 'Mock server',
-};
-export type Destination = keyof typeof labels;
+} as const satisfies Record<HandOffTarget, string>;
+export type Destination = HandOffTarget;
 export function destinations(
   input: Partial<
     Record<

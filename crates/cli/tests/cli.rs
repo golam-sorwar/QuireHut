@@ -1693,3 +1693,18 @@ fn mail_cli_rejects_nonlocal_hosts_and_only_clears_after_confirmation() {
         .success());
     server.join().unwrap();
 }
+
+#[test]
+fn a_dash_is_refused_as_the_place_for_results() {
+    let t = folder();
+    for args in [
+        &["resize", "--width", "300", "photo.jpg", "-o", "-"][..],
+        &["archive", "create", "photo.jpg", "--out", "-"],
+    ] {
+        let o = run(t.path(), args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(said.contains("standard output"), "{said}");
+        assert!(!t.path().join("-").exists());
+    }
+}

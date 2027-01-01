@@ -7,6 +7,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { nameOf, problem } from '../notebook';
 import { openLinked } from '../jump';
+import { fileOf, keepCopy, noOriginal } from './copy';
 import { decodeLink, label, type Place } from './place';
 import LinkedTable from './LinkedTable.vue';
 import { readTable, tableSource } from '@/lib/sendTo/linkedTable';
@@ -56,6 +57,7 @@ async function visit(index: number, raw: string, place: Place, find = false) {
     if (!(await props.save())) return;
     await nextTick();
     if (!current()) return;
+    if (place.copy) return await openLinked(place, props.note.id);
     const status = await call(find ? 'findPlace' : 'placeStatus', { id: place.id });
     if (!current()) return;
     if (status === 'found') await openLinked(place, props.note.id);
@@ -70,9 +72,30 @@ async function visit(index: number, raw: string, place: Place, find = false) {
               : ' has changed. Choose the original file to open this link.');
     }
   } catch (e) {
-    if (current()) error.value = problem(e);
+    if (!current()) return;
+    error.value = problem(e);
+    if (place.copy) repair.value = index;
   } finally {
     if (mine === serial) busy.value = false;
+  }
+}
+/** Puts a copy of the linked file beside the notes. The link opens that one from then on. */
+async function copyIn(index: number, raw: string, place: Place) {
+  if (busy.value) return;
+  reset();
+  const mine = serial;
+  let handle: string | undefined;
+  busy.value = true;
+  try {
+    handle = (await fileOf(place)).handle;
+    const copy = await keepCopy(handle);
+    if (props.note.links[index] === raw && !replace(index, raw, { ...place, copy }))
+      error.value = 'This link has no room for a copy. Link the file again.';
+  } catch (e) {
+    if (serial === mine) error.value = problem(e);
+  } finally {
+    if (handle) void call('forget', { handles: [handle] }).catch(() => {});
+    if (serial === mine) busy.value = false;
   }
 }
 /** Files whose words can stand in a note. A place inside a file only leads there. */
@@ -84,7 +107,7 @@ async function putText(raw: string, place: Place) {
   const mine = serial;
   busy.value = true;
   try {
-    const file = await call('openPlace', { id: place.id });
+    const file = await fileOf(place);
     if (serial === mine && props.note.links.includes(raw)) emit('text', file.handle);
   } catch (e) {
     if (serial === mine) error.value = problem(e);
@@ -93,16 +116,17 @@ async function putText(raw: string, place: Place) {
   }
 }
 function replace(index: number, raw: string, place: Place) {
-  if (props.note.links[index] !== raw) return;
+  if (props.note.links[index] !== raw) return false;
   const next = JSON.stringify({ version: 1, ...place });
   if (!decodeLink(next)) {
     error.value = 'This table is too large to link.';
-    return;
+    return false;
   }
   const links = props.note.links.slice();
   links[index] = next;
   emit('links', links);
   void nextTick().then(() => props.save());
+  return true;
 }
 function remove(index: number, raw: string) {
   if (props.note.links[index] !== raw) return;
@@ -213,18 +237,46 @@ async function applyReview() {
             place.cells.includes(':') ? 'Opens the selected range' : 'Opens the sheet at this cell'
           }}</span>
           <span class="muted" v-else-if="place.pages">{{ place.pages === 1 ? '1 page' : place.pages + ' pages' }}</span>
+          <span class="muted" v-if="place.copy">Copy in this notebook</span>
         </span>
         <span class="btn">Open</span>
       </button>
       <button v-if="readable(place)" type="button" class="btn quiet" :disabled="busy" @click="putText(raw, place)">
         Put the text in the note
       </button>
+      <button
+        v-if="!place.copy && !place.table"
+        type="button"
+        class="btn quiet"
+        title="The copy moves with the notes and goes into backups. The original stays where it is."
+        :disabled="busy"
+        @click="copyIn(index, raw, place)"
+      >
+        Copy into the notebook
+      </button>
       <LinkedTable v-if="place.table" :key="place.key" :place="place" :save="props.save" @apply="replace(index, raw, $event)" />
       <div v-if="repair === index" role="alert" class="row wrap repair">
         <p>{{ error }}</p>
-        <button class="btn" type="button" :disabled="busy" @click="visit(index, raw, place, true)">Find the file</button>
+        <button v-if="!place.copy" class="btn" type="button" :disabled="busy" @click="visit(index, raw, place, true)">
+          Find the file
+        </button>
+        <button
+          v-else-if="place.id !== noOriginal"
+          class="btn"
+          type="button"
+          :disabled="busy"
+          @click="replace(index, raw, { ...place, copy: undefined }) && reset()"
+        >
+          Use the original file
+        </button>
         <!-- A changed table can be trusted again only after its new cells are shown and confirmed. -->
-        <button v-if="place.cells" class="btn" type="button" :disabled="busy" @click="chooseUpdated(index, raw, place)">
+        <button
+          v-if="place.cells && !place.copy"
+          class="btn"
+          type="button"
+          :disabled="busy"
+          @click="chooseUpdated(index, raw, place)"
+        >
           Choose the updated file
         </button>
         <button class="btn quiet" type="button" :disabled="busy" @click="remove(index, raw)">

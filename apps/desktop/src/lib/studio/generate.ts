@@ -17,10 +17,31 @@ interface RecordField {
   wide: boolean;
   /** A whole number that does not fit in 64 bits. */
   long: boolean;
+  /** The most digits before and after the point. */
+  whole: number;
+  fraction: number;
+}
+
+/** The digits of a number before and after its point, with its exponent worked in. */
+function digitsOf(text: string): [whole: number, fraction: number] {
+  const [, before = '', after = '', power = '0'] = /^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text) ?? [];
+  const digits = (before + after).replace(/0+$/, '');
+  const leading = digits.length - digits.replace(/^0+/, '').length;
+  const point = before.length + Number(power);
+  return digits ? [Math.max(0, point - leading), Math.max(0, digits.length - point)] : [0, 0];
 }
 
 function fieldOf(name: string, values: (JsonNode | undefined)[]): RecordField {
-  const field: RecordField = { name, missing: false, empty: false, kinds: new Set(), wide: false, long: false };
+  const field: RecordField = {
+    name,
+    missing: false,
+    empty: false,
+    kinds: new Set(),
+    wide: false,
+    long: false,
+    whole: 0,
+    fraction: 0,
+  };
   for (const value of values) {
     if (!value) field.missing = true;
     else if (value.kind === 'null') field.empty = true;
@@ -28,12 +49,30 @@ function fieldOf(name: string, values: (JsonNode | undefined)[]): RecordField {
     else if (value.kind !== 'number') field.kinds.add(value.kind);
     else if (/^-?\d+$/.test(value.text)) {
       field.kinds.add('int');
+      field.whole = Math.max(field.whole, digitsOf(value.text)[0]);
       const range = integerRange(value.text);
       field.wide ||= range !== 'safe';
       field.long ||= range === 'large';
-    } else field.kinds.add('float');
+    } else {
+      const [whole, fraction] = digitsOf(value.text);
+      field.kinds.add('float');
+      field.whole = Math.max(field.whole, whole);
+      field.fraction = Math.max(field.fraction, fraction);
+    }
   }
   return field;
+}
+
+/** A column for numbers that are not all 64-bit integers. A plain NUMERIC holds only ten whole digits in MySQL. */
+function sqlNumeric(field: RecordField, dialect: string): string {
+  if (dialect === 'SQLite' && field.long) return 'TEXT';
+  if (dialect !== 'MySQL') return 'NUMERIC';
+  // A DOUBLE rounds whole numbers over 53 bits.
+  if (!field.wide) return 'DOUBLE';
+  if (!field.kinds.has('float')) return field.whole > 65 ? 'TEXT' : 'DECIMAL(65, 0)';
+  // MySQL holds 65 digits, of which up to 30 come after the point.
+  const places = Math.min(30, 65 - field.whole);
+  return places < field.fraction || places < 0 ? 'TEXT' : `DECIMAL(65, ${places})`;
 }
 
 /** A name that may be used as it is, once, in the generated language. */
@@ -129,9 +168,15 @@ function phpType(field: RecordField): string {
 
 const sqlText = (text: string) => `'${text.replace(/'/g, "''")}'`;
 
-function sqlValue(value: JsonNode | undefined): string {
+function sqlValue(value: JsonNode | undefined, dialect: string, asText = false): string {
   if (!value || value.kind === 'null') return 'NULL';
-  if (value.kind === 'number') return value.text;
+  // MySQL would round a longer number before it reaches a text column.
+  if (asText && value.kind === 'number') return sqlText(value.text);
+  // SQLite reads a longer integer as a floating point number, so its digits go in as text.
+  if (value.kind === 'number')
+    return dialect === 'SQLite' && /^-?\d+$/.test(value.text) && integerRange(value.text) === 'large'
+      ? sqlText(value.text)
+      : value.text;
   if (value.kind === 'boolean') return value.value ? 'TRUE' : 'FALSE';
   return sqlText(value.kind === 'string' ? value.value : compactJson(value));
 }
@@ -328,7 +373,7 @@ export function generateCodeFromJson(
     const used = new Set<string>();
     const props = fields.map((f) => ({ f, name: identifier(casing(f.name), /[^A-Za-z0-9_]/g, PHP_RESERVED, used) }));
     const key = (s: string) => "'" + s.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'";
-    if (fields.some((f) => f.name.includes('\0'))) return refuse('PHP property keys cannot contain a null byte here.');
+    if (fields.some((f) => /\0|\p{Cs}/u.test(f.name))) return refuse('PHP property keys cannot contain a null byte here.');
     const args = props.map(({ name, f }) => {
       const child = models.get(f.name);
       const type = child && !child.array ? (f.empty || f.missing ? '?' : '') + child.name : phpType(f);
@@ -372,30 +417,33 @@ export function generateCodeFromJson(
   // SQL INSERT, with the quoting of the SQL standard.
   if (fields.some((f) => !f.name || f.name.includes('\0'))) return refuse('A field name can’t be used as an SQL column.');
   if (typeName.includes('\0')) return refuse('An SQL table name cannot contain a null character.');
+  if (options.dialect !== 'PostgreSQL' && new Set(fields.map((f) => f.name.toLowerCase())).size < fields.length)
+    return refuse(`Two fields differ only in upper and lower case. ${options.dialect} cannot hold both.`);
   // Keep the existing lowercase convention for ordinary names. Preserve quoted identifiers verbatim.
   const table = sqlName(/^[A-Za-z_][A-Za-z0-9_]*$/.test(typeName) ? typeName.toLowerCase() : typeName || 'recorditem');
   const columns = fields.map((f) => sqlName(f.name)).join(', ');
   const statements: string[] = [];
+  const numeric = (f: RecordField) => f.kinds.size > 0 && [...f.kinds].every((k) => k === 'int' || k === 'float');
+  const texts = fields.map((f) => options.dialect === 'MySQL' && numeric(f) && sqlNumeric(f, 'MySQL') === 'TEXT');
   if ((columns.length + table.length + 28) * records.length > 8000000) return refuse('These SQL statements are too large.');
   if (options.sql !== 'Insert') {
     if (options.primary && !names.has(options.primary)) return refuse('Choose an existing primary key.');
     const definitions = fields.map((f) => {
       const all = [...f.kinds];
-      const type =
-        all.length && all.every((k) => k === 'int' || k === 'float')
-          ? f.kinds.has('float') || f.long
-            ? 'NUMERIC'
-            : 'BIGINT'
-          : all.length === 1 && all[0] === 'bool'
-            ? 'BOOLEAN'
-            : 'TEXT';
+      const type = numeric(f)
+        ? f.kinds.has('float') || f.long
+          ? sqlNumeric(f, options.dialect)
+          : 'BIGINT'
+        : all.length === 1 && all[0] === 'bool'
+          ? 'BOOLEAN'
+          : 'TEXT';
       return '  ' + sqlName(f.name) + ' ' + type + (f.name === options.primary ? ' PRIMARY KEY' : '');
     });
     statements.push('CREATE TABLE ' + table + ' (\n' + definitions.join(',\n') + '\n);');
   }
   if (options.sql !== 'Create')
     for (const record of records) {
-      const values = fields.map((f) => sqlValue(record.get(f.name)));
+      const values = fields.map((f, i) => sqlValue(record.get(f.name), options.dialect, texts[i]));
       if (values.some((v) => v.includes('\0'))) return refuse('A value holds a null character, which SQL text can’t carry.');
       statements.push(`INSERT INTO ${table} (${columns}) VALUES (${values.join(', ')});`);
     }

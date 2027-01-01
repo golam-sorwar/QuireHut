@@ -65,14 +65,60 @@ it('never widens an out-of-range integer to floating point', () => {
   expect(sample('Rust', '[{"m":9007199254740993},{"m":1.5}]').error).toContain('integer');
 });
 
-it('prevents untyped values from silently rounding large IDs in mixed lists and unexpanded objects', () => {
-  for (const target of ['Rust', 'Go', 'Kotlin']) {
+it('keeps untyped large IDs as written in mixed lists and unexpanded objects', () => {
+  for (const [target, exact] of [
+    ['Rust', 'Box<serde_json::value::RawValue>'],
+    ['Go', 'json.RawMessage'],
+    ['Kotlin', 'com.google.gson.JsonElement'],
+  ] as const) {
     const id = target === 'Rust' ? '1234567890123456789012345' : '9007199254740993';
-    expect(sample(target, `{"ids":[${id},"sample"]}`).error, target).toContain('integer');
-    expect(sample(target, `{"data":{"ids":[${id}]}}`, false).error, target).toContain('integer');
-    expect(sample(target, '{"ids":[9007199254740991,"sample"]}').error, target).toBe('');
+    expect(sample(target, `{"ids":[${id},"sample"]}`).output, target).toContain(exact);
+    expect(sample(target, `{"data":{"ids":[${id}]}}`, false).output, target).toContain(exact);
+    expect(sample(target, '{"ids":[9007199254740991,"sample"]}').output, target).not.toContain(exact);
   }
-  expect(sample('Rust', '{"ids":[9223372036854775807,"sample"]}').error).toBe('');
+  expect(sample('Rust', '{"ids":[9223372036854775807,"sample"]}').output).not.toContain('RawValue');
+  const swift = sample('Swift', '{"ids":[1234567890123456789012345,"sample"]}');
+  expect(swift.output).toContain('let ids: [JSONValue]');
+  expect(swift.output).toContain('case number(Decimal)');
+  expect(sample('Swift', `{"ids":[${'9'.repeat(39)},"sample"]}`).error).toContain('38 digits');
+});
+
+it('writes long integers so that SQLite and MySQL keep every digit', () => {
+  const made = (dialect: string, source: string) =>
+    processDocument({
+      mode: 'Generate Code',
+      source,
+      secondary: '',
+      options: { ...defaults, target: 'SQL INSERT', sql: 'Both', dialect },
+    });
+  const sql = (dialect: string) => made(dialect, '[{"id":1234567890123456789012345,"n":1.5},{"id":5,"n":2}]').output;
+  expect(made('SQLite', '{"id":1,"ID":2}').error).toContain('upper and lower case');
+  expect(made('PostgreSQL', '{"id":1,"ID":2}').error).toBe('');
+  expect(sql('SQLite')).toMatch(/"id" TEXT[\s\S]*VALUES \('1234567890123456789012345', 1\.5\)/);
+  expect(sql('MySQL')).toMatch(/\x60id\x60 DECIMAL\(65, 0\),\s+\x60n\x60 DOUBLE/);
+  expect(made('MySQL', '[{"id":9007199254740993},{"id":1.5}]').output).toContain('`id` DECIMAL(65, 30)');
+  // MySQL holds 65 digits, of which 30 can come after the point. Above that the digits are kept as text.
+  const long = '1'.repeat(70);
+  expect(made('MySQL', `{"id":${long}}`).output).toMatch(new RegExp(`\x60id\x60 TEXT[\\s\\S]*VALUES \\('${long}'\\)`));
+  const forty = '2'.repeat(40);
+  expect(made('MySQL', `[{"id":${forty}},{"id":1.5}]`).output).toMatch(
+    new RegExp(`\x60id\x60 DECIMAL\\(65, 25\\)[\\s\\S]*VALUES \\(${forty}\\)`),
+  );
+  const deep = '0.' + '3'.repeat(28);
+  expect(made('MySQL', `[{"id":${forty}},{"id":${deep}},{"id":2e-3}]`).output).toMatch(
+    new RegExp(`\x60id\x60 TEXT[\\s\\S]*\\('${deep}'\\)[\\s\\S]*\\('2e-3'\\)`),
+  );
+  expect(sql('PostgreSQL')).toMatch(/"id" NUMERIC[\s\S]*VALUES \(1234567890123456789012345, 1\.5\)/);
+});
+
+it('gives Kotlin fields that differ only in their first letter, and class members, names of their own', () => {
+  const kotlin = sample('Kotlin', '{"name":1,"Name":2,"Class":3}').output;
+  expect(kotlin).toContain('val Name_1: Long');
+  expect(kotlin).toContain('val Class_2: Long');
+  expect(sample('C#', '{"ToString":1}').output).toContain('long Field_ToString');
+  const wide = (n: number) => '{' + Array.from({ length: n }, (_, i) => `"f${i}":1`).join(',') + '}';
+  expect(sample('Kotlin', wide(120)).error).toBe('');
+  expect(sample('Kotlin', wide(130)).error).toContain('Kotlin');
 });
 
 it('distinguishes null items from a missing list and keeps exact integer element types', () => {

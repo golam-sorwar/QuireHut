@@ -961,14 +961,14 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
                     }
                 }
                 let rb = row_box(&rows[ri]);
-                for i in 0..list.len() {
+                for (i, item) in list.iter().enumerate() {
                     if taken.contains(&i) || extra.contains(&i) {
                         continue;
                     }
-                    if !matches!(list[i].0, Item::Shape(_)) {
+                    if !matches!(item.0, Item::Shape(_)) {
                         continue;
                     }
-                    let q = list[i].1;
+                    let q = item.1;
                     let y_overlap = q[3] > rb[1] - 0.5 && q[1] < rb[3] + 0.5;
                     let x_overlap = q[0] < rb[2] + 1.0 && q[2] > rb[0] - 1.0;
                     if y_overlap && x_overlap {

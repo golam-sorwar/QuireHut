@@ -112,11 +112,9 @@ it('says what went wrong: no answer, a failed check, or that a person cancelled'
   expect(problems().at(-1)).toBeTruthy();
   expect(session.log.lines.value.at(-1)!.status).toBeUndefined();
 
-  session.project.value.checks = [
-    [
-      { kind: 'status', field: '', value: '201' },
-      { kind: 'time', field: '', value: '500' },
-    ],
+  session.request.value.checks = [
+    { kind: 'status', field: '', value: '201' },
+    { kind: 'time', field: '', value: '500' },
   ];
   send.mockResolvedValueOnce(reply);
   await sending.send();

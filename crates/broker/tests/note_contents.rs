@@ -1,4 +1,5 @@
 //! A file dropped on a note goes through the real worker and comes back as text with pictures of the notebook.
+mod built;
 use ff_broker::{Broker, Event, Places, Reply, Shell};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
@@ -42,10 +43,7 @@ fn call(broker: &Arc<Broker>, command: Value) -> Result<Value> {
 
 #[test]
 fn a_dropped_file_becomes_text_for_the_open_note_and_makes_no_note() {
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
-    assert!(worker.is_file(), "build ff-worker first");
+    let worker = built::worker();
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().canonicalize().unwrap();
     fs::create_dir(dir.join("Notes")).unwrap();

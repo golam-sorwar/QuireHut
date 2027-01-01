@@ -29,7 +29,7 @@ fn postman_folders_and_checks_survive_but_script_text_and_tokens_never_reach_the
     assert_eq!(p["requests"].as_array().unwrap().len(), 200);
     assert_eq!(p["folders"][199], json!(["Books", "New"]));
     assert_eq!(
-        p["checks"][0],
+        p["requests"][0]["checks"],
         json!([{"kind":"status","field":"","value":"201"},{"kind":"equals","field":"id","value":"1"},{"kind":"time","field":"","value":"499"}])
     );
     assert_eq!(p["requests"][1]["body"], "{\"id\":1}");
@@ -199,7 +199,7 @@ fn rejects_duplicate_keys_excessive_depth_and_untrusted_script_values() {
         r#"{"item":[{"request":"http://localhost","event":[{"listen":"test","script":{"exec":["pm.test('Created', function () { pm.response.to.have.status(201); });","pm.expect(pm.response.json().token).to.eql('synthetic-only');"]}}]}]}"#,
     );
     assert_eq!(
-        p["project"]["checks"][0],
+        p["project"]["requests"][0]["checks"],
         json!([{"kind":"status","field":"","value":"201"}])
     );
     assert_eq!(p["skippedScripts"], 1);

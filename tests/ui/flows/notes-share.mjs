@@ -122,8 +122,9 @@ export default async function notesShare({ page, view, home, answer, drop, shot 
     `import sys, pathlib, zipfile
 folder = pathlib.Path(sys.argv[2])
 with zipfile.ZipFile(sys.argv[1]) as z:
-    assert sorted(z.namelist()) == ['Garden.md', 'More.md', 'Shopping.md', 'assets/' + sys.argv[3]]
-    for name in z.namelist():
+    names = ['Garden.md', 'More.md', 'Shopping.md', 'assets/' + sys.argv[3]]
+    assert sorted(z.namelist()) == sorted(names + ['contents.json'])
+    for name in names:
         assert z.read(name) == (folder / name).read_bytes()`,
     zip,
     folder,

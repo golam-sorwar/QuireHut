@@ -10,7 +10,8 @@
 // invisible on Linux. The standard library of another system is enough to read a crate written in Rust alone.
 // These crates build for macOS and Windows here without the SDK or the C libraries of that system:
 //   ff-core, ff-resize, ff-translate, ff-export, ff-jobs
-// The others compile C libraries (libdeflate, SQLite, libwebp, mozjpeg) or Objective-C, and need that system.
+// The others compile C libraries (libdeflate, SQLite, libwebp, mozjpeg) or Objective-C. Those need the compiler and
+// headers of that system, which scripts/platforms.mjs uses where they are installed.
 // A pass here does not replace the Clippy steps of the ci workflow, which read every crate on each system.
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -45,6 +46,8 @@ for (const key of Object.keys(env)) {
   delete env[key];
 }
 env.CARGO_TARGET_DIR = targetDir;
+// Nobody works in this folder, so the results for the next small change would only take room.
+env.CARGO_INCREMENTAL = '0';
 const portable = ['ff-core', 'ff-resize', 'ff-translate', 'ff-export', 'ff-jobs'];
 // The systems that CI lints: Linux and Windows in the lint job, the Mac in its test job.
 const systems = [

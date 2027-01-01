@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod hdr;
 pub mod heic;
 pub mod jpeg;
+pub mod marks;
 pub mod mask;
 pub mod metadata;
 pub mod network;
@@ -26,7 +27,7 @@ mod system;
 pub mod tidy;
 pub mod visual_diff;
 
-use ff_core::{ColourPolicy, MetadataPolicy, Operation, OrientMode, OutputFacts, Result, Warning};
+use ff_core::{ColourPolicy, MetadataPolicy, Operation, OrientMode, OutputFacts, Result, ShapeKind, Warning};
 use image::DynamicImage;
 
 /// Default ceiling for live decoded buffers in one worker.
@@ -170,7 +171,13 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
             }
         },
         Operation::TextOverlay { .. } => overlay::text(pic, op),
+        Operation::ShapeOverlay {
+            kind:
+                ShapeKind::Highlight | ShapeKind::Step | ShapeKind::Callout | ShapeKind::Spotlight | ShapeKind::Magnify,
+            ..
+        } => crate::marks::shape(pic, op),
         Operation::ShapeOverlay { .. } => overlay::shape(pic, op),
+        Operation::Frame { .. } => crate::marks::frame(pic, op),
         Operation::StraightenPage { corners } => scan::straighten(pic, corners.as_deref()),
         Operation::CleanPage { look } => scan::clean(pic, *look),
         Operation::TidyPage {

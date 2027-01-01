@@ -442,6 +442,45 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
     (first, second)
 }
 type Plan = Vec<(String, Vec<Operation>)>;
+/// The rows of a sheet that are hidden after these steps, or nothing when they hide and show none. The steps run on a
+/// sheet with the same rows and no cells.
+pub(super) fn hidden_rows(src: &str, steps: &[Operation]) -> Result<Option<HashSet<usize>>> {
+    use Operation::*;
+    let of_rows = |op: &&Operation| {
+        matches!(
+            op,
+            HideRow { .. } | UnhideRow { .. } | Fold { rows: true, .. } | Group { rows: true, .. }
+        )
+    };
+    if !steps.iter().any(|op| of_rows(&op)) || steps.iter().any(is_movement) {
+        return Ok(None);
+    }
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let mut now = opening(src, root, &[])?;
+    for part in root.children().filter(|c| c.is("sheetPr") || c.is("sheetFormatPr")) {
+        now.push_str(&src[part.range()]);
+    }
+    now.push_str("<sheetData>");
+    for row in root.kids("sheetData").flat_map(|d| d.kids("row")) {
+        now.push_str(&opening(src, row, &[])?);
+        now.push_str("</row>");
+    }
+    now.push_str("</sheetData></worksheet>");
+    for step in steps.iter().filter(of_rows) {
+        now = layout(&now, step, "")?.ok_or_else(unsupported)?.0;
+    }
+    let doc = tree(&now)?;
+    let mut rows = HashSet::new();
+    let mut at = 0;
+    for row in doc.root_element().kids("sheetData").flat_map(|d| d.kids("row")) {
+        at = row_number(row, at)?;
+        if row.at("hidden").is_some_and(crate::builtin::pack::on) {
+            rows.insert(at);
+        }
+    }
+    Ok(Some(rows))
+}
 /// The cells of each sheet whose formulas changed with the layout.
 type Rewritten = HashMap<String, HashSet<Coord>>;
 /// The name a sheet ends up with, when these steps give it another one.
@@ -1109,6 +1148,8 @@ pub(super) fn apply(
     let mut reorder = false;
     let mut defined: Vec<(String, String, bool, Option<String>)> = Vec::new();
     let mut calculated: Option<bool> = None;
+    // Each sheet that was copied, its copy, and how many of the names above were there by then.
+    let mut copied: Vec<(String, String, usize)> = Vec::new();
     let mut names = Vec::new();
     for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
         names.push((node, node.words()));
@@ -1535,6 +1576,7 @@ pub(super) fn apply(
                         }) {
                             return Err(unsupported());
                         }
+                        copied.push((sheet.clone(), name.clone(), defined.len()));
                         src
                     } else {
                         // The same empty grid as in a new workbook, so there are cells to write in.
@@ -1646,9 +1688,12 @@ pub(super) fn apply(
         changes.push((group.range(), listed));
         changed.insert(INDEX.into(), patch(&index, changes)?);
     }
-    if !defined.is_empty() {
-        let list: Vec<_> = defined
-            .into_iter()
+    let mut ready = 0;
+    let ends = copied.iter().map(|(from, to, at)| (*at, Some((from, to))));
+    for (end, copy) in ends.chain([(defined.len(), None)]) {
+        let list: Vec<_> = defined[std::mem::replace(&mut ready, end)..end]
+            .iter()
+            .cloned()
             .filter_map(|(sheet, name, local, target)| {
                 let title = titles.get(&sheet)?;
                 let quoted = page::quoted(title);
@@ -1660,8 +1705,17 @@ pub(super) fn apply(
                 Some(page::Name { name, sheet, target })
             })
             .collect();
-        let index = changed.get(INDEX).ok_or_else(unsupported)?;
-        changed.insert(INDEX.into(), page::define(index, &list)?);
+        if !list.is_empty() {
+            let index = changed.get(INDEX).ok_or_else(unsupported)?;
+            changed.insert(INDEX.into(), page::define(index, &list)?);
+        }
+        if let Some((from, to)) = copy {
+            let from = titles.get(from).ok_or_else(unsupported)?;
+            let index = changed.get(INDEX).ok_or_else(unsupported)?;
+            if let Some(next) = page::copy_names(index, from, to)? {
+                changed.insert(INDEX.into(), next);
+            }
+        }
     }
     if let Some(manual) = calculated {
         let index = changed.get(INDEX).ok_or_else(unsupported)?;

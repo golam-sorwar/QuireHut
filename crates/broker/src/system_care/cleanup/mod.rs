@@ -47,6 +47,9 @@ const COPY_LIMIT: u64 = 16 << 30;
 /// Both sides are read, so this is 32 GiB of extra copies.
 const MAX_COPY_BYTES: u64 = 64 << 30;
 const COPY_LIFETIME: Duration = Duration::from_secs(300);
+/// A Stop can overtake the change it is meant for. One that is older than this was for an earlier change.
+const EARLY_STOP: Duration = Duration::from_secs(3);
+const DAY_MS: u64 = 86_400_000;
 
 fn changed() -> FfError {
     FfError::InputChanged
@@ -116,6 +119,40 @@ struct CareSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     returns: Option<String>,
+    /// What was found here and stays, with the reason. A bounded list, the largest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<CareExcluded>>", optional)]
+    excluded: Vec<CareExcluded>,
+}
+
+/// One folder that was found but is not offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub(super) struct CareExcluded {
+    name: String,
+    reason: CareReason,
+    /// What was counted before the check ended. A lower bound when the reason is `large`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub(super) enum CareReason {
+    /// It holds a key, a certificate, an environment file or a repository.
+    Private,
+    /// It has more entries than one check reads.
+    Large,
+    /// Someone worked on it lately.
+    Recent,
+    /// The system refused access to a part of it.
+    Denied,
+    /// Git keeps files of it, or does not ignore it.
+    Tracked,
+    /// A part of it could not be read or is not an ordinary file.
+    Unreadable,
 }
 
 #[derive(Default, Serialize, TS)]
@@ -167,6 +204,10 @@ struct CareItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     open: Option<Vec<CareProgram>>,
+    /// The automatic release would free this kind of item, if the person turned it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    releases: Option<bool>,
 }
 
 #[derive(Serialize, TS)]
@@ -190,9 +231,15 @@ struct CareBatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     project: Option<bool>,
+    /// When the automatic release frees the items that have `releases`. Absent when it never does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    expires: Option<u64>,
     items: Vec<CareItem>,
 }
 
+/// The free space is read from the drive that holds Recovery. It is never a sum of file sizes, and other
+/// programs change it too.
 #[derive(Serialize, TS)]
 #[ts(export)]
 pub(crate) struct CareResult {
@@ -207,6 +254,28 @@ pub(crate) struct CareResult {
     #[ts(optional)]
     available_after: Option<u64>,
     outcomes: Vec<CareOutcome>,
+}
+
+impl CareResult {
+    fn unchanged(outcomes: Vec<CareOutcome>) -> Self {
+        Self {
+            batch: String::new(),
+            outcomes,
+            available_change: None,
+            available_before: None,
+            available_after: None,
+        }
+    }
+
+    fn measured(batch: &str, outcomes: Vec<CareOutcome>, before: Option<u64>, after: Option<u64>) -> Self {
+        Self {
+            batch: batch.into(),
+            outcomes,
+            available_before: before,
+            available_after: after,
+            available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
+        }
+    }
 }
 
 #[derive(Serialize, TS)]
@@ -418,7 +487,12 @@ impl Pick {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |t| t.as_millis() as u64),
             open: None,
+            releases: self.releases().then_some(true),
         }
+    }
+
+    fn releases(&self) -> bool {
+        self.keeper.is_none() && catalog::released_later(self)
     }
 
     fn held(&self, root: &Root) -> Result<Target> {
@@ -462,6 +536,30 @@ struct Receipt {
     picks: Vec<Pick>,
 }
 
+/// What `receipt.json` holds.
+#[derive(Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    receipt: Receipt,
+    /// When the files moved. Versions up to 1.5 know only `when` and release by their own setting, whatever the
+    /// person was told here. They leave a group without a time alone, so `when` is 0 beside this.
+    #[serde(default)]
+    moved: Option<u64>,
+    /// The days after which the automatic release may free this group, as the person was told at the move.
+    /// Absent when it was off then. Turning it on or changing the days later never adds or shortens this.
+    #[serde(default)]
+    release: Option<u32>,
+}
+
+impl Record {
+    /// Absent for a record without a believable time or term, which then stays until the person acts.
+    fn expires(&self) -> Option<u64> {
+        let days = self.release.filter(|days| matches!(days, 7 | 30))?;
+        let when = self.receipt.when;
+        (when != 0).then(|| when.saturating_add(u64::from(days) * DAY_MS))
+    }
+}
+
 /// Finder writes this file into a folder it shows.
 const VIEW_NOTE: &str = ".DS_Store";
 
@@ -475,8 +573,30 @@ pub(crate) struct Cleanup {
     idle: Mutex<HashMap<CareProgram, (Instant, Processes)>>,
     /// How many held caches the automatic release freed.
     released: AtomicUsize,
-    /// Ends the comparison of large copies. What was not compared stays in place.
+    /// Ends the running change before its next item, and the comparison of large copies.
     stop: AtomicBool,
+    gate: Mutex<Gate>,
+}
+
+/// Tells a Stop for the running change from one that arrived before its change.
+#[derive(Default)]
+struct Gate {
+    /// The plan or batch of the change that runs now.
+    running: Option<String>,
+    /// When it came, and the plan or batch of the change that it is for.
+    early: Option<(Instant, String)>,
+}
+
+/// One change to held or chosen files. Only the holder of `Cleanup::change` may begin one.
+struct Running<'a>(&'a Cleanup);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        // A Stop for this change must not reach the next one.
+        let mut gate = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.running = None;
+        self.0.stop.store(false, Relaxed);
+    }
 }
 
 // Permission is sampled after the generation. A rapid opt-out and opt-in
@@ -647,13 +767,10 @@ impl Cleanup {
                 _ => outcome(p, "waiting"),
             })
             .collect();
-        outcomes.iter().any(|o| o.status == "ask").then(|| CareResult {
-            batch: String::new(),
-            outcomes,
-            available_change: None,
-            available_before: None,
-            available_after: None,
-        })
+        outcomes
+            .iter()
+            .any(|o| o.status == "ask")
+            .then(|| CareResult::unchanged(outcomes))
     }
 
     fn permit(&self) -> Permit<'_> {
@@ -824,7 +941,7 @@ impl Cleanup {
 
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
-        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _running = self.begin(plan);
         let grant = self.permit();
         if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
             return Err(invalid());
@@ -839,6 +956,10 @@ impl Cleanup {
             return Err(invalid());
         }
         let selected = checked_selection(&items, &p.picks)?;
+        if self.stopped() {
+            let chosen = p.picks.iter().filter(|p| selected.contains(p.id.as_str()));
+            return Ok(CareResult::unchanged(chosen.map(|p| outcome(p, "stopped")).collect()));
+        }
         if let Some(question) = self.question(p.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
             // The review stays open for the answer.
             grant.run(|| {
@@ -868,10 +989,14 @@ impl Cleanup {
             return Err(changed());
         }
         grant.check()?;
+        let before = super::free(&root.path);
         let batch = ff_jobs::id();
+        let release = broker.care_release_days().filter(|_| picks.iter().any(Pick::releases));
         let receipt = Receipt { when: now(), picks };
-        let dir = journal(&root, &batch, &receipt)?;
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let dir = record(&root, &batch, &receipt, release)?;
+        #[cfg(test)]
+        move_file::pass("receipt");
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         let mut outcomes = Vec::with_capacity(receipt.picks.len());
         let mut touched_parents = HashSet::new();
         for p in &receipt.picks {
@@ -921,14 +1046,12 @@ impl Cleanup {
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
                 outcome(p, "unverified")
+            } else if self.stopped() {
+                outcome(p, "stopped")
             } else {
                 left_alone(&mut rules, p)
             };
-            broker.shell.emit(crate::Event::CareProgress {
-                item: p.id.clone(),
-                status: end.status.clone(),
-            });
-            outcomes.push(end);
+            tell(broker, &mut outcomes, end);
         }
         // The receipt was synced before the first move; sync each touched folder once at the end.
         if !touched_parents.is_empty() {
@@ -938,22 +1061,34 @@ impl Cleanup {
             }
         }
         tidy(&dir);
-        Ok(CareResult {
-            batch,
-            outcomes,
-            available_change: None,
-            available_before: None,
-            available_after: None,
-        })
+        Ok(CareResult::measured(&batch, outcomes, before, super::free(&root.path)))
+    }
+
+    fn begin(&self, change: &str) -> Running<'_> {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let early = gate
+            .early
+            .take()
+            .is_some_and(|(at, of)| of == change && at.elapsed() < EARLY_STOP);
+        gate.running = Some(change.to_owned());
+        self.stop.store(early, Relaxed);
+        Running(self)
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+        self.stop.load(Relaxed)
     }
 
-    /// Moves already made stay made. Everything after this is skipped.
-    pub(crate) fn stop(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    /// What is done stays done. Every item after the current one stays where it is. The page sends the change
+    /// and the Stop separately, so a Stop that comes first counts for its own change that follows at once. One that
+    /// comes too late, while the change of another tab runs, leaves that one alone.
+    pub(crate) fn stop(&self, change: &str) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.running.as_deref() == Some(change) {
+            self.stop.store(true, Relaxed);
+        } else {
+            gate.early = Some((Instant::now(), change.to_owned()));
+        }
     }
 
     pub(crate) fn show_recovery(&self, broker: &Broker) -> Result<()> {
@@ -961,6 +1096,17 @@ impl Cleanup {
         root.check()?;
         broker.shell.reveal(&root.path)?;
         Ok(())
+    }
+
+    /// What is held, with a date only where the automatic release will act on it as things are now.
+    pub(crate) fn review(&self, broker: &Broker) -> Result<CareRecovery> {
+        let mut held = self.recovery(broker.config())?;
+        let on = broker.care_release_days().is_some();
+        for batch in &mut held.batches {
+            let goes = |item: &CareItem| item.releases.is_some() && !broker.care_ignored(&item.source);
+            batch.expires = batch.expires.filter(|_| on && batch.items.iter().any(goes));
+        }
+        Ok(held)
     }
 
     /// Lists what is held. Nothing is ever deleted here.
@@ -988,13 +1134,15 @@ impl Cleanup {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
-            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
-                // A crash can leave an empty folder. The next move clears it away.
-                if !fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+            let Ok((dir, record)) = read_record(&root, &batch) else {
+                // A crash can leave a folder without a record. The next move clears it away.
+                if unwritten(&e.path()).is_none() {
                     unavailable += 1;
                 }
                 continue;
             };
+            let expires = record.expires();
+            let receipt = record.receipt;
             let mut items = vec![];
             for p in &receipt.picks {
                 let held = p.held(&dir)?;
@@ -1032,6 +1180,7 @@ impl Cleanup {
                         .iter()
                         .all(|p| matches!(p.kind, Kind::Leftover | Kind::LeftoverBlock))
                         .then_some(true),
+                    expires,
                     items,
                 });
             }
@@ -1067,10 +1216,11 @@ impl Cleanup {
     ) -> Result<CareResult> {
         let discard = confirmation.is_some();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let _running = self.begin(batch);
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
-        let before = if discard { super::free(&root.path) } else { None };
+        let before = super::free(&root.path);
         if discard
             && receipt
                 .picks
@@ -1100,23 +1250,28 @@ impl Cleanup {
                 return Err(FfError::invalid("confirm removal"));
             }
         }
-        if discard {
+        if discard && !self.stopped() {
             if let Some(question) = self.question(receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
                 return Ok(question);
             }
         }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         let mut restored_parents = HashSet::new();
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
-                outcomes.push(outcome(p, "skipped"));
+                tell(broker, &mut outcomes, outcome(p, "skipped"));
+                continue;
+            }
+            if self.stopped() {
+                tell(broker, &mut outcomes, outcome(p, "stopped"));
                 continue;
             }
             // Going back is always possible: it never replaces a file.
             if discard && rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(left_alone(&mut rules, p));
+                let end = left_alone(&mut rules, p);
+                tell(broker, &mut outcomes, end);
                 continue;
             }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
@@ -1135,7 +1290,9 @@ impl Cleanup {
                 {
                     "discarded"
                 } else {
-                    "skipped"
+                    // A refused deletion leaves the file under its waiting name. Take it back at once.
+                    let _ = move_file::reconcile(&held);
+                    still_held(&held)
                 }
             } else if !broker.care_available(&p.target.path())
                 || !catalog::local(&p.target.parent.path)
@@ -1159,9 +1316,9 @@ impl Cleanup {
                 restored_parents.insert(p.target.parent.path.as_path());
                 "restored"
             } else {
-                "skipped"
+                still_held(&held)
             };
-            outcomes.push(outcome(p, status));
+            tell(broker, &mut outcomes, outcome(p, status));
         }
         if !restored_parents.is_empty() {
             let _ = move_file::sync(&dir.path);
@@ -1170,25 +1327,18 @@ impl Cleanup {
             }
         }
         tidy(&dir);
-        let after = if discard { super::free(&root.path) } else { None };
-        Ok(CareResult {
-            available_before: before,
-            available_after: after,
-            // The account's available space may change for unrelated reasons during a discard.
-            available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
-            batch: batch.into(),
-            outcomes,
-        })
+        Ok(CareResult::measured(batch, outcomes, before, super::free(&root.path)))
     }
 
     /// Move reviewed extra copies, app leftovers or project files from Recovery to the system Trash.
     /// Always re-verifies the retained original before moving a copy. Never empties Trash.
     pub(crate) fn trash(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
-        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _running = self.begin(batch);
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
+        let before = super::free(&root.path);
         if receipt.picks.iter().any(|p| !p.kind.trashable()) {
             return Err(invalid());
         }
@@ -1196,23 +1346,29 @@ impl Cleanup {
         // A build folder already left its project, so no build can be working with it.
         let in_use = |p: &Pick| p.kind != Kind::ProjectFolder;
         let chosen = receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()));
-        if let Some(question) = self.question(chosen.filter(|p| in_use(p))) {
-            return Ok(question);
+        if !self.stopped() {
+            if let Some(question) = self.question(chosen.filter(|p| in_use(p))) {
+                return Ok(question);
+            }
         }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
-                outcomes.push(outcome(p, "skipped"));
+                tell(broker, &mut outcomes, outcome(p, "skipped"));
+                continue;
+            }
+            if self.stopped() {
+                tell(broker, &mut outcomes, outcome(p, "stopped"));
                 continue;
             }
             if in_use(p) && rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(left_alone(&mut rules, p));
+                let end = left_alone(&mut rules, p);
+                tell(broker, &mut outcomes, end);
                 continue;
             }
-            let allowed = !self.stopped()
-                && !broker.care_ignored(&p.source)
+            let allowed = !broker.care_ignored(&p.source)
                 && !broker.care_reference(&p.target.path())
                 && if p.kind == Kind::Copy {
                     p.keeper.as_ref().is_some_and(|k| {
@@ -1225,7 +1381,12 @@ impl Cleanup {
                     true
                 };
             let status = if !allowed {
-                "skipped"
+                // A Stop during the comparison with the kept original is no finding about the copy.
+                if self.stopped() {
+                    "stopped"
+                } else {
+                    "skipped"
+                }
             } else if if p.kind.is_folder() {
                 move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
             } else {
@@ -1242,34 +1403,27 @@ impl Cleanup {
                 // Nothing changed here, so the system did not take it.
                 "untrashed"
             } else {
-                "skipped"
+                still_held(&held)
             };
-            outcomes.push(outcome(p, status));
+            tell(broker, &mut outcomes, outcome(p, status));
         }
         tidy(&dir);
-        Ok(CareResult {
-            available_before: None,
-            available_after: None,
-            available_change: None,
-            batch: batch.into(),
-            outcomes,
-        })
+        Ok(CareResult::measured(batch, outcomes, before, super::free(&root.path)))
     }
 
-    /// Release expired, rebuildable cache items held in Recovery when opted in (7 or 30 days).
-    /// Package downloads, thumbnails, copies, app leftovers and project files are never touched.
-    /// `now_ms` must come from a clock that can be believed.
-    pub(crate) fn release_expired(&self, broker: &Broker, days: u32, now_ms: u64) -> Result<usize> {
-        if !matches!(days, 7 | 30) {
-            return Err(invalid());
-        }
+    /// Release rebuildable cache items whose own record names a term that is over (7 or 30 days).
+    /// A record without one stays, and so do package downloads, thumbnails, copies, app leftovers and project
+    /// files. `now_ms` must come from a clock that can be believed.
+    /// It gives way before the next item when a permission goes, the setting is turned off or QuireHut closes.
+    pub(crate) fn release_expired(&self, broker: &Broker, now_ms: u64) -> Result<usize> {
+        let grant = self.permit();
+        let goes_on = || grant.check().is_ok() && broker.care_releasing();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         if matches!(broker.config().join("system-care").try_exists(), Ok(false)) {
             return Ok(0);
         }
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
-        let cutoff = now_ms.saturating_sub(u64::from(days) * 86_400_000);
         let mut released = 0;
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else { continue };
@@ -1277,18 +1431,21 @@ impl Cleanup {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
-            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
+            let Ok((dir, record)) = read_record(&root, &batch) else {
                 continue;
             };
-            // A group from the future has no known age.
-            if receipt.when == 0 || receipt.when > now_ms || receipt.when > cutoff {
+            // A group from the future has a date that is not over either.
+            if record.expires().is_none_or(|date| date > now_ms) {
                 continue;
             }
+            let receipt = record.receipt;
             // Nobody is there to ask, so an earlier answer does not count here.
             let mut rules = catalog::Rules::for_tools(catalog::Idle::new());
             for p in &receipt.picks {
-                if !catalog::released_later(p)
-                    || p.keeper.is_some()
+                if !goes_on() {
+                    break;
+                }
+                if !p.releases()
                     || broker.care_ignored(&p.source)
                     || broker.care_reference(&p.target.path())
                     || rules.tool_use(p) != ToolUse::Free
@@ -1306,6 +1463,8 @@ impl Cleanup {
                 };
                 if discarded {
                     released += 1;
+                } else {
+                    let _ = move_file::reconcile(&held);
                 }
             }
             tidy(&dir);
@@ -1363,25 +1522,72 @@ fn capacity(root: &Root, requested: usize) -> Result<()> {
     Ok(())
 }
 
+/// As an earlier version writes it, without a term.
+#[cfg(test)]
 fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
+    save(root, batch, &serde_json::to_vec(receipt).map_err(|_| invalid())?)
+}
+
+fn record(root: &Root, batch: &str, receipt: &Receipt, release: Option<u32>) -> Result<Root> {
+    #[derive(Serialize)]
+    struct Note<'a> {
+        when: u64,
+        picks: &'a [Pick],
+        moved: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        release: Option<u32>,
+    }
+    let note = Note {
+        when: 0,
+        picks: &receipt.picks,
+        moved: receipt.when,
+        release,
+    };
+    save(root, batch, &serde_json::to_vec(&note).map_err(|_| invalid())?)
+}
+
+fn save(root: &Root, batch: &str, data: &[u8]) -> Result<Root> {
     use std::io::Write;
-    let data = serde_json::to_vec(receipt).map_err(|_| invalid())?;
     if data.len() > MAX_RECEIPT {
         return Err(FfError::invalid("review fewer files together"));
     }
     let dir = new_directory(&root.path.join(batch))?;
     // A full disk, truncated write or replacement must fail before the first move.
-    settings::write_with(&dir.path.join("receipt.json"), |file| {
-        file.write_all(&data)?;
-        Ok(())
-    })?;
-    let (observed, saved) = read_receipt(root, batch)?;
-    if observed != dir || serde_json::to_vec(&saved).map_err(|_| invalid())? != data {
-        return Err(changed());
+    let written = (|| {
+        settings::write_with(&dir.path.join("receipt.json"), |file| {
+            file.write_all(data)?;
+            Ok(())
+        })?;
+        let (observed, _) = read_record(root, batch)?;
+        if observed != dir || fs::read(dir.path.join("receipt.json"))? != data {
+            return Err(changed());
+        }
+        move_file::sync(&dir.path)?;
+        move_file::sync(&root.path)
+    })();
+    if let Err(err) = written {
+        // Nothing moved yet, so an empty record would only count as a group that does not exist.
+        tidy(&dir);
+        return Err(err);
     }
-    move_file::sync(&dir.path)?;
-    move_file::sync(&root.path)?;
     Ok(dir)
+}
+
+fn tell(broker: &Broker, outcomes: &mut Vec<CareOutcome>, end: CareOutcome) {
+    broker.shell.emit(crate::Event::CareProgress {
+        item: end.id.clone().unwrap_or_default(),
+        status: end.status.clone(),
+    });
+    outcomes.push(end);
+}
+
+/// After a step that failed. Something that is no longer in Recovery is never called left in place.
+fn still_held(held: &Target) -> &'static str {
+    if matches!(fs::symlink_metadata(held.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        "unverified"
+    } else {
+        "skipped"
+    }
 }
 
 /// Why an item stays where it is, when the check just before the change refused it.
@@ -1453,6 +1659,9 @@ fn lock_vault(root: &Root) -> Result<Locked> {
     Locked::exclusive(f).ok_or_else(invalid)
 }
 fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
+    read_record(root, batch).map(|(dir, record)| (dir, record.receipt))
+}
+fn read_record(root: &Root, batch: &str) -> Result<(Root, Record)> {
     if !valid_id(batch) {
         return Err(invalid());
     }
@@ -1480,7 +1689,11 @@ fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
     if data.len() > MAX_RECEIPT || data.len() as u64 != meta.len() {
         return Err(invalid());
     }
-    let receipt: Receipt = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    let mut record: Record = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    if let Some(moved) = record.moved {
+        record.receipt.when = moved;
+    }
+    let receipt = &record.receipt;
     if receipt.picks.is_empty()
         || receipt.picks.iter().map(|p| &p.id).collect::<HashSet<_>>().len() != receipt.picks.len()
         || receipt.picks.len() > MAX_ITEMS
@@ -1494,7 +1707,20 @@ fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
     {
         return Err(invalid());
     }
-    Ok((dir, receipt))
+    Ok((dir, record))
+}
+/// The unfinished receipts of a folder that holds nothing else. Nothing moves before its receipt has its name,
+/// so such a folder never held a file of the person.
+fn unwritten(dir: &Path) -> Option<Vec<PathBuf>> {
+    fs::read_dir(dir)
+        .ok()?
+        .map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_prefix('.')?.strip_suffix(".tmp")?;
+            (valid_id(id) && entry.file_type().ok()?.is_file()).then(|| entry.path())
+        })
+        .collect()
 }
 // A crash can leave an empty directory or a journal before the first move.
 fn reconcile_empty(root: &Root) -> Result<()> {
@@ -1505,7 +1731,10 @@ fn reconcile_empty(root: &Root) -> Result<()> {
         }
         if let Ok((dir, _)) = read_receipt(root, &name) {
             tidy(&dir);
-        } else if fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+        } else if let Some(notes) = unwritten(&e.path()) {
+            for note in notes {
+                let _ = fs::remove_file(note);
+            }
             let _ = fs::remove_dir(e.path());
         }
     }
@@ -1556,948 +1785,4 @@ impl Drop for Starting {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn revocation_blocks_late_scan_publication_and_private_probe_results() {
-        let cleanup = Cleanup::default();
-        let before = cleanup.permit();
-        assert!(matches!(
-            cleanup.checked(|| {
-                cleanup.revoke();
-                Ok(123)
-            }),
-            Err(FfError::Cancelled)
-        ));
-        let scan = || catalog::Scan {
-            picks: vec![],
-            sources: vec![],
-            skipped: 0,
-            limited: false,
-        };
-        assert!(matches!(before.publish(scan()), Err(FfError::Cancelled)));
-        assert!(cleanup.permit().publish(scan()).is_ok());
-        assert!(before.run(|| -> Result<()> { panic!("revoked move") }).is_err());
-        for kind in [Kind::Firefox, Kind::Chromium, Kind::Script, Kind::Leftover] {
-            assert!(protected_source(kind));
-        }
-        assert!(!protected_source(Kind::Npm));
-    }
-
-    #[test]
-    fn a_lock_ends_on_every_way_out_while_another_program_is_being_started() {
-        let home = tempfile::tempdir().unwrap();
-        let root = vault(home.path(), true).unwrap();
-        for way in ["finished", "error", "cancelled", "panic"] {
-            let mut other = None;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-                let lock = lock_vault(&root)?;
-                other = Some(starting(&lock));
-                assert!(lock_vault(&root).is_err(), "the work under it still goes on");
-                match way {
-                    "finished" => Ok(()),
-                    "error" => Err(changed()),
-                    "cancelled" => Err(FfError::Cancelled),
-                    _ => panic!("a made-up fault"),
-                }
-            }));
-            assert_eq!(matches!(result, Ok(Ok(()))), way == "finished");
-            assert!(other.as_mut().unwrap().runs());
-            assert!(lock_vault(&root).is_ok(), "{way}");
-        }
-    }
-
-    #[test]
-    fn thousands_of_selected_objects_share_one_restartable_record() {
-        let home = tempfile::tempdir().unwrap();
-        let base = home.path().canonicalize().unwrap();
-        let cache = base.join("cache");
-        fs::create_dir(&cache).unwrap();
-        for n in 0_u32..2048 {
-            let mut item = File::create_new(cache.join(format!("{n:016x}_0"))).unwrap();
-            std::io::Write::write_all(&mut item, &n.to_le_bytes()).unwrap();
-            item.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
-        }
-        let scan = catalog::scan(
-            vec![catalog::Source {
-                home: base.clone(),
-                dir: cache,
-                kind: Kind::Chromium,
-                label: "Example".into(),
-                locks: vec![],
-            }],
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert!(!scan.limited);
-        assert_eq!(scan.sources[0].count, 2048);
-        let receipt = Receipt {
-            when: now(),
-            picks: scan.picks,
-        };
-        let ids = receipt.picks.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        assert_eq!(checked_selection(&ids, &receipt.picks).unwrap().len(), 2048);
-        assert!(checked_selection(&[ids[0].clone(), ids[0].clone()], &receipt.picks).is_err());
-        assert!(checked_selection(&[ids[0].clone(), ff_jobs::id()], &receipt.picks).is_err());
-
-        let root = vault(&base, true).unwrap();
-        let batch = ff_jobs::id();
-        let dir = journal(&root, &batch, &receipt).unwrap();
-        let (original, changed, last) = (&receipt.picks[0], &receipt.picks[1], &receipt.picks[2047]);
-        let before = fs::read(original.target.path()).unwrap();
-        fs::write(changed.target.path(), b"replacement").unwrap();
-        assert!(move_file::move_one(&changed.target, &changed.held(&dir).unwrap()).is_err());
-        for p in [original, last] {
-            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
-        }
-        assert!(capacity(&root, MAX_HELD - 1).is_err());
-        let report = Cleanup::default().recovery(&base).unwrap();
-        assert_eq!(report.unavailable, 0);
-        assert_eq!(report.batches.len(), 1);
-        assert_eq!(report.batches[0].items.len(), 2);
-        let (saved_dir, saved) = read_receipt(&root, &batch).unwrap();
-        let first = &saved.picks[0];
-        move_file::move_one(&first.held(&saved_dir).unwrap(), &first.target).unwrap();
-        assert_eq!(fs::read(first.target.path()).unwrap(), before);
-        assert_eq!(fs::read(changed.target.path()).unwrap(), b"replacement");
-        assert!(capacity(&root, MAX_HELD - 1).is_ok());
-        let report = Cleanup::default().recovery(&base).unwrap();
-        assert_eq!(report.batches[0].items.len(), 1);
-        assert_eq!(report.batches[0].items[0].id, last.id);
-    }
-
-    #[test]
-    fn an_old_cache_snapshot_still_requires_an_unchanged_file_and_copy_consent_expires() {
-        let home = tempfile::tempdir().unwrap();
-        let base = home.path().canonicalize().unwrap();
-        let path = base.join("example.txt");
-        fs::write(&path, b"sample").unwrap();
-        let target = Target::new(&path).unwrap();
-        let mut pending = Pending {
-            when: Instant::now(),
-            picks: vec![Pick {
-                target,
-                id: ff_jobs::id(),
-                keeper: None,
-                kind: Kind::Npm,
-                source: "npm downloads".into(),
-            }],
-        };
-        assert!(!pending.expired_after(COPY_LIFETIME));
-        fs::write(&path, b"something different").unwrap();
-        assert!(pending.picks[0].target.open().is_err());
-        pending.picks[0].kind = Kind::Copy;
-        assert!(pending.expired_after(COPY_LIFETIME));
-    }
-
-    #[test]
-    fn project_sources_and_backups_cannot_be_chosen_as_redundant_personal_files() {
-        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
-        let base = home.path().canonicalize().unwrap();
-        let file = base.join("guide.md");
-        fs::write(&file, b"example").unwrap();
-        let target = Target::new(&file).unwrap();
-        assert!(move_file::selectable(&target));
-        for name in ["Backups", "OneDrive - Work", "Nextcloud"] {
-            let dir = base.join(name);
-            fs::create_dir(&dir).unwrap();
-            let copy = dir.join("other.md");
-            fs::write(&copy, b"example").unwrap();
-            assert!(!move_file::selectable(&Target::new(&copy).unwrap()));
-        }
-        let source = base.join("main.ts");
-        fs::write(&source, b"example").unwrap();
-        assert!(!move_file::selectable(&Target::new(&source).unwrap()));
-        fs::write(base.join("package.json"), b"{}").unwrap();
-        assert!(!move_file::selectable(&target));
-    }
-
-    #[test]
-    fn recovery_refuses_a_truncated_or_oversized_record_without_touching_a_held_item() {
-        let home = tempfile::tempdir().unwrap();
-        let root = vault(home.path(), true).unwrap();
-        let batch = ff_jobs::id();
-        let dir = new_directory(&root.path.join(&batch)).unwrap();
-        let held = dir.path.join(ff_jobs::id());
-        fs::write(&held, b"keep").unwrap();
-        let note = dir.path.join("receipt.json");
-        fs::write(&note, br#"{"when":42,"picks":["#).unwrap();
-        assert!(read_receipt(&root, &batch).is_err());
-        File::options()
-            .write(true)
-            .open(note)
-            .unwrap()
-            .set_len(MAX_RECEIPT as u64 + 1)
-            .unwrap();
-        let report = Cleanup::default().recovery(home.path()).unwrap();
-        assert_eq!(report.unavailable, 1);
-        assert_eq!(fs::read(held).unwrap(), b"keep");
-    }
-
-    #[test]
-    fn recovery_lists_only_completed_moves_after_an_interruption() {
-        let d = tempfile::tempdir().unwrap();
-        let root = vault(d.path(), true).unwrap();
-        let dir = new_directory(&root.path.join(ff_jobs::id())).unwrap();
-        let make = |name: &str| {
-            let path = d.path().join(name);
-            fs::write(&path, b"cache entry").unwrap();
-            Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&path).unwrap(),
-                keeper: None,
-                kind: Kind::Thumbnail,
-                source: "Thumbnails".into(),
-            }
-        };
-        let r = Receipt {
-            when: now(),
-            picks: vec![make("one"), make("two")],
-        };
-        settings::write(&dir.path.join("receipt.json"), &r).unwrap();
-        let held = r.picks[0].held(&dir).unwrap();
-        move_file::move_one(&r.picks[0].target, &held).unwrap();
-        let abandoned = new_directory(&root.path.join(ff_jobs::id())).unwrap();
-        let journal = new_directory(&root.path.join(ff_jobs::id())).unwrap();
-        settings::write(&journal.path.join("receipt.json"), &r).unwrap();
-        let report = Cleanup::default().recovery(d.path()).unwrap();
-        assert_eq!((report.batches.len(), report.unavailable), (1, 0));
-        // Looking changes nothing. The next move clears the empty records away.
-        assert!(abandoned.path.exists() && journal.path.exists());
-        capacity(&root, 1).unwrap();
-        assert!(!abandoned.path.exists() && !journal.path.exists());
-        assert!(report.batches[0].cache);
-        assert_eq!(report.batches[0].items.len(), 1);
-        assert_eq!(fs::read(d.path().join("two")).unwrap(), b"cache entry");
-        move_file::discard(&held).unwrap();
-        assert!(!held.path().exists());
-        tidy(&dir);
-        assert!(!dir.path.exists());
-    }
-
-    struct QuietShell;
-    impl crate::Shell for QuietShell {
-        fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
-            vec![]
-        }
-        fn pick_folder(&self) -> Option<PathBuf> {
-            None
-        }
-        fn pick_save(&self, _: &str) -> Option<PathBuf> {
-            None
-        }
-        fn open(&self, _: &Path) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn reveal(&self, _: &Path) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn open_website(&self) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn clipboard_image(&self) -> Option<(u32, u32, Vec<u8>)> {
-            None
-        }
-        fn emit(&self, _: crate::Event) {}
-    }
-
-    #[test]
-    fn a_stopped_comparison_keeps_the_copy() {
-        let d = tempfile::Builder::new().prefix("care-stop-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let cleanup = Cleanup::default();
-        let make = |name: &str| {
-            fs::write(base.join(name), b"the same words").unwrap();
-            Target::new(&base.join(name)).unwrap()
-        };
-        let (keep, extra) = (make("keep.pdf"), make("extra.pdf"));
-        assert!(compare(&keep, &extra, &cleanup.stop).unwrap());
-        cleanup.stop();
-        assert!(cleanup.stopped() && !compare(&keep, &extra, &cleanup.stop).unwrap_or(false));
-    }
-
-    #[test]
-    fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_verified_original() {
-        use std::sync::Arc;
-        let d = tempfile::Builder::new().prefix("care-trash-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        #[cfg(target_os = "linux")]
-        move_file::set_test_trash_root(Some(base.join("test-trash")));
-        struct CleanupGuard;
-        impl Drop for CleanupGuard {
-            fn drop(&mut self) {
-                #[cfg(target_os = "linux")]
-                move_file::set_test_trash_root(None);
-                for path in move_file::take_test_trashed() {
-                    let _ = fs::remove_file(path);
-                }
-            }
-        }
-        let _cleanup = CleanupGuard;
-        let broker = Broker::new(
-            Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let root = vault(broker.config(), true).unwrap();
-
-        let original_ok = base.join("keep-ok.pdf");
-        let copy_ok = base.join("extra-ok.pdf");
-        fs::write(&original_ok, b"verified pdf bytes").unwrap();
-        fs::write(&copy_ok, b"verified pdf bytes").unwrap();
-
-        let original_changed = base.join("keep-changed.pdf");
-        let copy_changed = base.join("extra-changed.pdf");
-        fs::write(&original_changed, b"before edit").unwrap();
-        fs::write(&copy_changed, b"before edit").unwrap();
-
-        let leftover_path = base.join("0011223344556677_0");
-        fs::write(&leftover_path, b"old leftover cache").unwrap();
-        let project_path = base.join("dep-graph.bin");
-        fs::write(&project_path, b"RSIC compiler header").unwrap();
-        let cache_path = base.join("npm-download.tgz");
-        fs::write(&cache_path, b"package bytes").unwrap();
-
-        let stage = |picks: Vec<Pick>| -> (String, Vec<String>) {
-            let batch = ff_jobs::id();
-            let receipt = Receipt { when: now(), picks };
-            let dir = journal(&root, &batch, &receipt).unwrap();
-            let mut ids = Vec::new();
-            for p in &receipt.picks {
-                let held = p.held(&dir).unwrap();
-                move_file::move_one(&p.target, &held).unwrap();
-                ids.push(p.id.clone());
-            }
-            (batch, ids)
-        };
-
-        let (copy_batch, copy_ids) = stage(vec![
-            Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&copy_ok).unwrap(),
-                keeper: Some(Target::new(&original_ok).unwrap()),
-                kind: Kind::Copy,
-                source: "Exact copy".into(),
-            },
-            Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&copy_changed).unwrap(),
-                keeper: Some(Target::new(&original_changed).unwrap()),
-                kind: Kind::Copy,
-                source: "Exact copy".into(),
-            },
-        ]);
-        let (leftover_batch, leftover_ids) = stage(vec![Pick {
-            id: ff_jobs::id(),
-            target: Target::new(&leftover_path).unwrap(),
-            keeper: None,
-            kind: Kind::Leftover,
-            source: "Discord".into(),
-        }]);
-        let (project_batch, project_ids) = stage(vec![Pick {
-            id: ff_jobs::id(),
-            target: Target::new(&project_path).unwrap(),
-            keeper: None,
-            kind: Kind::Project,
-            source: "Rust · incremental builds".into(),
-        }]);
-        let (cache_batch, cache_ids) = stage(vec![Pick {
-            id: ff_jobs::id(),
-            target: Target::new(&cache_path).unwrap(),
-            keeper: None,
-            kind: Kind::Npm,
-            source: "npm downloads".into(),
-        }]);
-
-        // Permanent deletion stays refused for copies, leftovers and project files.
-        for (batch, ids) in [
-            (&copy_batch, &copy_ids),
-            (&leftover_batch, &leftover_ids),
-            (&project_batch, &project_ids),
-        ] {
-            let discard: crate::Command = serde_json::from_value(serde_json::json!({
-                "do": "careDiscardCache",
-                "batch": batch,
-                "items": ids,
-                "confirmation": "DELETE",
-            }))
-            .unwrap();
-            assert!(broker.run(discard).is_err());
-        }
-
-        // Modify the second keeper before trashing: its extra copy must stay in Recovery.
-        fs::write(&original_changed, b"edited text").unwrap();
-
-        let trash_cmd = |batch: &str, items: &[String]| -> Result<serde_json::Value> {
-            let cmd: crate::Command = serde_json::from_value(serde_json::json!({
-                "do": "careTrashItems",
-                "batch": batch,
-                "items": items,
-            }))
-            .map_err(|_| invalid())?;
-            match broker.run(cmd)? {
-                crate::Reply::Json(v) => Ok(v),
-                _ => Err(invalid()),
-            }
-        };
-
-        let copy_res = trash_cmd(&copy_batch, &copy_ids).unwrap();
-        assert_eq!(copy_res["outcomes"][0]["status"], "trashed");
-        assert_eq!(copy_res["outcomes"][1]["status"], "skipped");
-        assert_eq!(fs::read(&original_ok).unwrap(), b"verified pdf bytes");
-        assert_eq!(fs::read(&original_changed).unwrap(), b"edited text");
-
-        let left_res = trash_cmd(&leftover_batch, &leftover_ids).unwrap();
-        assert_eq!(left_res["outcomes"][0]["status"], "trashed");
-
-        let proj_res = trash_cmd(&project_batch, &project_ids).unwrap();
-        assert_eq!(proj_res["outcomes"][0]["status"], "trashed");
-
-        // Caches must not be trashed through the Trash command.
-        assert!(trash_cmd(&cache_batch, &cache_ids).is_err());
-
-        // Recovery still holds only the skipped copy (whose keeper changed) and the untouched cache.
-        let held = Cleanup::default().recovery(broker.config()).unwrap();
-        assert_eq!(held.batches.len(), 2);
-        let remaining_copy = held.batches.iter().find(|b| b.batch == copy_batch).unwrap();
-        assert_eq!(remaining_copy.items.len(), 1);
-        assert_eq!(remaining_copy.items[0].id, copy_ids[1]);
-    }
-
-    #[test]
-    fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downloads_require_typed_delete() {
-        use std::sync::Arc;
-        let d = tempfile::Builder::new().prefix("care-confirm-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let root = vault(broker.config(), true).unwrap();
-
-        let make_pick = |name: &str, kind: Kind, source: &str| {
-            let p = base.join(name);
-            fs::write(&p, b"synthetic cache payload").unwrap();
-            Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&p).unwrap(),
-                keeper: None,
-                kind,
-                source: source.into(),
-            }
-        };
-        let stage = |picks: Vec<Pick>| -> (String, Vec<String>) {
-            let batch = ff_jobs::id();
-            let receipt = Receipt { when: now(), picks };
-            let dir = journal(&root, &batch, &receipt).unwrap();
-            let mut ids = Vec::new();
-            for p in &receipt.picks {
-                move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
-                ids.push(p.id.clone());
-            }
-            (batch, ids)
-        };
-        let discard = |batch: &str, items: &[String], word: &str| -> Result<serde_json::Value> {
-            let cmd: crate::Command = serde_json::from_value(serde_json::json!({
-                "do": "careDiscardCache",
-                "batch": batch,
-                "items": items,
-                "confirmation": word,
-            }))
-            .unwrap();
-            match broker.run(cmd)? {
-                crate::Reply::Json(v) => Ok(v),
-                _ => Err(invalid()),
-            }
-        };
-
-        let (script_batch, script_ids) = stage(vec![make_pick(
-            "0123456789abcdef_0",
-            Kind::Script,
-            "VS Code · compiled scripts",
-        )]);
-        let (browser_batch, browser_ids) = stage(vec![make_pick(
-            "fedcba9876543210_0",
-            Kind::Chromium,
-            "Chrome · Default",
-        )]);
-        let (mixed_batch, mixed_ids) = stage(vec![
-            make_pick("1111111111111111_0", Kind::Script, "VS Code · compiled scripts"),
-            make_pick("pkg.tgz", Kind::Npm, "npm downloads"),
-        ]);
-
-        // Empty or wrong case must always fail.
-        assert!(discard(&script_batch, &script_ids, "").is_err());
-        assert!(discard(&script_batch, &script_ids, "confirm").is_err());
-        assert!(discard(&script_batch, &script_ids, "delete").is_err());
-
-        // Rebuildable compiled scripts and browser page caches accept button confirmation ("CONFIRM").
-        let s_res = discard(&script_batch, &script_ids, "CONFIRM").unwrap();
-        assert_eq!(s_res["outcomes"][0]["status"], "discarded");
-        let b_res = discard(&browser_batch, &browser_ids, "CONFIRM").unwrap();
-        assert_eq!(b_res["outcomes"][0]["status"], "discarded");
-
-        // Any batch selecting a package download refuses "CONFIRM" and still requires "DELETE".
-        assert!(discard(&mixed_batch, &mixed_ids, "CONFIRM").is_err());
-        assert!(discard(&mixed_batch, &[mixed_ids[1].clone()], "CONFIRM").is_err());
-        use super::super::activity::set_test_programs;
-        set_test_programs(&["npm"]);
-        let busy = discard(&mixed_batch, &mixed_ids[1..], "DELETE").unwrap();
-        assert_eq!(busy["outcomes"][0]["status"], "in-use");
-        // Node alone is a question. Nothing of the batch changes before the answer.
-        set_test_programs(&["node"]);
-        let question = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
-        assert_eq!(question["batch"], "");
-        assert_eq!(question["outcomes"][0]["status"], "waiting");
-        assert_eq!(question["outcomes"][1]["status"], "ask");
-        assert_eq!(question["outcomes"][1]["open"], serde_json::json!(["Node"]));
-        let programs = vec![CareProgram::Node];
-        broker.run(crate::Command::CareNothingInstalling { programs }).unwrap();
-        let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
-        assert_eq!(m_res["outcomes"][0]["status"], "discarded");
-        assert_eq!(m_res["outcomes"][1]["status"], "discarded");
-    }
-
-    #[test]
-    fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer() {
-        use super::super::activity::set_test_programs;
-        let d = tempfile::Builder::new().prefix("care-release-java-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            std::sync::Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let root = vault(broker.config(), true).unwrap();
-        let file = base.join("0123456789abcdef0123456789abcdef");
-        fs::write(&file, b"made up").unwrap();
-        let receipt = Receipt {
-            when: now().saturating_sub(10 * 86_400_000),
-            picks: vec![Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&file).unwrap(),
-                keeper: None,
-                kind: Kind::SafeCache,
-                source: "Gradle build cache".into(),
-            }],
-        };
-        let dir = journal(&root, &ff_jobs::id(), &receipt).unwrap();
-        let held = receipt.picks[0].held(&dir).unwrap();
-        move_file::move_one(&receipt.picks[0].target, &held).unwrap();
-
-        let cleanup = Cleanup::default();
-        set_test_programs(&["java"]);
-        cleanup.nothing_installing(&[CareProgram::Java]).unwrap();
-        assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 0);
-        assert!(held.path().exists());
-        set_test_programs(&[]);
-        assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 1);
-        assert!(!held.path().exists());
-    }
-
-    #[test]
-    fn a_build_folder_needs_an_answer_while_node_is_open_and_stays_while_a_build_tool_runs() {
-        use super::super::activity::set_test_programs;
-        let d = tempfile::Builder::new().prefix("care-build-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            std::sync::Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let project = base.join("home/Projects/demo");
-        let put = |name: &str, data: &[u8]| {
-            let path = project.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, data).unwrap();
-            let file = File::options().write(true).open(&path).unwrap();
-            file.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
-        };
-        put("package.json", b"{}");
-        put(".gitignore", b"dist/\n");
-        put(".git/config", b"[core]\n");
-        put(".git/index", &[b"DIRC\0\0\0\x02\0\0\0\0".as_slice(), &[0; 20]].concat());
-        put("dist/app.js", b"made up");
-        let dist = project.join("dist");
-
-        let find = || catalog::rules::discover_project_build_dirs(&base.join("home"), &AtomicBool::new(false));
-        let review = |cleanup: &Cleanup| {
-            let plan = cleanup.remember(find().0, 0, false, vec![]).unwrap();
-            (plan.plan, plan.items[0].id.clone(), plan.items[0].open.clone())
-        };
-        let node = Some(vec![CareProgram::Node]);
-        let cleanup = Cleanup::default();
-        let apply = |plan: &str, id: &str| cleanup.apply(&broker, plan, vec![id.to_owned()]).unwrap();
-
-        // A build tool that runs keeps the folder out of the review.
-        set_test_programs(&["cargo"]);
-        assert_eq!((find().0.len(), find().1.status.as_str()), (0, "In use or locked"));
-
-        // Without an answer the folder is found, and stays.
-        set_test_programs(&["node"]);
-        let (plan, id, open) = review(&cleanup);
-        assert_eq!(open, node);
-        let asked = apply(&plan, &id);
-        assert!(asked.batch.is_empty() && dist.exists());
-        assert_eq!(
-            (asked.outcomes[0].status.as_str(), &asked.outcomes[0].open),
-            ("ask", &node)
-        );
-
-        // The answer covers neither another process nor another program.
-        cleanup.nothing_installing(&[CareProgram::Node]).unwrap();
-        set_test_programs(&["node", "node", "java"]);
-        let asked = apply(&plan, &id);
-        assert_eq!(asked.outcomes[0].open, Some(vec![CareProgram::Node, CareProgram::Java]));
-        assert!(dist.exists());
-
-        // A build tool that starts later still blocks, whatever was answered.
-        cleanup
-            .nothing_installing(&[CareProgram::Node, CareProgram::Java])
-            .unwrap();
-        set_test_programs(&["node", "cargo"]);
-        assert_eq!(apply(&plan, &id).outcomes[0].status, "in-use");
-        assert!(dist.exists());
-
-        set_test_programs(&["node"]);
-        let (plan, id, _) = review(&cleanup);
-        let moved = apply(&plan, &id);
-        assert_eq!(moved.outcomes[0].status, "moved");
-        assert!(!dist.exists() && project.join("package.json").exists());
-
-        // It left the project already, so an open program is no reason to keep it out of the Trash.
-        // Another folder in its place is refused, so this test ends before the real Trash and after the
-        // check for programs.
-        set_test_programs(&["cargo"]);
-        let batch = vault(broker.config(), false).unwrap().path.join(&moved.batch);
-        let held = batch.join(format!("project-{id}"));
-        fs::rename(&held, base.join("aside")).unwrap();
-        fs::create_dir(&held).unwrap();
-        assert_eq!(
-            cleanup.trash(&broker, &moved.batch, &[id]).unwrap().outcomes[0].status,
-            "skipped"
-        );
-    }
-
-    #[test]
-    fn a_folder_stays_while_a_file_inside_is_open_or_a_reference() {
-        let d = tempfile::Builder::new().prefix("care-open-inside-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            std::sync::Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let (open, reference, other) = (base.join("build"), base.join("dist"), base.join("target"));
-        for dir in [&open, &reference, &other] {
-            fs::create_dir_all(dir.join("inner")).unwrap();
-            fs::write(dir.join("inner/report.pdf"), b"%PDF-1.4 made up").unwrap();
-        }
-        assert!(broker.care_free(&open) && broker.care_free(&reference));
-        broker.opened(vec![open.join("inner/report.pdf")]);
-        let reviews = crate::system_care::Reviews::default();
-        let grant = reviews.grant(reference.join("inner")).unwrap().grant;
-        reviews.reference(&grant, true).unwrap();
-        assert!(!broker.care_free(&open), "a document inside is open");
-        assert!(reviews.references_inside(&reference) && !reviews.references_inside(&other));
-        assert!(broker.care_free(&other));
-    }
-
-    #[test]
-    fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_never_does() {
-        use std::sync::Arc;
-        let d = tempfile::Builder::new().prefix("care-autorelease-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let root = vault(broker.config(), true).unwrap();
-
-        let current_ms = now();
-        let old_ms = current_ms.saturating_sub(10 * 86_400_000);
-        let fresh_ms = current_ms.saturating_sub(2 * 86_400_000);
-
-        let keep_orig = base.join("orig.pdf");
-        fs::write(&keep_orig, b"important").unwrap();
-
-        let stage = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>| {
-            let p = base.join(name);
-            fs::write(&p, b"important").unwrap();
-            let pick = Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&p).unwrap(),
-                keeper,
-                kind,
-                source: source.into(),
-            };
-            let batch = ff_jobs::id();
-            let receipt = Receipt {
-                when,
-                picks: vec![pick],
-            };
-            let dir = journal(&root, &batch, &receipt).unwrap();
-            move_file::move_one(&receipt.picks[0].target, &receipt.picks[0].held(&dir).unwrap()).unwrap();
-            batch
-        };
-
-        let old_script = stage("s1", Kind::Script, "VS Code · compiled scripts", old_ms, None);
-        let old_browser = stage("b1", Kind::Chromium, "Chrome · Default", old_ms, None);
-        let fresh_script = stage("s2", Kind::Script, "VS Code · compiled scripts", fresh_ms, None);
-        let old_npm = stage("n1", Kind::Npm, "npm downloads", old_ms, None);
-        let old_copy = stage(
-            "c1.pdf",
-            Kind::Copy,
-            "Exact copy",
-            old_ms,
-            Some(Target::new(&keep_orig).unwrap()),
-        );
-        let old_leftover = stage("l1", Kind::Leftover, "Discord", old_ms, None);
-        let old_project = stage("p1", Kind::Project, "Rust · incremental builds", old_ms, None);
-
-        let ahead = stage(
-            "s3",
-            Kind::Script,
-            "VS Code · compiled scripts",
-            current_ms + 86_400_000,
-            None,
-        );
-        let listed = || {
-            let reply = broker.run(crate::Command::CareRecovery).unwrap();
-            let crate::Reply::Json(val) = reply else { panic!("json") };
-            val
-        };
-        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
-
-        // Off by default: the background releases nothing.
-        assert_eq!(broker.care_monitor().settings.weekly, None);
-        broker.release_held_caches(current_ms);
-        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
-
-        // Invalid day choices are rejected; 7 and 30 are accepted.
-        let bad = crate::Settings {
-            care_auto_release_days: Some(14),
-            ..Default::default()
-        };
-        assert!(bad.check().is_err());
-
-        // Turn on 7-day automatic release via settings.
-        let on = crate::Settings {
-            care_auto_release_days: Some(7),
-            ..Default::default()
-        };
-        assert!(on.check().is_ok());
-        broker
-            .run(crate::Command::SetSettings {
-                settings: on,
-                review: None,
-            })
-            .unwrap();
-
-        // Opening Recovery shows expired caches and leaves them.
-        for _ in 0..2 {
-            let val = listed();
-            assert_eq!(val["batches"].as_array().unwrap().len(), 8);
-            assert_eq!(val["released"], 0);
-        }
-
-        // A clock that jumps ahead makes everything look expired. Nothing goes until it ran evenly again.
-        let (mut clock, minute) = (super::super::release::EvenClock::default(), 60_000);
-        clock.release(&broker, current_ms - 400 * 86_400_000, 0);
-        clock.release(&broker, current_ms, 20 * minute);
-        clock.release(&broker, current_ms + 10 * minute, 30 * minute);
-        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
-
-        // The weekly check is off, and the background releases all the same.
-        clock.release(&broker, current_ms + 15 * minute, 35 * minute);
-        let val = listed();
-        let remaining: Vec<&str> = val["batches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| b["batch"].as_str().unwrap())
-            .collect();
-        assert!(!remaining.contains(&old_script.as_str()));
-        assert!(!remaining.contains(&old_browser.as_str()));
-        assert_eq!(val["released"], 2, "the person is told what was released");
-        for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project, &ahead] {
-            assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
-        }
-    }
-
-    #[test]
-    fn moving_a_batch_syncs_once_per_directory_and_recovers_if_stopped_before_final_sync() {
-        let d = tempfile::Builder::new().prefix("care-fast-move-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let src = base.join("cache");
-        fs::create_dir(&src).unwrap();
-        let mut picks = Vec::with_capacity(64);
-        for n in 0_u32..64 {
-            let path = src.join(format!("{n:016x}_0"));
-            fs::write(&path, format!("item-{n}")).unwrap();
-            picks.push(Pick {
-                id: ff_jobs::id(),
-                target: Target::new(&path).unwrap(),
-                keeper: None,
-                kind: Kind::Chromium,
-                source: "Chrome · Default".into(),
-            });
-        }
-        let root = vault(&base, true).unwrap();
-        let batch = ff_jobs::id();
-        let receipt = Receipt { when: now(), picks };
-        let dir = journal(&root, &batch, &receipt).unwrap();
-
-        let before = move_file::dir_sync_count();
-        // Simulate stopping halfway through the batch before the final directory sync.
-        for p in &receipt.picks[..32] {
-            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
-        }
-        let after_half = move_file::dir_sync_count();
-        // Recovery still sees the 32 completed moves after a crash before the final sync.
-        let report = Cleanup::default().recovery(&base).unwrap();
-        assert_eq!(report.unavailable, 0);
-        assert_eq!(report.batches.len(), 1);
-        assert_eq!(report.batches[0].items.len(), 32);
-        // Unmoved files remain untouched at their original paths.
-        assert_eq!(fs::read(receipt.picks[32].target.path()).unwrap(), b"item-32");
-        // Finish the remaining moves and sync each directory once at the end.
-        for p in &receipt.picks[32..] {
-            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
-        }
-        move_file::sync(&dir.path).unwrap();
-        move_file::sync(&src).unwrap();
-        let total_syncs = move_file::dir_sync_count() - before;
-        assert!(
-            after_half == before && total_syncs == 2,
-            "expected no per-file syncs; got {total_syncs} syncs for 64 moves"
-        );
-        // Restore one item from the batch and verify identical bytes.
-        let first = &receipt.picks[0];
-        move_file::move_one(&first.held(&dir).unwrap(), &first.target).unwrap();
-        assert_eq!(fs::read(first.target.path()).unwrap(), b"item-0");
-    }
-
-    #[test]
-    fn a_real_batch_of_moves_syncs_each_folder_once_and_not_once_for_each_file() {
-        use std::sync::Arc;
-        let d = tempfile::Builder::new().prefix("care-batch-sync-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let broker = Broker::new(
-            Arc::new(QuietShell),
-            crate::Places {
-                worker: base.join("unused"),
-                config: base.join("config"),
-                cache: base.join("cache"),
-                version: "test".into(),
-            },
-        )
-        .unwrap();
-        let count = 12;
-        let groups = (0..count)
-            .map(|n| {
-                ["keep", "extra"].map(|word| {
-                    let path = base.join(format!("{word}-{n}.pdf"));
-                    fs::write(&path, format!("same bytes {n}")).unwrap();
-                    let identity = Identity::of(&path).unwrap();
-                    (path, identity)
-                })
-            })
-            .map(Vec::from)
-            .collect();
-        let cleanup = Cleanup::default();
-        let plan = cleanup.with_keepers(&broker, groups, &AtomicBool::new(false)).unwrap();
-        let ids = plan.items.iter().map(|i| i.id.clone()).collect();
-        let before = move_file::dir_sync_count();
-        let done = cleanup.apply(&broker, &plan.plan, ids).unwrap();
-        assert_eq!(done.outcomes.iter().filter(|o| o.status == "moved").count(), count);
-        // Two for the record before the first move, then one for each of the two folders.
-        assert_eq!(move_file::dir_sync_count() - before, 4);
-    }
-
-    #[test]
-    fn an_item_returns_to_its_own_place_before_the_trash_takes_it() {
-        let d = tempfile::Builder::new().prefix("care-origin-").tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        #[cfg(target_os = "linux")]
-        move_file::set_test_trash_root(Some(base.join("test-trash")));
-        struct CleanupGuard;
-        impl Drop for CleanupGuard {
-            fn drop(&mut self) {
-                #[cfg(target_os = "linux")]
-                move_file::set_test_trash_root(None);
-                for path in move_file::take_test_trashed() {
-                    let _ = fs::remove_file(path);
-                }
-            }
-        }
-        let _cleanup = CleanupGuard;
-        let root = vault(&base, true).unwrap();
-        let hold = |path: &Path| {
-            let pick = Pick {
-                id: ff_jobs::id(),
-                target: Target::new(path).unwrap(),
-                keeper: None,
-                kind: Kind::Leftover,
-                source: "Example".into(),
-            };
-            let held = pick.held(&root).unwrap();
-            move_file::move_one(&pick.target, &held).unwrap();
-            (pick, held)
-        };
-        let free = base.join("0011223344556677_0");
-        fs::write(&free, b"free place").unwrap();
-        let (pick, held) = hold(&free);
-        move_file::trash(&held, &pick.target).unwrap();
-        assert!(!held.path().exists() && !free.exists());
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(move_file::take_trash_origins(), std::slice::from_ref(&free));
-        #[cfg(target_os = "linux")]
-        {
-            let info = fs::read_to_string(base.join("test-trash/info/0011223344556677_0.trashinfo")).unwrap();
-            assert!(info.contains(&format!("Path={}\n", free.display())));
-            assert!(!info.contains("1970"));
-        }
-
-        // Something new at that place stays untouched, and the item still reaches the Trash.
-        let taken = base.join("8899aabbccddeeff_0");
-        fs::write(&taken, b"old").unwrap();
-        let (pick, held) = hold(&taken);
-        fs::write(&taken, b"new").unwrap();
-        move_file::trash(&held, &pick.target).unwrap();
-        assert!(!held.path().exists());
-        assert_eq!(fs::read(&taken).unwrap(), b"new");
-    }
-}
+mod tests;

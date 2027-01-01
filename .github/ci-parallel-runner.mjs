@@ -329,12 +329,7 @@ export function runProcess(command, args, options = {}) {
     const pending = ['', ''];
     let captured = 0;
     const stdoutChunks = [];
-    const emit = (text) => {
-      out?.write(text);
-      if (captured < 8_000_000) {
-        result.output += text;
-        captured += text.length;
-      }
+    const show = (text) => {
       // Split on a bare carriage return too. GitHub reads logs line by line and treats \r as a line end,
       // so every segment must carry the task prefix.
       for (const segment of text.split(/(?<=\r\n)|(?<=\r)|(?<=\n)/)) {
@@ -344,8 +339,24 @@ export function runProcess(command, args, options = {}) {
         if (body || ending) process.stdout.write(`${prefix}${body.startsWith('::') ? ' ' : ''}${body}${ending}`);
       }
     };
+    const emit = (text) => {
+      out?.write(text);
+      if (captured < 8_000_000) {
+        result.output += text;
+        captured += text.length;
+      }
+      show(text);
+    };
     const take = (index, chunk) => {
-      if (index === 0) stdoutChunks.push(chunk);
+      if (index === 0) {
+        stdoutChunks.push(chunk);
+        // Cargo and nextest send JSON on stdout and diagnostics on stderr. Keep the
+        // original bytes in the task log without decoding each partial JSON line.
+        if (options.metadata) {
+          out?.write(chunk);
+          return;
+        }
+      }
       pending[index] += decoders[index].write(chunk);
       const cut = pending[index].lastIndexOf('\n');
       if (cut >= 0) {
@@ -388,6 +399,8 @@ export function runProcess(command, args, options = {}) {
         result.leftover = true;
         killTree(child, 'SIGKILL');
       }
+      if (options.metadata && !succeeded(result) && result.stdout)
+        show(`${result.stdout.slice(-2000)}\n`);
       result.seconds = Math.round((Date.now() - started) / 10) / 100;
       if (out) out.end(() => done(result));
       else done(result);
@@ -451,6 +464,7 @@ class Runner {
       env: childEnv(this.env, join(dir, 'tmp'), { ...(task.env ?? {}), ...extra }),
       log,
       prefix: `[${task.name}] `,
+      metadata: task.metadata,
       timeoutMs: task.timeoutMs,
       onSpawn: (started) => {
         child = started;
@@ -605,10 +619,11 @@ async function buildMode(runner, inputs) {
   if (inputs.browser && !/^\d+\.\d+\.\d+$/.test(runner.env.PLAYWRIGHT_VERSION ?? '')) throw new Error('PLAYWRIGHT_VERSION is missing');
   const prefix = playwrightPrefix(runner.env);
   const browsers = runner.env.PLAYWRIGHT_BROWSERS_PATH ?? join(os.homedir(), '.cache', 'ms-playwright');
+  const binaries = inputs.part === 'browser' ? (await import('../tests/ui/workflows.mjs')).browserBinaries : [];
   const programs = {
     name: 'Build the programs',
     steps: [
-      run('cargo', ['build', '--config', '.github/ci-profile.toml', '--locked', '--workspace', '--timings', ...inputs.features]),
+      run('cargo', ['build', '--config', '.github/ci-profile.toml', '--locked', '--workspace', '--timings', ...binaries, ...inputs.features]),
     ],
   };
   const tests = {
@@ -655,7 +670,7 @@ async function listPart(runner, inputs, name, filter) {
   const args = ['nextest', 'list', '--config-file', '.github/nextest.toml', '--message-format', 'json'];
   if (filter) args.push('-E', filter);
   args.push(...metadataArgs(runner));
-  const task = { name };
+  const task = { name, metadata: true };
   const result = await runner.command(task, nextestBin(runner.env), args);
   if (!succeeded(result)) {
     runner.record({
@@ -742,6 +757,7 @@ async function testsMode(runner, inputs) {
     prepared = await runner.task(
       {
         name: 'Capture nextest metadata',
+        metadata: true,
         steps: [
           async (r, task) => {
             const result = await r.command(task, nextestBin(r.env), [

@@ -78,8 +78,8 @@ export default async function apiWorkflow({ page, view, tool, press, shot }) {
   await address.fill(server + '/orders');
   assert.deepEqual(await send(), orders.slice(1));
   await tab('Mock server');
-  await press('Reset data');
-  await view().getByRole('button', { name: 'Reset data', disabled: false }).waitFor();
+  await press('Reset scenario');
+  await view().getByRole('button', { name: 'Reset scenario', disabled: false }).waitFor();
   await shot('api-server');
   await tab('Requests');
   assert.deepEqual(await send(), orders);

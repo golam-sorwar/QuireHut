@@ -37,16 +37,19 @@ export function treeRows(project: ApiProject, hidden: Set<string>, query: string
   return rows;
 }
 const matches = (list: string[], path: string[]) => path.every((part, i) => part === list[i]);
+const allPaths = (project: ApiProject) => [...(project.folders ?? []), ...(project.groups?.map((g) => g.path) ?? [])];
+/** A folder cannot go into itself, where its name is taken, or too deep. */
+export function canRelocate(project: ApiProject, from: string[], to: string[]) {
+  return (
+    from.length > 0 &&
+    to.length > 0 &&
+    !matches(to, from) &&
+    !allPaths(project).some((path) => matches(path, to) || (matches(path, from) && path.length + to.length - from.length > 32))
+  );
+}
 export function relocate(project: ApiProject, from: string[], to: string[]) {
-  const paths = [...(project.folders ?? []), ...(project.groups?.map((g) => g.path) ?? [])];
-  if (
-    !from.length ||
-    !to.length ||
-    matches(to, from) ||
-    paths.some((path) => matches(path, to) || (matches(path, from) && path.length + to.length - from.length > 32))
-  )
-    return false;
-  for (const path of paths) if (matches(path, from)) path.splice(0, from.length, ...to);
+  if (!canRelocate(project, from, to)) return false;
+  for (const path of allPaths(project)) if (matches(path, from)) path.splice(0, from.length, ...to);
   return true;
 }
 export function assignFolder(project: ApiProject, index: number, path: string[]) {
@@ -62,9 +65,5 @@ export function duplicateRequest(project: ApiProject, index: number) {
   const to = project.requests.length;
   project.requests.push(item);
   assignFolder(project, to, project.folders?.[index] ?? []);
-  if (project.checks) {
-    while (project.checks.length < to) project.checks.push([]);
-    project.checks[to] = JSON.parse(JSON.stringify(project.checks[index] ?? []));
-  }
   return to;
 }

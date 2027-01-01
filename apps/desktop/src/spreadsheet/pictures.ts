@@ -272,6 +272,8 @@ export function sheetPictures(o: Options) {
   return {
     list,
     placed,
+    /** All on the sheet, also those that can't be shown. */
+    count: computed(() => list.value.length + more.value),
     note,
     chosen,
     settled,

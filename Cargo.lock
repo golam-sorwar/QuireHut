@@ -237,6 +237,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ashpd"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
+dependencies = [
+ "bitflags",
+ "futures-util",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_repr",
+ "zbus 6.10.0",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1794,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "ff-broker"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1820,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "ff-cli"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1840,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "ff-convert"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -1872,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "ff-core"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1882,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "ff-export"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "ff-core",
  "flate2",
@@ -1900,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "ff-harness"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "ff-broker",
  "serde_json",
@@ -1908,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "ff-imaging"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "avif-serialize",
  "ff-core",
@@ -1937,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "ff-jobs"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "ff-core",
  "ff-export",
@@ -1951,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "ff-mail"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1966,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "ff-pdf"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "cms",
  "der",
@@ -1996,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "ff-resize"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2004,11 +2018,11 @@ dependencies = [
 
 [[package]]
 name = "ff-translate"
-version = "1.3.3"
+version = "1.7.0"
 
 [[package]]
 name = "ff-worker"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "ff-convert",
  "ff-core",
@@ -4271,6 +4285,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-screen-capture-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-ui-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4956,10 +4986,13 @@ dependencies = [
 
 [[package]]
 name = "quirehut-desktop"
-version = "1.3.3"
+version = "1.7.0"
 dependencies = [
  "arboard",
+ "ashpd",
  "base64 0.23.1",
+ "block2",
+ "dispatch2",
  "dom_query",
  "ff-broker",
  "ff-core",
@@ -4970,11 +5003,17 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "javascriptcore-rs",
  "libc",
  "memmap2",
  "muda",
  "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-foundation",
+ "objc2-screen-capture-kit",
  "reqwest",
  "rustls",
  "serde",
@@ -4993,8 +5032,11 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "web-engine",
  "webkit2gtk",
+ "windows",
  "wry",
+ "x11rb",
 ]
 
 [[package]]
@@ -7776,6 +7818,21 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "web-engine"
+version = "1.7.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "tao",
+ "url",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

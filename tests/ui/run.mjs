@@ -1,6 +1,7 @@
 /**
  * Complete workflows through the real page, broker and workers, driven in Chromium.
  * `node tests/ui/run.mjs [name…]`. Set FF_SHOTS to a folder to keep screenshots.
+ * FF_DELAY=700 holds back every answer for a random time up to 700 ms, to find steps that rely on their order.
  * Every flow also fails on a script error, a blocked style, or a request that leaves this computer.
  */
 import assert from 'node:assert/strict';
@@ -24,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, root } from './app.mjs';
+import { prepareFixtures, runWorkflows } from './workflows.mjs';
 
 const shots = process.env.FF_SHOTS;
 const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
@@ -51,7 +53,7 @@ const helpers = (app) => {
         .filter({ has: page.getByRole('heading', { name: basename(file), exact: true }) });
       await writer.getByRole('button', { name: 'Save copy', exact: true, disabled: false }).waitFor({ timeout: 60000 });
     },
-    shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
+    shot: async (name, animations = 'allow') => shots && page.screenshot({ path: join(shots, `${name}.png`), animations }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
       await pick('Markdown Studio');
@@ -82,6 +84,8 @@ const helpers = (app) => {
       await closed.finished();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
+    /** Ends when the result of the newest settings of a picture is there. It can be saved from then on. */
+    made: () => view().getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor({ timeout: 60000 }),
     /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
     menu: async (title, ...entries) => {
       const bar = view().locator('.studio-head .menu');
@@ -314,8 +318,7 @@ const flows = {
     };
     await active.getByTestId('sc-start-check').waitFor();
     assert.equal(await care.getByRole('tab').count(), 8);
-    await page.waitForTimeout(460);
-    await shot('care-cleanup');
+    await shot('care-cleanup', 'disabled');
     await care.getByRole('button', { name: 'Expand workspace' }).click();
     for (const [width, height] of [
       [1790, 1135],
@@ -357,8 +360,7 @@ const flows = {
     assert.equal(await active.locator('article.result').count(), 5);
     assert(await active.getByRole('button', { name: 'Fix it' }).isVisible());
     assert.equal(await active.getByTestId('sc-check-apply').count(), 0);
-    await page.waitForTimeout(500);
-    await shot('care-check');
+    await shot('care-check', 'disabled');
     await page.setViewportSize({ width: 1024, height: 640 });
     assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await shot('care-results-small');
@@ -385,7 +387,7 @@ const flows = {
       const entry = active.getByTestId('sc-check-item');
       await entry.waitFor();
       assert.equal(await entry.count(), 1);
-      assert(await active.getByTestId('sc-review-plan').isDisabled());
+      assert(await active.getByTestId('sc-check-apply').isDisabled());
       assert(!(await entry.isChecked()));
       await entry.check();
       await room('Space');
@@ -425,8 +427,7 @@ const flows = {
       await shot('care-hidden');
       await active.getByTestId('sc-hidden-back').click();
       await active.getByTestId('sc-space-tools').click();
-      await page.waitForTimeout(410);
-      await shot('care-drive');
+      await shot('care-drive', 'disabled');
       const downloaded = join(home, 'Downloads', 'Measure.pdf');
       const organised = join(home, 'Downloads', 'Documents', 'Measure.pdf');
       const hash = digest(downloaded);
@@ -455,11 +456,8 @@ const flows = {
       await room('Overview');
       assert(await entry.isChecked(), 'room changes preserve the shared selection');
       await shot('care-review');
-      await active.getByTestId('sc-review-plan').click();
       const move = active.getByTestId('sc-check-apply');
-      assert(await move.isDisabled());
       assert.equal(digest(cacheFile), original);
-      await active.getByTestId('sc-check-closed').check();
       await shot('care-plan');
       await move.click();
       await active.getByTestId('sc-check-finished').waitFor();
@@ -479,8 +477,6 @@ const flows = {
       await start.click();
       await active.getByTestId('sc-check-cleanup').click();
       await active.getByTestId('sc-check-item').check();
-      await active.getByTestId('sc-review-plan').click();
-      await active.getByTestId('sc-check-closed').check();
       renameSync(cacheFile, join(out, 'Earlier cache'));
       writeFileSync(cacheFile, 'Different cache');
       const replacement = digest(cacheFile);
@@ -675,7 +671,7 @@ const flows = {
       await matches.getByRole('radio', { name: /Keep Nested.txt/ }).check();
       await matches.getByRole('checkbox', { name: /Move Second.txt/ }).check();
       await matches.getByTestId('sc-review-exact').click();
-      await active.getByTestId('sc-review-plan').click();
+      await active.getByTestId('sc-check-apply').waitFor();
       const keepers = await active.getByTestId('sc-confirm-keeper').allInnerTexts();
       assert.equal(keepers.length, 2);
       assert.match(keepers.join(' '), /Keep .*Example[.]txt/);
@@ -756,8 +752,7 @@ const flows = {
     await back();
     await care.getByTestId('sc-open-permissions').click();
     await active.getByTestId('sc-permission-folders').waitFor();
-    await page.waitForTimeout(430);
-    await shot('care-permissions');
+    await shot('care-permissions', 'disabled');
     await back();
     await chooseTask('sharing');
     await answer(join(fx, 'survey.pdf'));
@@ -788,22 +783,22 @@ const flows = {
       [1024, 640],
     ]) {
       await page.setViewportSize({ width, height });
-      for (const label of ['Overview', 'Clean up', 'Space', 'Apps', 'Speed', 'Privacy', 'Fix it', 'Safety Net']) {
+      for (const label of ['Overview', 'Clean up', 'Space', 'Apps', 'Speed', 'Privacy', 'Fix it', 'Recovery']) {
         await room(label);
         await active.evaluate((el) => {
           el.scrollTop = 0;
         });
-        await page.waitForTimeout(460);
+        await until(
+          () =>
+            active
+              .locator('img.care-object')
+              .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth && img.clientWidth > 32)),
+          label + ' needs an icon',
+        );
         assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
         assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Computer Care header overflows');
         assert(await care.getByRole('tablist').evaluate((el) => el.clientHeight >= el.scrollHeight - 1));
-        assert(
-          await active
-            .locator('img.care-object')
-            .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth && img.clientWidth > 32)),
-          label + ' needs an icon',
-        );
-        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ', ''));
+        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ', ''), 'disabled');
       }
     }
     await care.getByTestId('sc-ask').click();
@@ -1539,7 +1534,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.deepEqual(remote, []);
   },
 
-  async images({ page, answer, shot, fx, view, notices }) {
+  async images({ page, answer, shot, fx, view, notices, made }) {
     const before = digest(join(fx, 'hills.jpg'));
     await shot('home');
     await answer('hills.jpg');
@@ -1548,7 +1543,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
       .getByRole('button', { name: /Resize image/ })
       .click();
     await page.getByRole('heading', { name: 'Resize', exact: true }).waitFor();
-    await page.waitForTimeout(2500);
+    await made();
     await shot('resize');
     await page.getByRole('tab', { name: 'Crop' }).click();
     await page.waitForTimeout(600);
@@ -1567,18 +1562,18 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await view().getByRole('button', { name: 'Choose another image' }).click();
     await answer('portrait.jpg');
     await view().getByRole('button', { name: 'Choose a file' }).click();
-    await page.waitForTimeout(3000);
+    await view().getByText('portrait.jpg').first().waitFor();
+    await made();
     await shot('compress');
     assert.equal(digest(join(fx, 'hills.jpg')), before, 'the original changed');
   },
 
   /** Curves, colours, the brush, a logo and a saved size, up to the pixels of the exported file. */
-  async 'picture-studio'({ page, answer, shot, fx, out, tool, view }) {
+  async 'picture-studio'({ page, answer, shot, fx, out, tool, view, made }) {
     const tab = (name) => page.getByRole('tab', { name, exact: true }).click();
-    const settle = () => page.waitForTimeout(2500);
     await answer('hills.jpg');
     await tool('Resize image', 'Resize', 2);
-    await settle();
+    await made();
     await view().getByRole('textbox', { name: 'Width' }).fill('600');
     await view().getByRole('textbox', { name: 'Width' }).press('Enter');
     await tab('Export');
@@ -1607,7 +1602,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.equal(await lossless.getAttribute('aria-checked'), 'true');
     await tab('Resize');
     await page.getByLabel('Guides for a face').selectOption('passport');
-    await settle();
+    await made();
     await shot('studio-size');
     await page.getByLabel('Guides for a face').selectOption('none');
 
@@ -1617,7 +1612,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await point.focus();
     for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowUp');
     await page.getByRole('button', { name: /point 2: 128 becomes 179/ }).waitFor();
-    await settle();
+    await made();
     await shot('studio-curve');
 
     await tab('Annotate');
@@ -1625,12 +1620,20 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await answer('mark.png');
     await page.getByRole('button', { name: 'Choose a picture' }).click();
     await page.getByRole('slider', { name: 'Size' }).waitFor();
-    await settle();
+    await made();
     await shot('studio-logo');
 
     await tab('Background');
     await page.getByRole('button', { name: 'Remove the background' }).click();
-    await page.waitForTimeout(12000);
+    // The preview is ready when the place that the brush brings back below is empty.
+    await page.waitForFunction(
+      () => {
+        const c = document.querySelector('.sheet canvas');
+        return c.getContext('2d').getImageData(c.width * 0.2, c.height * 0.1, 1, 1).data[3] < 255;
+      },
+      null,
+      { timeout: 60000 },
+    );
     const sheet = await page.locator('.sheet canvas').boundingBox();
     const at = (x, y) => [sheet.x + sheet.width * x, sheet.y + sheet.height * y];
     await page.getByRole('radio', { name: 'Bring back' }).click();
@@ -2033,7 +2036,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** A screen picture and a recording, saved, then read back and marked. */
-  async capture({ page, answer, tool, view, out, shot, crash }) {
+  async capture({ page, answer, tool, view, out, shot, crash, request }) {
     // A drawn screen stands in for the system's, so that its pixels are known. Everything after it is real.
     await page.evaluate(() => {
       // Two tones stand in for the computer's sound and the microphone.
@@ -2262,6 +2265,259 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const recovered = view().locator('video[aria-label="The recording"]');
     await recovered.waitFor();
     await until(async () => recovered.evaluate((v) => v.videoWidth === 640 && v.videoHeight === 360), 'recovered video decodes');
+
+    // Full 1920x1080 privacy test: cover 27,000 magenta secret pixels (plus white "SECRET42" text) in the real Mark window,
+    // then verify ZERO secret pixels leave through every single output button.
+    const countMagentaFile = async (file) => {
+      const mime = file.endsWith('.jpg') || file.endsWith('.jpeg') ? 'image/jpeg' : file.endsWith('.webp') ? 'image/webp' : 'image/png';
+      const bytes = readFileSync(file);
+      assert.ok(bytes.length > 0, `${basename(file)} is empty`);
+      const res = await page.evaluate(
+        async ({ data, mime }) => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: mime }));
+          const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+          c.drawImage(image, 0, 0);
+          const all = c.getImageData(0, 0, image.width, image.height).data;
+          let secret = 0;
+          for (let i = 0; i < all.length; i += 4) {
+            if (Math.abs(all[i] - 213) <= 35 && Math.abs(all[i + 1] - 37) <= 35 && Math.abs(all[i + 2] - 149) <= 35) secret++;
+          }
+          return { size: [image.width, image.height], secret };
+        },
+        { data: bytes.toString('base64'), mime },
+      );
+      return res;
+    };
+
+    const countMagentaCopied = async () => {
+      const resp = await request('/copied-picture', null);
+      if (resp.status === 404) return null;
+      assert.equal(resp.status, 200, 'copied-picture request failed');
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const w = buf.readUInt32BE(0);
+      const h = buf.readUInt32BE(4);
+      const px = buf.subarray(8);
+      let secret = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        if (Math.abs(px[i] - 213) <= 35 && Math.abs(px[i + 1] - 37) <= 35 && Math.abs(px[i + 2] - 149) <= 35) secret++;
+      }
+      return { size: [w, h], secret };
+    };
+
+    const countMagentaImgEl = (selector) =>
+      page.locator(selector).evaluate(async (el) => {
+        if (!el.complete) await new Promise((ok) => { el.addEventListener('load', ok, { once: true }); });
+        const c = new OffscreenCanvas(el.naturalWidth, el.naturalHeight).getContext('2d');
+        c.drawImage(el, 0, 0);
+        const all = c.getImageData(0, 0, el.naturalWidth, el.naturalHeight).data;
+        let secret = 0;
+        for (let i = 0; i < all.length; i += 4) {
+          if (Math.abs(all[i] - 213) <= 35 && Math.abs(all[i + 1] - 37) <= 35 && Math.abs(all[i + 2] - 149) <= 35) secret++;
+        }
+        return { size: [el.naturalWidth, el.naturalHeight], secret };
+      });
+
+    await page.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 1920, height: 1080 });
+        const g = c.getContext('2d');
+        g.fillStyle = 'rgb(18, 84, 52)';
+        g.fillRect(0, 0, 1920, 1080);
+        g.fillStyle = 'rgb(213, 37, 149)';
+        g.fillRect(810, 495, 300, 90);
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 48px sans-serif';
+        g.fillText('SECRET42', 845, 558);
+        const pixels = g.getImageData(0, 0, c.width, c.height).data;
+        const track = new MediaStreamTrackGenerator({ kind: 'video' });
+        const writer = track.writable.getWriter();
+        const timer = setInterval(async () => {
+          if (track.readyState === 'ended') return clearInterval(timer);
+          if (writer.desiredSize <= 0) return;
+          const frame = new VideoFrame(pixels, {
+            format: 'RGBA',
+            codedWidth: c.width,
+            codedHeight: c.height,
+            timestamp: Math.round(performance.now() * 1000),
+          });
+          try {
+            await writer.write(frame);
+          } finally {
+            frame.close();
+          }
+        }, 40);
+        return new MediaStream([track]);
+      };
+    });
+
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    await view().getByTestId('take-picture').click();
+    await view().getByText('1920 × 1080 pixels').waitFor();
+
+    // Return to Screenshot mode so the library tray is visible, then select the 1920x1080 tile and open Mark.
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    const trayNow = view().getByTestId('recent-tray');
+    if (!(await trayNow.isVisible())) await view().getByTestId('recent-toggle').click();
+    const hiTile = trayNow.locator('.tray-item').filter({ hasText: '1920 × 1080' }).first();
+    await hiTile.locator('.pick').click();
+    const chosenPanel = view().locator('.side-panel .chosen');
+    await chosenPanel.getByRole('button', { name: 'Mark', exact: true }).click();
+
+    const markDialog = page.getByRole('dialog', { name: 'Mark capture' });
+    await markDialog.waitFor();
+    const markImg = markDialog.locator('.frame img');
+    await until(() => markImg.evaluate((el) => el.complete && el.naturalWidth === 1920 && el.naturalHeight === 1080), 'full 1920x1080 image in Mark');
+
+    // Undo and Redo must appear only once inside Mark.
+    assert.equal(await markDialog.getByRole('button', { name: 'Undo', exact: true }).count(), 1);
+    assert.equal(await markDialog.getByRole('button', { name: 'Redo', exact: true }).count(), 1);
+
+    // Save screenshots of Mark at 1280x800 and 1440x900 in .private/look.
+    const lookDir = join(root, '.private', 'look');
+    mkdirSync(lookDir, { recursive: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(lookDir, 'mark-1280x800.png') });
+    const box1280 = await markImg.boundingBox();
+    assert.ok(box1280 && box1280.width >= 600, `Mark image too small at 1280x800: ${JSON.stringify(box1280)}`);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(lookDir, 'mark-1440x900.png') });
+    const box1440 = await markImg.boundingBox();
+    assert.ok(box1440 && box1440.width >= 700, `Mark image too small at 1440x900: ${JSON.stringify(box1440)}`);
+
+    // Drag a solid Hide cover over the magenta secret box (810..1110, 495..585) with safety margin.
+    await markDialog.getByRole('radio', { name: 'Hide', exact: true }).click();
+    const layerBox = await markDialog.locator('.mark-layer').boundingBox();
+    assert.ok(layerBox && layerBox.width > 0 && layerBox.height > 0);
+    await page.mouse.move(layerBox.x + (780 / 1920) * layerBox.width, layerBox.y + (470 / 1080) * layerBox.height);
+    await page.mouse.down();
+    await page.mouse.move(layerBox.x + (1140 / 1920) * layerBox.width, layerBox.y + (610 / 1080) * layerBox.height, { steps: 6 });
+    await page.mouse.up();
+    await markDialog.getByRole('button', { name: 'Save marks' }).click();
+    await markDialog.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    await markDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await markDialog.waitFor({ state: 'hidden' });
+
+    // Wait for refreshed library thumbnail and check it shows 0 secret pixels.
+    await until(
+      async () => {
+        const res = await countMagentaImgEl('[data-testid="recent-tray"] .tray-item:has-text("1920 × 1080") img');
+        return res.secret === 0;
+      },
+      'library thumbnail refreshed without secret pixels',
+      60,
+    );
+    const thumbRes = await countMagentaImgEl('[data-testid="recent-tray"] .tray-item:has-text("1920 × 1080") img');
+    const results = {};
+    results['Library thumbnail'] = thumbRes.secret;
+
+    // 1. Copy (from ChosenCapture)
+    await chosenPanel.getByRole('button', { name: 'Copy', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 1920, 'copied marked picture', 100);
+    results['Copy'] = (await countMagentaCopied()).secret;
+
+    // 2. Frame -> Save framed…
+    await chosenPanel.getByRole('button', { name: 'Frame', exact: true }).click();
+    const frameDialog = page.getByRole('dialog', { name: 'Frame & background' });
+    await frameDialog.waitFor();
+    await answer(join(out, 'mark-frame.png'));
+    await frameDialog.getByRole('button', { name: 'Save framed…' }).click();
+    await until(() => existsSync(join(out, 'mark-frame.png')), 'saved framed capture', 100);
+    results['Frame'] = (await countMagentaFile(join(out, 'mark-frame.png'))).secret;
+    await frameDialog.focus();
+    await page.keyboard.press('Escape');
+    await frameDialog.waitFor({ state: 'hidden' });
+
+    // 3. Save all unsaved (BEFORE clicking Save… on this take!)
+    // Every other unsaved capture asks for a place too. Those questions are cancelled here, and the
+    // next step waits for the last one, which would otherwise take the place meant for that step.
+    let asked = 0;
+    let lastAsked = 0;
+    const saves = (r) => (r.headers()['x-take'] ?? '').includes('"step":"save"');
+    const asks = (r) => saves(r) && ((asked += 1), (lastAsked = Date.now()));
+    const answered = (r) => saves(r) && ((asked -= 1), (lastAsked = Date.now()));
+    page.on('request', asks).on('requestfinished', answered);
+    await answer(join(out, 'mark-save-all.png'));
+    await view().getByTestId('save-all').click();
+    await until(() => lastAsked && asked === 0 && Date.now() - lastAsked > 1000, 'all unsaved captures asked', 300);
+    page.off('request', asks).off('requestfinished', answered);
+    results['Save all'] = (await countMagentaFile(join(out, 'mark-save-all.png'))).secret;
+
+    // 4. Save… (from ChosenCapture)
+    await answer(join(out, 'mark-save.png'));
+    await chosenPanel.getByRole('button', { name: 'Save…', exact: true }).click();
+    await until(() => existsSync(join(out, 'mark-save.png')), 'saved marked capture', 100);
+    results['Save'] = (await countMagentaFile(join(out, 'mark-save.png'))).secret;
+
+    // 5. Inspect -> Save as (switch format to JPEG so it exercises InspectStage's p.file.handle!)
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    await view().getByLabel('Save format').selectOption('jpeg');
+    await chosenPanel.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await view().getByText('1920 × 1080 pixels').waitFor();
+    await answer(join(out, 'mark-inspect-save.jpg'));
+    await view().getByRole('button', { name: 'Save picture…' }).click();
+    await until(() => existsSync(join(out, 'mark-inspect-save.jpg')), 'saved inspect JPEG', 100);
+    results['Inspect Save as'] = (await countMagentaFile(join(out, 'mark-inspect-save.jpg'))).secret;
+
+    // 6. Inspect -> Copy image
+    await view().getByRole('button', { name: 'Copy image', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 1920, 'inspect copy image', 100);
+    results['Inspect Copy'] = (await countMagentaCopied()).secret;
+
+    // 7. Inspect -> Area -> Save area… and Copy area (covering the entire secret region!)
+    await view().getByRole('radio', { name: 'Area', exact: true }).click();
+    await drag(view().locator('.frame .region'), [750, 450, 420, 180], [1920, 1080]);
+    await view().getByText('420 × 180 pixels at 750, 450').waitFor();
+    await answer(join(out, 'mark-inspect-area.png'));
+    await view().getByRole('button', { name: 'Save area…' }).click();
+    await until(() => existsSync(join(out, 'mark-inspect-area.png')), 'saved inspect area', 100);
+    results['Inspect Save area'] = (await countMagentaFile(join(out, 'mark-inspect-area.png'))).secret;
+
+    await view().getByRole('button', { name: 'Copy area', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 420, 'copied inspect area', 100);
+    results['Inspect Copy area'] = (await countMagentaCopied()).secret;
+
+    // 8. Inspect -> Read text (must NOT contain SECRET42 or SECRET!)
+    await view().getByTestId('read-text').click();
+    await until(
+      async () =>
+        (await view().getByText('No text was found.').isVisible()) ||
+        (await view().getByRole('textbox', { name: 'The text that was read' }).isVisible()),
+      'read text finished',
+      150,
+    );
+    const readText = (await view().getByRole('textbox', { name: 'The text that was read' }).isVisible())
+      ? await view().getByRole('textbox', { name: 'The text that was read' }).inputValue()
+      : '';
+    assert.ok(!/secret/i.test(readText), `secret text leaked via Read text: ${readText}`);
+    results['Read text'] = readText.toUpperCase().includes('SECRET') ? 1 : 0;
+
+    // 9. Inspect -> Crop -> Save a copy
+    await view().getByRole('button', { name: 'Crop', exact: true }).click();
+    await page.getByRole('tab', { name: 'Export', exact: true }).click();
+    await page.getByRole('radio', { name: 'PNG', exact: true }).click();
+    await answer(join(out, 'mark-inspect-crop.png'));
+    await page.getByRole('button', { name: 'Save a copy' }).click({ timeout: 90000 });
+    await until(() => existsSync(join(out, 'mark-inspect-crop.png')), 'saved inspect crop', 300);
+    results['Inspect Crop'] = (await countMagentaFile(join(out, 'mark-inspect-crop.png'))).secret;
+
+    // 10. Inspect -> Annotate or redact -> Save a copy
+    await tool('Capture and record', 'Capture & Record');
+    await view().getByRole('button', { name: 'Annotate or redact' }).click();
+    await page.getByRole('tab', { name: 'Export', exact: true }).click();
+    await page.getByRole('radio', { name: 'PNG', exact: true }).click();
+    await answer(join(out, 'mark-inspect-annotate.png'));
+    await page.getByRole('button', { name: 'Save a copy' }).click({ timeout: 90000 });
+    await until(() => existsSync(join(out, 'mark-inspect-annotate.png')), 'saved inspect annotate', 300);
+    results['Inspect Annotate'] = (await countMagentaFile(join(out, 'mark-inspect-annotate.png'))).secret;
+
+    console.log('SECRET_PIXELS ' + JSON.stringify(results));
+    for (const [k, v] of Object.entries(results)) {
+      assert.equal(v, 0, `${k} leaked ${v} secret pixels`);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
   },
 
   async edit({ page, answer, shot, out }) {
@@ -5438,14 +5694,14 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       [1512, 900],
       [1720, 1000],
     ];
-    const check = async (what, bars, row = true) => {
+    const check = async (what, bars, row = true, kind = '[class*="fit-"]') => {
       const named = [];
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-        const found = await view().evaluate((host) => {
+        const found = await view().evaluate((host, kind) => {
           const shown = (e) => e.getClientRects().length > 0;
-          return [...host.querySelectorAll('[class*="fit-"]')]
+          return [...host.querySelectorAll(kind)]
             .filter((bar) => shown(bar) && bar.querySelector('.bar-word'))
             .map((bar) => {
               const edge = bar.getBoundingClientRect();
@@ -5468,7 +5724,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
                 })),
               };
             });
-        });
+        }, kind);
         assert.equal(found.length, bars, `${what} at ${width}px`);
         for (const { cut, rows, tools } of found) {
           assert.equal(cut, 0, `${what}: tools are cut off at ${width}px`);
@@ -5548,7 +5804,34 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await tool('Files');
     await check('files', 1);
     await tool('Capture and record', 'Capture & Record');
-    await check('capture', 1);
+    // Capture has the header of the studios. Its tools are in the row below the menus.
+    await check('capture', 1, true, '.tool-row');
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const head = view().locator('.studio-head');
+      for (const name of ['Screenshot', 'Record video', 'Inspect & annotate', 'Recent captures', 'New capture'])
+        assert.equal(await head.locator(`button:visible:is([aria-label="${name}"], :text("${name}"))`).count(), 1, `capture: ${name} is missing at ${width}px`);
+      const wrong = await head.evaluate((host) => {
+        const edge = host.getBoundingClientRect();
+        const all = [...host.querySelectorAll('button, input')]
+          .filter((e) => e.getClientRects().length > 0)
+          .map((e) => ({ name: e.getAttribute('aria-label') ?? e.textContent.trim(), at: e.getBoundingClientRect() }));
+        const cut = all.filter(({ at }) => at.right > edge.right + 1 || at.left < edge.left - 1).map((e) => e.name + ' is cut off');
+        const over = all.flatMap((a, i) =>
+          all
+            .slice(i + 1)
+            .filter(
+              (b) =>
+                Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 1 &&
+                Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 1,
+            )
+            .map((b) => `${a.name} covers ${b.name}`),
+        );
+        return [...cut, ...over];
+      });
+      assert.deepEqual(wrong, [], `capture: the header at ${width}px`);
+    }
     await studio();
     await press('New document');
     await page.getByRole('toolbar', { name: 'Markdown tools' }).waitFor();
@@ -5584,24 +5867,32 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
         .evaluateAll((names) => names.filter((n) => n.scrollWidth > n.clientWidth).map((n) => n.innerText));
       assert.deepEqual(cut, [], `names cut off at ${width}px`);
       // The marks of a row come into it when it is pointed at. No name is cut then, and nothing below may move.
-      for (const row of await page.locator('.brief .tool-item').all()) {
-        await page.mouse.move(0, 0);
-        const before = (await row.boundingBox()).height;
-        await row.hover();
+      const rows = page.locator('.brief .tool-item');
+      await page.mouse.move(0, 0);
+      const heights = await rows.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+      for (const [i, row] of (await rows.all()).entries()) {
+        const [x, y] = await row.evaluate((item) => {
+          item.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const box = item.getBoundingClientRect();
+          return [box.x + box.width / 2, box.y + box.height / 2];
+        });
+        await page.mouse.move(x, y);
         const now = await row.evaluate((item) => {
           const name = item.querySelector('strong');
           const box = name.getBoundingClientRect();
           const star = item.querySelector('.star');
           return {
             name: name.innerText,
+            hovered: item.matches(':hover'),
             height: item.getBoundingClientRect().height,
             whole: name.scrollWidth <= name.clientWidth && box.height <= item.clientHeight,
             marks: star.clientWidth > 20 && getComputedStyle(star).opacity === '1',
           };
         });
+        assert.ok(now.hovered, `${now.name} did not receive the pointer at ${width}px`);
         assert.ok(now.whole, `${now.name} is cut off when it is pointed at, at ${width}px`);
         assert.ok(now.marks, `${now.name} shows no marks when it is pointed at, at ${width}px`);
-        assert.equal(now.height, before, `${now.name} grows when it is pointed at, at ${width}px`);
+        assert.equal(now.height, heights[i], `${now.name} grows when it is pointed at, at ${width}px`);
       }
     }
     // Reading that takes a moment is shown, by name.
@@ -5934,9 +6225,14 @@ echo 'ColorModel/Output Mode: Gray *RGB'`,
 
 if (shots) mkdirSync(shots, { recursive: true });
 let failed = 0;
-const one = async ([name, flow], port) => {
+const one = async ([name, flow], port, template) => {
   const started = Date.now();
-  const app = await launch({ port, theme: process.env.FF_THEME ?? 'light', isolatedCare: name === 'system-care' });
+  const app = await launch({
+    port,
+    theme: process.env.FF_THEME ?? 'light',
+    isolatedCare: name === 'system-care',
+    template,
+  });
   app.page.setDefaultTimeout(10000);
   try {
     const result = await flow(helpers(app));
@@ -5956,6 +6252,11 @@ const one = async ([name, flow], port) => {
       app.refused,
       'said:',
       app.notices.slice(-6),
+      'on the screen:',
+      await app.page
+        .locator('[role="dialog"]:visible, [role="alert"]:visible, [role="status"]:visible')
+        .allInnerTexts()
+        .catch(() => []),
     );
     if (shots) await app.page.screenshot({ path: join(shots, `failed-${name}.png`) });
   } finally {
@@ -5963,12 +6264,15 @@ const one = async ([name, flow], port) => {
   }
 };
 /** Runs a flow in a program of its own. A check that stops one flow must not make the other miss a message. */
-const apart = (name, port) =>
+const apart = (name, port, template) =>
   new Promise((done) => {
-    const env = { ...process.env, FF_ALONE: '1', FF_PORT: String(port) };
+    const env = { ...process.env, FF_ALONE: '1', FF_PORT: String(port), FF_FLOW_TEMPLATE: template };
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), name], { env, stdio: 'inherit' });
     child.on('error', (e) => done(console.log(`FAIL ${name}: ${e.message}`) ?? 1));
-    child.on('exit', (code) => done(code === 0 ? 0 : 1));
+    child.on('exit', (code, signal) => {
+      if (code !== 0) console.log(`${name} stopped (${signal ?? 'exit ' + code}). Run alone: node tests/ui/run.mjs ${name}`);
+      done(code === 0 ? 0 : 1);
+    });
   });
 // A name used twice would drop the first flow without a word.
 const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  async '?[\w-]+'?\(/gm);
@@ -5992,7 +6296,8 @@ const expected = `
   studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
   document-formatting document-real-pages document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
   feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
-  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings
+  a-documents-kept b-earlier-workbook c-api-kept d-json-stream e-notes-backup f-scan-and-refresh
+  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings page-recovery spreadsheet-below
 `
   .trim()
   .split(/\s+/);
@@ -6015,24 +6320,29 @@ const partition = process.env.FF_FLOW_PARTITION ?? '';
 assert.ok(['', 'functional', 'studio'].includes(partition), `unknown flow partition ${partition}`);
 if (partition === 'functional') list = list.filter((n) => n !== 'studio');
 if (partition === 'studio') list = list.filter((n) => n === 'studio');
+if (partition && process.env.FF_REQUIRE_FLOWS) assert.ok(list.length, `no workflows in the required ${partition} partition`);
 const workers = process.env.FF_UI_WORKERS === undefined || process.env.FF_UI_WORKERS === '' ? 2 : Number(process.env.FF_UI_WORKERS);
 assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 8, 'the browser worker count must be an integer from 1 to 8');
 const first = Number(process.env.FF_PORT) || 4820;
-if (process.env.FF_ALONE) {
-  assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
-  await one([list[0], flows[list[0]]], first);
-} else {
-  // Two at a time keeps timing realistic on small machines, unless CI sets FF_UI_WORKERS.
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(workers, Math.max(list.length, 1)) }, async () => {
-      while (next < list.length) {
-        const i = next++;
-        // Added after the wait: another loop counts into the same total meanwhile.
-        const code = await apart(list[i], first + i);
-        failed += code;
-      }
-    }),
-  );
+if (process.env.FF_ALONE) assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
+if (list.length === 1) {
+  const template = process.env.FF_ALONE && process.env.FF_FLOW_TEMPLATE;
+  delete process.env.FF_FLOW_TEMPLATE;
+  await one([list[0], flows[list[0]]], first, template);
+} else if (list.length) {
+  // Generate the large synthetic images once. Each flow gets a writable copy under its own home.
+  const supplied = process.env.FF_FIXTURES;
+  const ready = supplied && existsSync(join(supplied, 'survey.pdf'));
+  const template = ready ? supplied : mkdtempSync(join(tmpdir(), 'ff-template-'));
+  try {
+    if (!ready) {
+      const started = performance.now();
+      prepareFixtures(template, supplied && existsSync(supplied) ? supplied : undefined);
+      console.log(`Prepared files for ${list.length} workflows in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    }
+    failed = await runWorkflows(list, workers, (name, i) => apart(name, first + i, template));
+  } finally {
+    if (!ready) rmSync(template, { recursive: true, force: true });
+  }
 }
 process.exitCode = failed ? 1 : 0;

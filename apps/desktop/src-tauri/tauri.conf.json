@@ -53,7 +53,7 @@
     "publisher": "Golam Sorwar",
     "license": "Apache-2.0",
     "licenseFile": "../../../LICENSE",
-    "shortDescription": "Free PDF and image tools that work offline",
+    "shortDescription": "One free app for everyday files",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -159,6 +159,6 @@
         ]
       }
     },
-    "longDescription": "Edit PDFs, resize pictures and convert files offline. Search scanned pages, combine documents or process a folder of images without uploading your files."
+    "longDescription": "Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app. Tools work without the internet unless connecting is their purpose. Results are saved as a copy unless you choose Replace."
   }
 }

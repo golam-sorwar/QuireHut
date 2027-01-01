@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { copyText } from '@/lib/clipboard';
@@ -12,10 +12,7 @@ import type { DataTable } from '@/lib/data';
 import { readFailure } from './read';
 import {
   MOST_VALUES,
-  SUMMARY_DEFAULT_WIDTH,
-  SUMMARY_MIN_WIDTH,
   calcs,
-  clampSummaryWidth,
   percent,
   plainChart,
   suggest,
@@ -26,24 +23,6 @@ import {
   type Detail,
 } from './summary';
 import SummaryChart from './SummaryChart.vue';
-
-const WIDTH_KEY = 'quirehut.summaryPanelWidth';
-function readStoredWidth() {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(WIDTH_KEY) : null;
-    const parsed = raw ? Number(raw) : NaN;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : SUMMARY_DEFAULT_WIDTH;
-  } catch {
-    return SUMMARY_DEFAULT_WIDTH;
-  }
-}
-function storeWidth(width: number) {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(WIDTH_KEY, String(width));
-  } catch {
-    /* Ignore storage errors in restricted contexts. */
-  }
-}
 
 const props = defineProps<{
   title: 'Summary' | 'Chart';
@@ -57,70 +36,6 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; detail: [value: Detail]; change: [config: Config] }>();
 const fields = ['rows', 'columns', 'values'] as const;
-const container = ref(typeof window !== 'undefined' ? window.innerWidth : 1024);
-const rawWidth = ref(readStoredWidth());
-const maxWidth = computed(() => clampSummaryWidth(Number.MAX_SAFE_INTEGER, container.value));
-const panelWidth = computed(() => clampSummaryWidth(rawWidth.value, container.value));
-const resizing = ref(false);
-let resizeObserver: ResizeObserver | undefined;
-let dragStart: { x: number; width: number } | undefined;
-const rootPanel = ref<{ $el?: HTMLElement }>();
-function updateContainer() {
-  const parent = rootPanel.value?.$el?.parentElement;
-  if (parent && parent.clientWidth > 0) container.value = parent.clientWidth;
-  else if (typeof window !== 'undefined') container.value = window.innerWidth;
-}
-function setPanelWidth(next: number) {
-  const clamped = clampSummaryWidth(next, container.value);
-  rawWidth.value = clamped;
-  storeWidth(clamped);
-}
-function onResizeMove(event: PointerEvent) {
-  if (!dragStart) return;
-  setPanelWidth(dragStart.width + (dragStart.x - event.clientX));
-}
-function stopResize() {
-  if (!dragStart) return;
-  dragStart = undefined;
-  resizing.value = false;
-  window.removeEventListener('pointermove', onResizeMove);
-  window.removeEventListener('pointerup', stopResize);
-  window.removeEventListener('pointercancel', stopResize);
-}
-function startResize(event: PointerEvent) {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  updateContainer();
-  dragStart = { x: event.clientX, width: panelWidth.value };
-  resizing.value = true;
-  window.addEventListener('pointermove', onResizeMove);
-  window.addEventListener('pointerup', stopResize);
-  window.addEventListener('pointercancel', stopResize);
-}
-function resizeKey(event: KeyboardEvent) {
-  const step = event.shiftKey ? 64 : 24;
-  if (event.key === 'ArrowLeft') setPanelWidth(panelWidth.value + step);
-  else if (event.key === 'ArrowRight') setPanelWidth(panelWidth.value - step);
-  else if (event.key === 'Home') setPanelWidth(SUMMARY_MIN_WIDTH);
-  else if (event.key === 'End') setPanelWidth(maxWidth.value);
-  else return;
-  event.preventDefault();
-  event.stopPropagation();
-}
-onMounted(() => {
-  updateContainer();
-  if (typeof window !== 'undefined') window.addEventListener('resize', updateContainer);
-  const parent = rootPanel.value?.$el?.parentElement;
-  if (parent && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(updateContainer);
-    resizeObserver.observe(parent);
-  }
-});
-onBeforeUnmount(() => {
-  stopResize();
-  resizeObserver?.disconnect();
-  if (typeof window !== 'undefined') window.removeEventListener('resize', updateContainer);
-});
 const config = ref<Config>({ ...(props.initial ?? suggest(props.headings)) });
 const result = shallowRef<Aggregate>();
 const others = shallowRef<Aggregate[]>([]);
@@ -318,21 +233,7 @@ function swap(field: (typeof fields)[number]) {
 }
 </script>
 <template>
-  <SidePanel ref="rootPanel" class="pivot" :style="{ width: panelWidth + 'px' }" :title="props.title" @close="emit('close')">
-    <div
-      class="resize-handle"
-      :class="{ active: resizing }"
-      role="separator"
-      aria-orientation="vertical"
-      :aria-label="'Resize ' + props.title.toLowerCase() + ' panel'"
-      title="Drag or use left and right arrows to resize"
-      tabindex="0"
-      :aria-valuemin="SUMMARY_MIN_WIDTH"
-      :aria-valuemax="maxWidth"
-      :aria-valuenow="panelWidth"
-      @pointerdown="startResize"
-      @keydown="resizeKey"
-    />
+  <SidePanel class="pivot" size="summary" :most="720" :title="props.title" @close="emit('close')">
     <div class="controls">
       <label v-for="field in fields" :key="field">
         <span>{{ field[0]!.toUpperCase() + field.slice(1) }}</span>
@@ -502,40 +403,9 @@ function swap(field: (typeof fields)[number]) {
   margin: 0;
 }
 .pivot {
-  position: relative;
-  min-width: 260px;
   max-width: min(720px, calc(100% - 280px));
   flex-shrink: 0;
   font-size: 13px;
-}
-.resize-handle {
-  position: absolute;
-  left: -3px;
-  top: 0;
-  bottom: 0;
-  width: 6px;
-  cursor: col-resize;
-  z-index: 10;
-  touch-action: none;
-}
-.resize-handle::after {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: transparent;
-  transition: background-color 0.12s ease;
-}
-.resize-handle:hover::after,
-.resize-handle:focus-visible::after,
-.resize-handle.active::after {
-  background: var(--action);
-}
-.resize-handle:focus-visible {
-  outline: 2px solid var(--action);
-  outline-offset: -2px;
 }
 .pivot :deep(header) {
   padding: 8px 12px 0 16px;

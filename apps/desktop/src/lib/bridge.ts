@@ -1,8 +1,11 @@
 /** The only door to the native side. It carries typed commands and opaque handles, never paths. */
 import { recordChange } from './system-care/timeline';
+import type { WorkKept } from '@/bindings/WorkKept';
+import type { WorkKind } from '@/bindings/WorkKind';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
 import type { Adjust } from '@/bindings/Adjust';
+import type { Area } from '@/bindings/Area';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { Components } from '@/bindings/Components';
 import type { Command } from '@/bindings/Command';
@@ -29,6 +32,7 @@ import type { CareVitals } from '@/bindings/CareVitals';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
 import type { CareScanProgress } from '@/bindings/CareScanProgress';
 import type { CareExtraReview } from '@/bindings/CareExtraReview';
+import type { CarePhones } from '@/bindings/CarePhones';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareResult } from '@/bindings/CareResult';
 import type { CareRecovery } from '@/bindings/CareRecovery';
@@ -91,6 +95,15 @@ import type { MailServiceStatus } from '@/bindings/MailServiceStatus';
 import type { MailTestResult } from '@/bindings/MailTestResult';
 import type { MailWorkspace } from '@/bindings/MailWorkspace';
 
+/** Settings of a page that came back, with the files they belong to. The page checks `data` before it uses it. */
+export interface RecoveredWork {
+  id: string;
+  kind: WorkKind;
+  file: OpenedFile;
+  session: Session | null;
+  extras: OpenedFile[];
+  data: string;
+}
 interface Results {
   capabilities: Capabilities;
   pickFiles: OpenedFile[];
@@ -104,9 +117,14 @@ interface Results {
   close: null;
   unsaved: Unsaved[];
   recover:
-    { media: OpenedFile } | { file: OpenedFile; session: Session } | { markdown: MarkdownOpened } | { review: RecoveredReview };
+    | { media: OpenedFile }
+    | { file: OpenedFile; session: Session }
+    | { markdown: MarkdownOpened }
+    | { review: RecoveredReview }
+    | { work: RecoveredWork };
   forgetUnsaved: null;
   keepReview: boolean;
+  keepWork: WorkKept;
   edit: Session;
   undo: Session;
   redo: Session;
@@ -210,6 +228,7 @@ interface Results {
   enterCareFolder: Grant;
   careReference: boolean;
   careExtraSources: CareExtraReview;
+  carePhones: CarePhones;
   forgetCareFolder: null;
   systemCare: SystemCareSnapshot;
   careApps: AppsInventory;
@@ -305,6 +324,8 @@ interface Results {
   openPlace: OpenedFile;
   findPlace: FileRefStatus;
   notebook: unknown;
+  linkedData: unknown;
+  lastTabs: unknown;
   officePreview: unknown;
   reminders: unknown;
   apiStudio: unknown;
@@ -562,6 +583,9 @@ export interface NativeCaptureCapabilities {
   clipboardFile: boolean;
   nativeScreenRecorder: boolean;
   systemAudioNative: boolean;
+  /** Whether the screen overlay is on here unless a person chose otherwise. */
+  overlayByItself: boolean;
+  globalShortcuts: boolean;
 }
 
 export interface NativeMonitor {
@@ -667,10 +691,99 @@ export async function nativeCaptureVisibility(visible: boolean): Promise<boolean
   return invoke<boolean>('capture_window_visibility', { visible }).catch(() => false);
 }
 
+/** Why the present picker takes the picture and not the screen overlay. */
+export type OverlayRefusal = 'off' | 'permission' | 'system' | 'failed';
+
+export interface OverlayDoneAsk {
+  token: string;
+  area?: Area;
+  cancel?: boolean;
+}
+
+export interface CardActAsk {
+  action: string;
+  take?: string;
+}
+
+export interface PinOpenAsk {
+  take: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  label?: string;
+}
+
+export interface PinActAsk {
+  action: string;
+  token?: string;
+  dx?: number;
+  dy?: number;
+  width?: number;
+  opacity?: number;
+  clickThrough?: boolean;
+}
+
+/** Opens the screen overlay. Gives nothing when it opened, or why it did not. */
+export async function nativeOverlayOpen(mode: 'area' | 'screen'): Promise<OverlayRefusal | null> {
+  if (!native) return 'off';
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<OverlayRefusal | null>('overlay_open', { ask: { mode } }).catch(() => 'failed' as const);
+}
+
+export async function nativeOverlayDone(ask: OverlayDoneAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('overlay_done', { ask }).catch(() => undefined);
+}
+
+/** False when the action did not work, so the card can say so. */
+export async function nativeCardAct(ask: CardActAsk): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('card_act', { ask }).then(
+    () => true,
+    () => false,
+  );
+}
+
+export async function nativePinOpen(ask: PinOpenAsk): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('pin_open', { ask }).catch(() => false);
+}
+
+export async function nativePinAct(ask: PinActAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('pin_act', { ask }).catch(() => undefined);
+}
+
 export async function onCaptureAction(handler: (action: string) => void): Promise<() => void> {
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<string>('capture-action', (e) => handler(e.payload));
+}
+
+/** Why a shortcut or menu item could not use the screen overlay, or that its picture was not kept. */
+export async function onOverlayRefused(handler: (reason: OverlayRefusal | 'not-kept') => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on<OverlayRefusal | 'not-kept'>('capture-overlay-refused', (e) => handler(e.payload));
+}
+
+/** A small card asks the page to go on with its picture. */
+export async function onCardAction(handler: (action: string, take: string) => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on<{ action: string; take: string }>('capture-card-action', (e) => handler(e.payload.action, e.payload.take));
+}
+
+/** The kept captures changed outside the page. */
+export async function onCaptureLibrary(handler: () => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on('capture-library', () => handler());
 }
 
 export async function onCaptureState(handler: (state: CaptureSessionSnapshot) => void): Promise<() => void> {
@@ -695,15 +808,32 @@ export async function openBrowser() {
   return invoke<void>('open_browser');
 }
 
-/** The keys that open the small window over other programs. False when they can't be used there. */
-export async function quickKey(keys: string | null): Promise<boolean> {
+export interface GlobalShortcutInfo {
+  mode: 'ready' | 'portal' | 'manual' | 'local';
+  message: string;
+  platform: string;
+}
+
+/** Uses these keys for one system-wide action from now on, or none. False when another program has them. */
+export async function globalKey(name: string, keys: string | null): Promise<boolean> {
   if (!native) return false;
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('quick_key', { keys }).catch(() => false);
+  return invoke<boolean>('global_key', { name, keys }).catch(() => false);
 }
-/** Tells when the keys that open the small window belong to another program since QuireHut was last open. */
-export async function quickKeyTaken(keys: string | undefined): Promise<boolean> {
-  return native && !!keys && !(await quickKey(keys));
+/** Names of saved shortcuts that another program or this computer did not allow at this start. */
+export async function globalKeysTaken(): Promise<string[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string[]>('global_keys_taken').catch(() => []);
+}
+export async function globalShortcutInfo(): Promise<GlobalShortcutInfo> {
+  if (!native) return { mode: 'local', message: '', platform: '' };
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<GlobalShortcutInfo>('global_shortcut_info').catch(() => ({
+    mode: 'manual',
+    message: 'Set a shortcut for QuireHut in the system settings, or use the Capture menu.',
+    platform: '',
+  }));
 }
 type QuickDraft = { revision: string; text: string };
 /** No argument reads the single local draft. Null means recovery is off. */

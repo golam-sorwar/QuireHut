@@ -39,6 +39,8 @@ priority = 100
 [[profile.default.overrides]]
 filter = '''
 test(=recognition_through_the_whole_application)
+| test(=a_published_file_is_known_by_its_content_and_kept_with_its_kind)
+| test(/p1_five_hundred_random_sequences/)
 | test(=small_figures_of_a_scan_stay_readable)
 | test(=streaming_mbox_exports_over_2000_messages_as_a_stable_snapshot)
 '''

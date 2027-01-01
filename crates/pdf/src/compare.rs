@@ -484,8 +484,11 @@ pub fn report(left: Doc, right: Doc, all: &[PageDifference]) -> Result<Doc> {
     c.place(&mut doc, p, false)?;
     out.push(p);
     // The pages.
-    let mut sides = vec![];
+    let (mut sides, mut files) = (vec![], vec![]);
     for mut d in [left, right] {
+        // The report shows pages and carries nothing else of either document.
+        files.extend(crate::attachments::held(&d).into_values());
+        crate::attachments::remove(&mut d)?;
         annot::flatten(&mut d, true, true)?;
         sides.push(doc.absorb(d)?);
     }
@@ -554,7 +557,9 @@ pub fn report(left: Doc, right: Doc, all: &[PageDifference]) -> Result<Doc> {
     for k in ["AcroForm", "Names", "Outlines", "Dests", "PageLabels"] {
         c.remove(k.as_bytes());
     }
+    // Notes about pages that were only shown would puzzle here.
     doc.warnings.clear();
+    crate::attachments::left_out(&mut doc, files);
     Ok(doc)
 }
 

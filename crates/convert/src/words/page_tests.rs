@@ -776,7 +776,7 @@ fn new_headers_have_places_fields_a_line_and_a_watermark() {
     head.watermark = Some("Confidential <1>".into());
     head.lines[0].left[0].format = Some(format::Appearance {
         bold: Some(true),
-        size: Some(9),
+        size: Some(9.0),
         ..Default::default()
     });
     head.lines[0].right = vec![

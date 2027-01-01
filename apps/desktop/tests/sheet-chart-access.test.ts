@@ -191,6 +191,7 @@ it('explains the print omission at the Print button for selected cells and all s
             rows: [{ source: 1, cells: [{ text: 'Sale' }] }],
             titleRows: [],
             titleColumns: [],
+            left: { charts: 1, outside: 0, pictures: 2 },
           },
         },
       ],
@@ -201,7 +202,7 @@ it('explains the print omission at the Print button for selected cells and all s
     await w.get('select').setValue(scope);
     await flushPromises();
     const id = w.get('[type=submit]').attributes('aria-describedby');
-    expect(w.get(`[id="${id}"]`).text()).toContain('Pictures and charts');
+    expect(w.get(`[id="${id}"]`).text()).toBe('1 chart and 2 pictures are left out of this preview and the printed pages.');
     expect(w.get('.sheet-page').text()).toBe('Sale');
   }
   w.unmount();

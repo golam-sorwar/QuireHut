@@ -20,9 +20,9 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary: 'Read public articles in Reader Mode without page scripts or cookies. Review each address before connecting.',
+    summary: 'Open websites in tabs, with bookmarks, downloads and separate profiles. It connects when you open an address.',
     runtime:
-      'Enabling Browser opens no pages. Disabling it keeps your saved data. Interactive sites and local projects need a compatible preview build.',
+      'Enabling Browser opens no pages. Websites you open can store cookies and connect to other services, as in any browser. Where this computer cannot show websites, Browser offers your default browser. Disabling removes it from Tools while keeping your saved data. Your choice carries over across updates.',
   },
   {
     id: 'writing-assistant',
@@ -30,9 +30,9 @@ const cards = [
     icon: 'pen',
     name: 'Writing Assistant',
     summary:
-      'Select text and right-click in the Browser draft, supported website fields or Markdown Studio’s source view. Review suggestions before replacing text.',
+      'Select text and right-click in the Browser draft or Markdown Studio’s source view. On Linux this also works in plain text boxes of websites. Review suggestions before replacing text.',
     runtime:
-      'Basic edits use offline English rules. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
+      'Basic edits use English rules on this computer. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
   },
   {
     id: 'sample-guide',
@@ -104,7 +104,7 @@ function confirm() {
           You can still use Writing Assistant in Markdown Studio.
         </p>
         <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'" class="meta">
-          Edits use offline English rules. Built in · Disabling frees no storage.
+          Edits use English rules on this computer. Built in · Disabling frees no storage.
         </p>
         <p v-else class="meta">{{ card.runtime }} Built in · Disabling frees no storage.</p>
         <div class="row wrap">

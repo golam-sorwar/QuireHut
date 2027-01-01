@@ -117,7 +117,7 @@ describe('Computer Care workspace', () => {
     await w.setProps({ section: 'storage', routeSerial: 1 });
     expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Space');
     await w.get('[role="tab"][aria-selected="true"]').trigger('keydown', { key: 'End' });
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Safety Net');
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Recovery');
     await w.setProps({ section: 'storage', routeSerial: 2 });
     expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Space');
     expect(bridge.systemCare).toHaveBeenCalledTimes(1);
@@ -125,7 +125,7 @@ describe('Computer Care workspace', () => {
     w.unmount();
   });
 
-  it('invalidates an in-flight reply on hide and never samples in the background', async () => {
+  it('finishes a reading in a hidden tab and never starts one there', async () => {
     const shown = ref(false);
     let resolve!: (value: SystemCareSnapshot) => void;
     bridge.systemCare.mockReturnValueOnce(
@@ -138,16 +138,32 @@ describe('Computer Care workspace', () => {
     shown.value = true;
     await nextTick();
     shown.value = false;
-    expect(bridge.cancelSystemCare).toHaveBeenCalledWith({ id: 'review-1' });
+    resolve(snapshot());
+    await flushPromises();
+    expect(bridge.cancelSystemCare).not.toHaveBeenCalled();
     shown.value = true;
     await nextTick();
     expect(bridge.systemCare).toHaveBeenCalledTimes(1);
-    await w.get('[data-testid="sc-refresh"]').trigger('click');
-    await flushPromises();
-    resolve({ ...snapshot(), platform: 'windows' });
-    await flushPromises();
     expect(w.get('header').text()).toContain('Linux');
-    expect(w.get('header').text()).not.toContain('Windows');
+    w.unmount();
+  });
+
+  it('leaves an open tool as it is when another tab was in front', async () => {
+    const shown = ref(true);
+    const w = open(shown);
+    await flushPromises();
+    await w.setProps({ section: 'cleanup', routeSerial: 1 });
+    await w.get('[data-testid=sc-all-tools]').trigger('click');
+    await vi.waitFor(() => expect(w.find('[data-testid=sc-task-protected]').exists()).toBe(true), { timeout: 4000 });
+    await w.get('[data-testid=sc-task-protected]').trigger('click');
+    await flushPromises();
+    const tool = () => w.find('[data-testid=sc-task-back]').exists();
+    expect(tool()).toBe(true);
+    shown.value = false;
+    await flushPromises();
+    shown.value = true;
+    await flushPromises();
+    expect(tool()).toBe(true);
     w.unmount();
   });
 

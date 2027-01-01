@@ -205,7 +205,9 @@ fn streaming_excel_keeps_styles_sparse_positions_and_saved_results() {
     assert_eq!(s.raw(1, 1), "1");
     assert_eq!(s.value(1, 2), "0");
     assert_eq!(s.details(1, 2).formula.as_deref(), Some("B2*2"));
-    assert!(s.details(2, 2).doubtful);
+    // This one has no result in the file.
+    assert_eq!(s.value(2, 2), "0");
+    assert!(!s.details(2, 2).doubtful);
     assert_eq!(s.hidden_rows(), [3]);
     assert_eq!(s.hidden_columns(), [4]);
     assert!(s.widths()[0] > s.widths()[1]);

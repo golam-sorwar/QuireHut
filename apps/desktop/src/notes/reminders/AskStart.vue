@@ -34,7 +34,10 @@ async function answer(yes: boolean) {
 <template>
   <ModalDialog v-if="open" title="Start quietly with the computer?" @close="!busy && answer(false)">
     <div class="ask">
-      <p>Reminders arrive only while QuireHut is running. It can start without a window when you sign in.</p>
+      <p>
+        Reminders arrive only while QuireHut is running. Nothing appears while it is closed. It can start without a window when
+        you sign in.
+      </p>
       <p class="muted">You can change this at any time under Tools, Start at login.</p>
       <div class="actions">
         <button type="button" class="btn" :disabled="busy" @click="answer(false)">No</button>

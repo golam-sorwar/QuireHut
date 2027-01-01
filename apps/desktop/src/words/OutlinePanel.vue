@@ -4,14 +4,13 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import { settings } from '@/lib/store';
 import type { WordEditor } from './editor';
 import { contexts, findText, pageSize } from './find';
-import { paragraph } from './layout';
 import { sectionAt } from './paper';
 import { recounted, recount } from './numbering';
-import { replaceMatches } from './review';
+import { replaceMatches, wholeDocument } from './review';
 
 const props = defineProps<{ editor: WordEditor; inEdge?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
-const { blocks, index, ready, message, mode, change, focus, span, current, draft, selected } = props.editor;
+const { blocks, index, ready, message, mode, change, focus, span, current, draft, selected, loaded } = props.editor;
 const query = ref(''),
   replacement = ref(''),
   scope = ref('document'),
@@ -25,6 +24,11 @@ const outline = computed(() => {
     return first || block.heading ? [{ block, i, section: first ? section : undefined }] : [];
   });
 });
+/** Whether a bookmark, comment or field of the file goes over the place before this block. */
+function tied(i: number) {
+  const next = blocks.value.slice(i).find((b) => b.source !== undefined)?.source;
+  return next !== undefined && !!loaded.value?.styles?.blocks?.[next]?.tied;
+}
 /** Stop at the next peer or parent. Neither the heading nor its neighbour can leave children behind. */
 function swap(direction: -1 | 1) {
   const list = blocks.value,
@@ -40,17 +44,10 @@ function swap(direction: -1 | 1) {
   const start = Math.min(neighbour, index.value),
     middle = Math.max(neighbour, index.value),
     end = boundary(middle, 1);
-  let originalInFirst = false;
-  for (let i = start; i < end; i++) {
-    const b = list[i]!;
-    if (!paragraph(b) || b.hidden || b.ends || b.before !== undefined || b.comment || b.runs?.some((p) => p.field || p.picture))
-      return;
-    // The Word writer must encounter the original paragraphs in their original order.
-    if (b.source !== undefined) {
-      if (originalInFirst && i >= middle) return;
-      if (i < middle) originalInFirst = true;
-    }
-  }
+  // Tables, pictures and protected objects go along as they are. The end of a section holds the pages before it, and an
+  // open suggestion or a new comment is decided where it stands.
+  if (list.slice(start, end).some((b) => b.ends || b.before !== undefined || b.comment)) return;
+  if (tied(start) || tied(middle) || tied(end)) return;
   return { start, middle, end };
 }
 const up = computed(() => swap(-1)),
@@ -64,8 +61,7 @@ function move(plan: ReturnType<typeof swap>) {
   if (!start) {
     // change() puts the page settings on the new first block. Do not leave a second copy behind.
     const old = { ...next[displaced]! };
-    delete old.paper;
-    delete old.book;
+    for (const key of wholeDocument) delete old[key];
     next[displaced] = old;
   }
   const counted = recount(next);
@@ -176,10 +172,10 @@ function apply(one?: { i: number; at: number }) {
       <small v-else-if="inEdge || mode !== 'edit'">Return to the body in Editing mode to move a section.</small>
       <small v-else-if="!selected?.heading">Choose a heading to move it with its contents.</small>
       <small v-else-if="!up && !down"
-        >Moves need a heading at the same level. Breaks, objects, review marks and protected or imported order stay in
-        place.</small
+        >Moves need a heading at the same level. Section breaks, open suggestions, new comments and bookmarks across both parts
+        stay in place.</small
       >
-      <small v-else>Move this heading and its contents past a heading at the same level.</small>
+      <small v-else>Move this heading, with its text, tables and pictures, past a heading at the same level.</small>
       <button
         v-for="{ block, i, section: number } of outline"
         :key="i"

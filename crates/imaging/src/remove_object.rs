@@ -221,8 +221,14 @@ fn fill(img: &mut RgbaImage, mask: &GrayImage, x0: u32, y0: u32, x1: u32, y1: u3
         2
     };
     let mut refined = smooth.clone();
+    let grid = PatchGrid {
+        w: rw as i32,
+        h: rh as i32,
+        px: &smooth,
+        known: &known,
+    };
     for &(x, y) in &holes {
-        if let Some((bx, by)) = best_patch(x as i32, y as i32, rw as i32, rh as i32, &smooth, &known, search, step) {
+        if let Some((bx, by)) = best_patch(&grid, x as i32, y as i32, search, step) {
             refined[y * rw + x] = px[by as usize * rw + bx as usize];
         }
     }
@@ -267,16 +273,15 @@ fn neighbours(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = (u
         })
 }
 
-fn best_patch(
-    x: i32,
-    y: i32,
+struct PatchGrid<'a> {
     w: i32,
     h: i32,
-    px: &[[u8; 4]],
-    known: &[bool],
-    search: i32,
-    step: i32,
-) -> Option<(i32, i32)> {
+    px: &'a [[u8; 4]],
+    known: &'a [bool],
+}
+
+fn best_patch(grid: &PatchGrid<'_>, x: i32, y: i32, search: i32, step: i32) -> Option<(i32, i32)> {
+    let (w, h, known) = (grid.w, grid.h, grid.known);
     let mut best: Option<(i64, i32, i32)> = None;
     let mut cy = (y - search).max(R);
     while cy <= (y + search).min(h - 1 - R) {
@@ -284,7 +289,7 @@ fn best_patch(
         while cx <= (x + search).min(w - 1 - R) {
             let ci = (cy as usize) * (w as usize) + (cx as usize);
             if known[ci] {
-                if let Some(score) = patch_score(x, y, cx, cy, w, h, px, known) {
+                if let Some(score) = patch_score(grid, x, y, cx, cy) {
                     if best.is_none_or(|b| score < b.0) {
                         best = Some((score, cx, cy));
                     }
@@ -302,7 +307,7 @@ fn best_patch(
             while cx2 <= (bx + step).min(w - 1 - R) {
                 let ci = (cy2 as usize) * (w as usize) + (cx2 as usize);
                 if known[ci] {
-                    if let Some(score) = patch_score(x, y, cx2, cy2, w, h, px, known) {
+                    if let Some(score) = patch_score(grid, x, y, cx2, cy2) {
                         if best2.is_none_or(|b| score < b.0) {
                             best2 = Some((score, cx2, cy2));
                         }
@@ -317,7 +322,8 @@ fn best_patch(
     best.map(|(_, cx, cy)| (cx, cy))
 }
 
-fn patch_score(x: i32, y: i32, cx: i32, cy: i32, w: i32, h: i32, px: &[[u8; 4]], known: &[bool]) -> Option<i64> {
+fn patch_score(grid: &PatchGrid<'_>, x: i32, y: i32, cx: i32, cy: i32) -> Option<i64> {
+    let (w, h, px, known) = (grid.w, grid.h, grid.px, grid.known);
     let mut s: i64 = 0;
     let mut n: i64 = 0;
     for dy in -R..=R {

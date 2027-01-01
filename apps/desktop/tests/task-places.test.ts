@@ -99,7 +99,7 @@ it('lets an edited task choose a linked place and writes the marker on its line'
   try {
     await flushPromises();
     await app.get('.card .name').trigger('contextmenu');
-    const edit = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edit task…');
+    const edit = [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Edit task…');
     expect(edit).toBeDefined();
     edit!.click();
     await flushPromises();

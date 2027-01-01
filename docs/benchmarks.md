@@ -30,10 +30,10 @@ With workbook editing, Word formatting and the response transfer included, the b
 
 Five paired runs measured user and system CPU time for `projectProblem` in Node 24.22.3 on a shared Linux machine during other builds. The order alternated. The synthetic projects followed `api-secrets.test.ts`. One had 500 requests and 20 environments, each with a variable containing 15,000 copies of the same query parameter. The other had 150,000 quoted variable references in one JSON body and 50 environments.
 
-| Project            | Median CPU time before | Median CPU time after |
-| ------------------ | ---------------------: | --------------------: |
-| Repeated parameter |               6,032 ms |                737 ms |
-| JSON body          |               4,559 ms |              3,005 ms |
+| Project | Median CPU time before | Median CPU time after |
+| --- | ---: | ---: |
+| Repeated parameter | 6,032 ms | 737 ms |
+| JSON body | 4,559 ms | 3,005 ms |
 
 Every run stopped at the first request with the same warning that the project could not be fully checked. The JSON scan now locates names in the whole body once instead of twice. Its CPU time varied from 2,898 to 6,966 ms before and 2,221 to 4,487 ms afterwards. These measurements exclude project creation and the interface.
 
@@ -43,18 +43,18 @@ Five more pairs isolated the cost of decoding consecutive identical query parame
 
 On 30 December 2026, a development build of the mail reader read made-up HTML messages on a shared virtual Linux machine with 4 cores of an Intel Xeon at 2.10 GHz. Other programs were running, and single runs of the same message differed by up to a third. The timer covered `parse_mail`, which makes the plain text, the preview and the list of links. The messages that took seconds before the change were timed once. Every other figure is the lowest of two or three runs. A KB is 1,024 bytes here.
 
-| Message                                                             |     Size |  Before |  After |
-| ------------------------------------------------------------------- | -------: | ------: | -----: |
-| Ordinary paragraphs                                                 |   800 KB |   52 ms |  59 ms |
-| Ordinary paragraphs                                                 | 4,096 KB |  292 ms | 296 ms |
-| Only comments that never close                                      |   800 KB |   70 ms |  55 ms |
-| Only comments that never close                                      | 4,096 KB |  298 ms | 277 ms |
-| A comment that never closes before each style                       |   200 KB |  1.61 s |  15 ms |
-| A comment that never closes before each style                       |   800 KB |  26.1 s |  48 ms |
-| A comment that never closes before each style                       | 1,600 KB | 100.9 s |  96 ms |
-| A comment that never closes before each style                       | 4,096 KB | 640.3 s | 247 ms |
-| The same inside the text of one link                                |   800 KB |  76.6 s | 112 ms |
-| 100 links, each with 64 KB of unclosed comments and `é` as its text | 6,403 KB |  2.27 s | 0.70 s |
+| Message | Size | Before | After |
+| --- | ---: | ---: | ---: |
+| Ordinary paragraphs | 800 KB | 52 ms | 59 ms |
+| Ordinary paragraphs | 4,096 KB | 292 ms | 296 ms |
+| Only comments that never close | 800 KB | 70 ms | 55 ms |
+| Only comments that never close | 4,096 KB | 298 ms | 277 ms |
+| A comment that never closes before each style | 200 KB | 1.61 s | 15 ms |
+| A comment that never closes before each style | 800 KB | 26.1 s | 48 ms |
+| A comment that never closes before each style | 1,600 KB | 100.9 s | 96 ms |
+| A comment that never closes before each style | 4,096 KB | 640.3 s | 247 ms |
+| The same inside the text of one link | 800 KB | 76.6 s | 112 ms |
+| 100 links, each with 64 KB of unclosed comments and `é` as its text | 6,403 KB | 2.27 s | 0.70 s |
 
 The slow messages repeat `<!-- a <style>b</style> `. A single pattern used to find comments, scripts, styles, the head and the title. After each style it searched to the end of the message again for the end of the comment, so four times the size took about sixteen times as long. An unclosed script, style, head or title before each closed comment took 1.6 to 2.0 s at 200 KB and 27 to 32 s at 800 KB. The reader now looks for each kind of closing from where its last search ended. An opening without a closing still hides nothing.
 
@@ -105,11 +105,11 @@ Run `node tests/ui/scrolling.mjs` after building the web assets, debug harness a
 One Linux x64 comparison used Chromium at 1280 × 800, the production web assets and debug Rust binaries. The CPU was a Xeon Platinum 8573C with a four-core quota. A memory check ran concurrently. Each 120-page scan repeats one 12 MP JPEG with alternating edge marks. The control file has 38 lines of text per page. Each pass had 299 samples. The starting revision was `7d63beb`.
 
 | Document and scale | Missing before | Missing after | Preview only after | p95 frame interval before → after | Final detail wait before → after |
-| ------------------ | -------------: | ------------: | -----------------: | --------------------------------: | -------------------------------: |
-| Text 1×            |              0 |             0 |                  0 |                        17 → 17 ms |                         0 → 0 ms |
-| Text 2×            |              0 |             0 |                  0 |                        33 → 33 ms |                         0 → 0 ms |
-| Scan 1×            |            135 |             0 |                  3 |                        17 → 17 ms |                         0 → 0 ms |
-| Scan 2×            |            269 |            32 |                197 |                        17 → 33 ms |                    1,102 → 54 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Text 1× | 0 | 0 | 0 | 17 → 17 ms | 0 → 0 ms |
+| Text 2× | 0 | 0 | 0 | 33 → 33 ms | 0 → 0 ms |
+| Scan 1× | 135 | 0 | 3 | 17 → 17 ms | 0 → 0 ms |
+| Scan 2× | 269 | 32 | 197 | 17 → 33 ms | 1,102 → 54 ms |
 
 At 2× the longest gap fell from 23 samples to eight. More frames showed content, but most of those showed a preview and the p95 frame interval increased. Under simultaneous compilation a separate pass still missed 106 samples at 1× and 95 at 2×. These results cover a browser harness. Native web views and varied real scans need separate checks.
 
@@ -123,10 +123,10 @@ With identical local debug settings and the reader changes, removing unused ONNX
 
 Two generated 75-page PDFs ran in Chromium with the local worker at double pixel density. Each file had five passes before and five after the change. Each pass moved ten pages in 240 animation frames, then jumped to page 75. A point 21 pixels to the right of the centre fell on a page for 230 frames. Gaps between pages were excluded.
 
-| File and window                | Frames without a canvas at that point before |    After |
-| ------------------------------ | -------------------------------------------: | -------: |
-| Dense text, light, 1280 × 800  |                                   210 of 230 | 0 of 230 |
-| Scanned pages, dark, 900 × 600 |                                   206 of 230 | 0 of 230 |
+| File and window | Frames without a canvas at that point before | After |
+| --- | ---: | ---: |
+| Dense text, light, 1280 × 800 | 210 of 230 | 0 of 230 |
+| Scanned pages, dark, 900 × 600 | 206 of 230 | 0 of 230 |
 
 The counts were the same in all five passes. The reader now asks for visible tiles during scrolling and reuses pending requests in overlapping areas. This check measures canvas coverage at one point. It cannot establish when every pixel appeared in a native window.
 
@@ -156,6 +156,20 @@ An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,
 
 With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
+## QuireHut Computer Care duplicate search on Linux
+
+The debug browser harness searched a made-up library of 60,800 files on a virtual Linux machine with four processors and 8 GB of memory. It held 400 pairs of equal files of about 200 KB. The version before and the new one ran by turns, twice each, with a warm filesystem cache.
+
+| | Version 1.5.0 | In parts |
+| --- | --- | --- |
+| First groups to review | 5.3 and 6.2 s | 0.49 and 0.51 s |
+| All parts | 5.3 and 6.2 s | 6.7 and 6.8 s, in six parts |
+| Groups that could be reviewed | 80 of 400 | 400 of 400 |
+| Peak memory of the harness | 38 and 39 MiB | 41 MiB |
+| Time until Stop answered | 11 ms | 10 and 11 ms |
+
+The search of the whole library took longer, because each part looks at the files again. The time a person needs to review the groups is not included. Windows and macOS were not measured.
+
 ## Mixed order on macOS
 
 On an Apple M3 Pro with 18 GiB, macOS 27.3 arm64, a debug CLI run compressed the synthetic `mixed-order.pdf` from 1,490,780 to 481,403 bytes with `compress --max 500000`. The 4.98 s run overlapped other tests. The original SHA-256 stayed unchanged. Generate the file with `python3 tests/fixtures/make.py <folder>`.
@@ -176,11 +190,11 @@ These measurements come from a single Linux development run. They cover individu
 
 The test generated one 894,762-byte PDF with a 1600 × 1200 textured JPEG and searchable text. PDFium reopened every output, extracted matching text and rendered the page at 144 DPI. PSNR covers only the picture region. Higher RGB PSNR indicates pixels closer to the original rendering.
 
-| Method                              | Output bytes | Reduction | RGB PSNR |  Elapsed |
-| ----------------------------------- | -----------: | --------: | -------: | -------: |
-| Ghostscript 10.05.1 ebook           |       71,987 |    91.95% | 29.82 dB |   337 ms |
-| QuireHut Screen                     |       66,400 |    92.58% | 32.11 dB |    79 ms |
-| QuireHut with a 100,000-byte target |       93,054 |    89.60% | 38.48 dB | 1,412 ms |
+| Method | Output bytes | Reduction | RGB PSNR | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Ghostscript 10.05.1 ebook | 71,987 | 91.95% | 29.82 dB | 337 ms |
+| QuireHut Screen | 66,400 | 92.58% | 32.11 dB | 79 ms |
+| QuireHut with a 100,000-byte target | 93,054 | 89.60% | 38.48 dB | 1,412 ms |
 
 The target search kept more detail on this page and finished 6,946 bytes under budget. Ghostscript timing includes launching the process and reading the output. QuireHut ran in memory. The presets have different quality settings, so the timings cannot establish a general speed advantage. This fixture does not establish how small a particular customer PDF can get.
 
@@ -198,16 +212,16 @@ An isolated FFmpeg 7.1.5 test used one second of synthetic 160 × 96 video at 24
 
 Video work was measured on 23 December 2026 on a shared Linux machine with 4 cores and a debug build of the application. The footage is made up: a moving pattern with a white frame and a tone at every full second. Times include the check that plays the result from start to end. The last column is how far the sound was from its picture at the beginning, in the middle and at the end, read with another FFmpeg.
 
-| Work                                       | Seconds | Result        | Sound against picture, ms |
-| ------------------------------------------ | ------- | ------------- | ------------------------- |
-| 60 s of 1080p30, two parts removed, MP4    | 27.6    | 64.5 MB       | 0.1, 0.0, 0.0             |
-| The same clip, at most 20 MB               | 29.1    | 18.5 MB       | 0.1, 0.0, 0.0             |
-| The same clip as a small WebM              | 121.9   | 6.7 MB        | 7.1, 7.0, 7.0             |
-| The same clip copied to MKV                | 3.1     | 133 MB        | 0.4, 0.4, 0.4             |
-| Two such clips joined, picture copied      | 13.7    | 266 MB        | 0.1, 0.1, 0.0             |
-| 20 s of 2160p30, MP4                       | 39.9    | 112 MB        | 0.1, 0.0, 0.0             |
-| The same with a part removed, at most 8 MB | 15.6    | 7.5 MB, 1080p | 0.1, 0.0, 0.0             |
-| Half to triple speed, 60 s                 | 9–15    | –             | within 25                 |
+| Work | Seconds | Result | Sound against picture, ms |
+| --- | --- | --- | --- |
+| 60 s of 1080p30, two parts removed, MP4 | 27.6 | 64.5 MB | 0.1, 0.0, 0.0 |
+| The same clip, at most 20 MB | 29.1 | 18.5 MB | 0.1, 0.0, 0.0 |
+| The same clip as a small WebM | 121.9 | 6.7 MB | 7.1, 7.0, 7.0 |
+| The same clip copied to MKV | 3.1 | 133 MB | 0.4, 0.4, 0.4 |
+| Two such clips joined, picture copied | 13.7 | 266 MB | 0.1, 0.1, 0.0 |
+| 20 s of 2160p30, MP4 | 39.9 | 112 MB | 0.1, 0.0, 0.0 |
+| The same with a part removed, at most 8 MB | 15.6 | 7.5 MB, 1080p | 0.1, 0.0, 0.0 |
+| Half to triple speed, 60 s | 9–15 | – | within 25 |
 
 In a file of 4.8 GB and 36 minutes, the list of tracks took 0.1 s, twelve pictures along the file 1.3 to 2.2 s, the loudness curve 4 to 11 s, and a sample of five seconds from minute 33 took 2.2 to 3.5 s, over two runs. The largest process used 274 MiB with 2160p, 191 MiB with 1080p and 95 MiB with the 4.8 GB file.
 
@@ -235,10 +249,10 @@ With the revised settings on Apple silicon, four nextest threads ran all 1,502 e
 
 This is a development check on x86-64 Linux 6.18.64 with WebKitGTK 2.52.6, Xvfb at 100% scaling, an isolated profile and external networking blocked. The debug builds used embedded desktop assets, no debug symbols and no incremental compilation. The original executable at fa7e3b3 was 91,205,120 bytes and the preview was 94,108,168 bytes. These numbers exclude other installer files.
 
-| Three runs per build             | Median window appearance, range in ms | Median process tree PSS, range in MiB |
-| -------------------------------- | ------------------------------------- | ------------------------------------- |
-| Original Home                    | 1,079 (737–1,113)                     | 230.14 (228.23–233.00)                |
-| Preview Home with Browser closed | 614 (607–796)                         | 233.21 (229.79–234.00)                |
+| Three runs per build | Median window appearance, range in ms | Median process tree PSS, range in MiB |
+| --- | --- | --- |
+| Original Home | 1,079 (737–1,113) | 230.14 (228.23–233.00) |
+| Preview Home with Browser closed | 614 (607–796) | 233.21 (229.79–234.00) |
 
 Home used the same display and profile settings. Window appearance means a visible window, without checking readiness. The memory reading followed a 14-second settling period. Each run had three one-second CPU samples, too few for the idle target. Runs were sequential with varying machine load. Neither a startup improvement nor a regression follows from those timings.
 
@@ -246,16 +260,30 @@ To repeat the older three-run helper workload, build with the `browser-fixtures`
 
 An earlier prototype completed 30 cycles, including checks at 5, 30 and 60 seconds after final close with no helper descendants left. The later writing build needs the full packaged test on every platform before a release comparison. No competitor or hardware savings are inferred.
 
+### Websites on macOS
+
+A release build and Safari opened the same ten public pages one after another on a virtual Mac with Apple silicon and macOS 27.3: a news site, an encyclopedia article, a code repository, a question site, a newspaper, a shop, a standards body, developer documentation and two product sites. Nobody signed in. Sixty seconds after the last page, `footprint` gave the memory of the application and of all its web processes.
+
+| One run each | Browser | Safari |
+| --- | ---: | ---: |
+| Empty window | 88 MB, 4 processes | 156 MB, 10 processes |
+| One page | 484 MB, 5 processes | Not measured |
+| Ten pages | 3,659 MB, 15 processes | 4,034 MB, 19 processes |
+
+The Browser process itself used 51 MB. Websites change, so the totals cannot be repeated exactly. With one still page in view, the process used between 0 and 2.4% of one core in samples of five seconds. The goal is below 1%.
+
+Without signatures, the program grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
+
 ### Linux project sessions
 
 Build with `cargo build --locked -p quirehut-desktop --features tauri/custom-protocol,project-preview` after the desktop frontend build. On an isolated X11 display at 100% scale with xdotool and loopback available, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 3`. This starts the packaged-code helper entry point from the debug binary and a temporary synthetic server. It verifies the initial guest, two separate sign-ins, each reload and independent logout. The server stops before sampling the two loaded pages.
 
 Three earlier Linux x86-64 debug trials with WebKitGTK 2.52.6 and external networking disabled returned the following standalone helper process-tree measurements.
 
-| Measurement            |     Median |             Range |
-| ---------------------- | ---------: | ----------------: |
-| Controls ready         |   1,018 ms |      857–1,259 ms |
-| Blank PSS              | 172.68 MiB | 172.04–173.51 MiB |
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Controls ready | 1,018 ms | 857–1,259 ms |
+| Blank PSS | 172.68 MiB | 172.04–173.51 MiB |
 | Two local sessions PSS | 274.36 MiB | 273.09–275.26 MiB |
 
 The server reported eight matching role checks per cycle and no requests to the second test origin. No tracked descendants remained at 5, 30 or 60 seconds after the last exit. GLib logged a D-Bus name release warning at shutdown. One CPU sample per stage cannot establish steady idle use. These runs do not cover production packages, arbitrary sites, the main window or other platforms.
@@ -273,17 +301,17 @@ python3 scripts/measure-browser.py target/debug/QuireHut --samples 60 --after 5
 
 Each cycle launches a new helper, checks Library, opens a private tab, switches between it and the original tab, then opens and closes a third tab. It checks that closing restores the private neighbour, returns to the ordinary tab, opens and dismisses Resources and requests shutdown. Both tabs are blank and no website is loaded. The controls signal comes from the helper. Tab timings include keyboard input and detection of a changed native window title. They cannot establish first paint or website readiness. PSS sums proportional memory across the helper and its descendants. The main QuireHut window, Home, installer and incremental cost above an open editor were outside these runs.
 
-| Standard controls, 30 launches |     Median |       p95 |           Range |
-| ------------------------------ | ---------: | --------: | --------------: |
-| Helper readiness               |   1,286 ms |  2,638 ms |    850–3,198 ms |
-| First visible tab title        | 1,311.5 ms |  2,767 ms |    858–3,256 ms |
-| New private tab                |    68.5 ms |    169 ms |       45–487 ms |
-| Switch to ordinary tab         |    56.5 ms |    138 ms |       32–310 ms |
-| Switch to private tab          |      57 ms |    163 ms |       31–261 ms |
-| Return to neighbour on close   |    43.5 ms |    267 ms |       33–738 ms |
-| Helper process exit            |    34.5 ms |    215 ms |       15–225 ms |
-| One blank tab, total PSS       |  173.1 MiB | 174.5 MiB | 119.3–176.2 MiB |
-| Two blank tabs, total PSS      |  183.0 MiB | 184.2 MiB | 127.0–186.9 MiB |
+| Standard controls, 30 launches | Median | p95 | Range |
+| --- | ---: | ---: | ---: |
+| Helper readiness | 1,286 ms | 2,638 ms | 850–3,198 ms |
+| First visible tab title | 1,311.5 ms | 2,767 ms | 858–3,256 ms |
+| New private tab | 68.5 ms | 169 ms | 45–487 ms |
+| Switch to ordinary tab | 56.5 ms | 138 ms | 32–310 ms |
+| Switch to private tab | 57 ms | 163 ms | 31–261 ms |
+| Return to neighbour on close | 43.5 ms | 267 ms | 33–738 ms |
+| Helper process exit | 34.5 ms | 215 ms | 15–225 ms |
+| One blank tab, total PSS | 173.1 MiB | 174.5 MiB | 119.3–176.2 MiB |
+| Two blank tabs, total PSS | 183.0 MiB | 184.2 MiB | 127.0–186.9 MiB |
 
 All 30 cycles completed. The p95 is the 29th observation in ascending order. Excluding the first launch, 21 of 29 restarts missed the provisional one-second readiness goal, with a median of 1,217 ms. The median blank PSS for the first five and last five launches was 173.1 and 173.7 MiB respectively. Shared page attribution varies with machine load. Restarting each cycle cannot rule out memory growth in a continuously open browser.
 
@@ -292,9 +320,9 @@ The process tracker found no remaining descendants after any of the 29 intermedi
 The separate CPU trial took 60 samples per stage, at least one second apart, with the window focused. It used the whole tracked process tree and treated 100% as one logical core. One blank tab missed the provisional 0.5% target. The helper and WebKit content process each had a median of 0.91%, while the network process recorded no measurable CPU ticks. These readings include the first seconds after opening or switching tabs.
 
 | One sustained trial | Median CPU | p95 CPU | Peak CPU | PSS at end of stage |
-| ------------------- | ---------: | ------: | -------: | ------------------: |
-| One blank tab       |     1.821% |  4.537% |   7.405% |           175.8 MiB |
-| Two blank tabs      |     1.733% |  7.154% |  11.493% |           186.2 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| One blank tab | 1.821% | 4.537% | 7.405% | 175.8 MiB |
+| Two blank tabs | 1.733% | 7.154% | 11.493% | 186.2 MiB |
 
 ### Local development and hot reload
 
@@ -320,12 +348,12 @@ For the local project regression, run `python3 scripts/measure-browser.py target
 
 Three standalone runs used `--project --cycles 3 --samples 3 --after 1 5 30 60` without reset. The first run overlapped other tests. Memory covers the tracked process tree. Readiness measures the native handshake.
 
-| Measure                |    Median |           Range |
-| ---------------------- | --------: | --------------: |
-| Ready                  |  1,054 ms |  1,024–1,995 ms |
-| Blank tab PSS          | 174.8 MiB | 174.2–178.3 MiB |
+| Measure | Median | Range |
+| --- | ---: | ---: |
+| Ready | 1,054 ms | 1,024–1,995 ms |
+| Blank tab PSS | 174.8 MiB | 174.2–178.3 MiB |
 | Two local sessions PSS | 276.5 MiB | 276.1–279.5 MiB |
-| Helper shutdown        |     33 ms |        33–65 ms |
+| Helper shutdown | 33 ms | 33–65 ms |
 
 Across nine one-second samples per stage, median CPU use was 1.585% of one core with the blank tab and 0% with two local sessions. Peaks were 3.517% and 2.733%. The blank tab missed both the provisional readiness and CPU goals. These samples are too short to assess sustained idle behavior.
 After the last shutdown no tracked descendants remained at 1, 5, 30 or 60 seconds.
@@ -334,12 +362,12 @@ After the last shutdown no tracked descendants remained at 1, 5, 30 or 60 second
 
 Run `python3 scripts/measure-browser.py target/debug/QuireHut --draft --cycles 3 --samples 3 --after 1 5 30 60` with the Linux project preview on an isolated X11 display. The local fixture registers a navigation warning after typing. In three runs on Linux x86-64 with WebKitGTK 2.52.6, Enter on Stay and Escape kept the draft page open. Only Leave requested the next page. The new page reported matching Guest state in all four checks.
 
-| Debug helper measurement                     |    Median |           Range |
-| -------------------------------------------- | --------: | --------------: |
-| Readiness handshake                          |  1,029 ms |    845–1,744 ms |
-| Blank tab process tree PSS                   | 177.9 MiB | 177.2–181.0 MiB |
+| Debug helper measurement | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 1,029 ms | 845–1,744 ms |
+| Blank tab process tree PSS | 177.9 MiB | 177.2–181.0 MiB |
 | After leaving the draft, one local page open | 233.6 MiB | 232.3–236.5 MiB |
-| Helper shutdown                              |     32 ms |        32–64 ms |
+| Helper shutdown | 32 ms | 32–64 ms |
 
 Across nine one-second samples for each stage, median CPU use was 1.742% of one core on the blank tab and 0% after leaving the draft. Peaks were 6.051% and 0.910%. The blank tab exceeded the provisional CPU and readiness goals. A short sample just after startup cannot establish sustained idle cost. No tracked descendants remained after one second in any run or at 5, 30 and 60 seconds after the last run. These figures cover a standalone debug helper before a final toolbar spacing and tooltip adjustment. They do not measure packaged startup or memory added to an open desktop.
 
@@ -353,17 +381,13 @@ python3 scripts/measure-browser.py target/debug/QuireHut --links fixture.jsonl -
 
 Each run rejected a restricted link, cancelled the native link menu’s review and opened an approved link using Ctrl+click. The second tab started as Guest. After a Student sign-in there, the first tab still reported Admin on reload. A middle-click in a private Student tab opened a fresh private session. The fixture checked the cookie, local storage, IndexedDB and server value, using fictional roles. No unexpected request reached the fixture.
 
-| Linux x86-64 debug helper with WebKitGTK 2.52.6 |    Median |           Range |
-| ----------------------------------------------- | --------: | --------------: |
-| Readiness handshake                             |    919 ms |    814–1,334 ms |
-| Blank tab process tree PSS                      | 177.4 MiB | 176.6–179.9 MiB |
-| Four interactive sessions PSS                   | 366.6 MiB | 366.4–369.3 MiB |
-| Helper shutdown                                 |     19 ms |        16–32 ms |
+| Linux x86-64 debug helper with WebKitGTK 2.52.6 | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 919 ms | 814–1,334 ms |
+| Blank tab process tree PSS | 177.4 MiB | 176.6–179.9 MiB |
+| Four interactive sessions PSS | 366.6 MiB | 366.4–369.3 MiB |
+| Helper shutdown | 19 ms | 16–32 ms |
 
 The nine one-second CPU readings per stage had medians of 3.234% of one logical core at startup and 11.266% just after opening the fourth tab. Peaks were 9.316% and 20.689%. These initial samples include work immediately following a transition. They cannot establish sustained idle usage or a comparison with other browsers.
 
 A separate run with `--samples 15 --after 1 5` averaged 0.716% of one core over the final ten one-second samples with four tabs. The blank window averaged 2.188% over its final ten samples, still above the provisional 0.5% goal. These are short observations on a virtual display. No tracked descendants remained at the one-second checks or at 5, 30 and 60 seconds following the last shutdown of the three-run series.
-
-## Video editor
-
-No speed or memory measurements were recorded for the Video editor in this set of checks.

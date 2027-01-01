@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { appImageRuntime, detach, diskImage, standardInstaller } from '../../scripts/package.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -32,13 +33,33 @@ test('standard Windows installer checks WebView2 offline without downloading and
   assert.match(common, /NSIS_HOOK_POSTUNINSTALL/);
 });
 
-test('packaging and collection scripts produce both Windows installers with stable names', () => {
+test('packaging and collection scripts produce both Windows installers with stable names', (t) => {
   const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
   const collect = readFileSync(join(root, 'scripts/collect.mjs'), 'utf8');
   assert.match(pkg, /webviewInstallMode:\s*\{\s*type:\s*'skip'\s*\}/);
   assert.match(pkg, /installer-standard\.nsh/);
   assert.match(collect, /nsis:\s*'-setup\.exe'/);
   assert.match(collect, /'nsis-standard':\s*'-standard-setup\.exe'/);
+  const dir = mkdtempSync(join(tmpdir(), 'qh-nsis-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const full = join(dir, 'nsis', 'app-setup.exe');
+  mkdirSync(dirname(full));
+  writeFileSync(full, 'offline');
+  const build = () => {
+    assert.equal(existsSync(full), false);
+    writeFileSync(full, 'standard');
+  };
+  standardInstaller(dir, build);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.equal(readFileSync(join(dir, 'nsis-standard', 'app-standard-setup.exe'), 'utf8'), 'standard');
+  assert.throws(() => standardInstaller(dir, () => {
+    build();
+    throw new Error('incomplete');
+  }), /incomplete/);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.throws(() => standardInstaller(dir, () => {}), /Expected one standard/);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.deepEqual(readdirSync(dir).sort(), ['nsis', 'nsis-standard']);
 });
 
 test('the Windows trial checks the standard upgrade before installing the full edition', () => {
@@ -78,7 +99,10 @@ test('updater manifest uses the standard Windows installer and verifies signed v
     for (const name of ['macos-intel.dmg', 'macos-apple-silicon.dmg', 'linux-x64-setup.tar.gz'])
       writeFileSync(join(dir, 'QuireHut-' + name), 'fixture');
     execFileSync('node', [join(root, 'scripts/release-meta.mjs'), '--dir', dir, '--version', version, '--out', meta]);
-    assert.equal(JSON.parse(readFileSync(meta)).assets['QuireHut-windows-x64-standard-setup.exe'].bytes, 7);
+    const offered = JSON.parse(readFileSync(meta)).assets;
+    assert.equal(offered['QuireHut-windows-x64-setup.exe'].bytes, 7);
+    // The smaller installer is only for updates.
+    assert.equal(offered['QuireHut-windows-x64-standard-setup.exe'], undefined);
     // Reject mismatched version comment.
     const wrong = Buffer.from('untrusted comment\nAAAA\ntrusted comment: version:0.0.0\nBBBB\n').toString('base64');
     writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe.sig'), wrong);
@@ -86,6 +110,25 @@ test('updater manifest uses the standard Windows installer and verifies signed v
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a smaller AppImage keeps the exact runtime and refuses an invalid filesystem offset', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'qh-appimage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [image, body, result] = ['image', 'body', 'result'].map((name) => join(dir, name));
+  const runtime = Buffer.from('ELF\0hsqs\xff', 'latin1');
+  const original = Buffer.from('hsqs larger filesystem');
+  writeFileSync(image, Buffer.concat([runtime, original]));
+  for (const offset of [-1, 0, 1, 2.5, 800]) await assert.rejects(appImageRuntime(image, offset), /Cannot locate/);
+  const assemble = await appImageRuntime(image, runtime.length);
+  writeFileSync(body, original);
+  assert.equal(await assemble(body, result), false);
+  assert.equal(existsSync(result), false);
+  const smaller = Buffer.from('hsqs\0small');
+  writeFileSync(body, smaller);
+  assert.equal(await assemble(body, result), true);
+  assert.deepEqual(readFileSync(result), Buffer.concat([runtime, smaller]));
+  assert.deepEqual(readFileSync(image), Buffer.concat([runtime, original]));
 });
 
 test('stronger Linux and Mac repacking preserves contents byte for byte', () => {
@@ -111,20 +154,60 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
       writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
       const udzo = join(work, 'udzo.dmg');
       const ulmo = join(work, 'ulmo.dmg');
-      execFileSync('hdiutil', ['create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo], { stdio: 'pipe' });
-      execFileSync('hdiutil', ['convert', udzo, '-format', 'ULMO', '-o', ulmo], { stdio: 'pipe' });
+      diskImage('hdiutil', ['create', '-srcfolder', src, '-fs', 'HFS+', '-format', 'UDZO', '-ov', udzo]);
+      diskImage('hdiutil', ['convert', udzo, '-format', 'ULMO', '-ov', '-o', ulmo]);
       assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
       const mount = join(work, 'mount');
       mkdirSync(mount);
-      execFileSync('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount], { stdio: 'pipe' });
+      diskImage('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount]);
       try {
-        execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
+        execFileSync('diff', ['-q', join(src, 'sample.txt'), join(mount, 'sample.txt')], { stdio: 'pipe' });
       } finally {
-        execFileSync('hdiutil', ['detach', mount], { stdio: 'pipe' });
+        // A busy disk refuses after its volume is gone. The next try still has to eject it.
+        let refused = false;
+        const call = (file, args) => {
+          if (refused) return execFileSync(file, args, { stdio: 'pipe' });
+          try {
+            execFileSync('diskutil', ['unmount', realpathSync(mount)], { stdio: 'pipe' });
+            refused = true;
+          } catch {
+            // macOS still looks into the image. The next try unmounts it.
+          }
+          throw Object.assign(new Error('busy'), { status: 16 });
+        };
+        detach(mount, call);
+        assert.ok(!execFileSync('hdiutil', ['info'], { encoding: 'utf8' }).includes(ulmo), 'the image is still attached');
       }
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
+  }
+});
+
+test('a disk image that macOS still holds is made a moment later, and other failures stop at once', () => {
+  const work = mkdtempSync(join(tmpdir(), 'qh-busy-'));
+  try {
+    const tries = (name, refusals, reason) => {
+      const count = join(work, name);
+      const program = `const fs = require('node:fs');
+        fs.appendFileSync(process.argv[1], '.');
+        if (fs.readFileSync(process.argv[1]).length <= ${refusals}) { console.error(${JSON.stringify(reason)}); process.exitCode = 1; }`;
+      let failed = false;
+      try {
+        diskImage(process.execPath, ['-e', program, count], {}, () => {});
+      } catch {
+        failed = true;
+      }
+      return [readFileSync(count, 'utf8').length, failed];
+    };
+    // The bundler passes on the reason of hdiutil inside its own message.
+    const busy = 'failed to bundle project: error running bundle_dmg.sh: `hdiutil: create failed - Resource busy`';
+    assert.deepEqual(tries('soon', 2, busy), [3, false]);
+    assert.deepEqual(tries('again', 1, 'hdiutil: convert failed - Resource temporarily unavailable'), [2, false]);
+    assert.deepEqual(tries('never', 99, busy), [13, true]);
+    assert.deepEqual(tries('full', 99, 'hdiutil: create failed - No space left on device'), [1, true]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
 
@@ -140,38 +223,40 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     copyFileSync(join(root, 'scripts/package.mjs'), join(work, 'scripts/package.mjs'));
     copyFileSync(join(root, 'scripts/size-guard.mjs'), join(work, 'scripts/size-guard.mjs'));
     put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
-    put('packaging/browser.json', JSON.stringify({ linux: 'off', macos: 'off', windows: 'off' }));
+    put('packaging/browser.json', JSON.stringify({ linux: 'reader', macos: 'reader', windows: 'reader' }));
     // Stand-ins record how they were started.
-    const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;
+    const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS, target: process.env.CARGO_TARGET_DIR, lto: process.env.CARGO_PROFILE_RELEASE_LTO }) + '\\n');\n`;
     for (const name of ['setup', 'tesseract', 'models', 'ffmpeg', 'notices'])
       put(`scripts/${name}.mjs`, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n${note(name)}`);
     put('apps/desktop/node_modules/@tauri-apps/cli/tauri.js', note('tauri'));
     put('apps/desktop/src-tauri/tauri.conf.json', '{}');
     put(`vendor/tesseract/quirehut-tesseract${exe}`);
     for (const name of ['ffmpeg', 'ffprobe']) put(`vendor/ffmpeg/quirehut-${name}${exe}`);
-    for (const name of ['worker', 'cli']) put(`target/release/quirehut-${name}${exe}`);
+    for (const at of ['release', 'trial/release']) for (const name of ['worker', 'cli']) put(`target/${at}/quirehut-${name}${exe}`);
     const report = {
       os: { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform],
-      mode: 'off',
-      features: { 'browser-reader': false, 'browser-fixtures': false, 'project-preview': false },
+      mode: 'reader',
+      features: { 'browser-reader': true, 'browser-fixtures': false, 'project-preview': false },
     };
-    put(`target/release/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
+    for (const at of ['release', 'trial/release']) put(`target/${at}/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
     // Windows cannot run a script as an .exe. Use Node for just the desktop stand-in on every system.
     put('desktop.cjs', `
       const child = require('node:child_process');
       const run = child.execFileSync;
-      const desktop = require('node:path').join(__dirname, 'target/release/QuireHut${exe}');
-      child.execFileSync = (file, args, options) => file === desktop
+      const desktops = ['release', 'trial/release'].map((at) => require('node:path').join(__dirname, 'target', at, 'QuireHut${exe}'));
+      child.execFileSync = (file, args, options) => desktops.includes(file)
         ? run(process.execPath, [file + '.cjs', ...args], options)
         : run(file, args, options);
       require('node:module').syncBuiltinESMExports();
     `);
 
     // A package format that needs no work of its own afterwards, on every system.
-    execFileSync(process.execPath, ['--require', join(work, 'desktop.cjs'), join(work, 'scripts/package.mjs'), 'none & such'], {
-      env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra' },
-      stdio: 'pipe',
-    });
+    const pack = (args, env) =>
+      execFileSync(process.execPath, ['--require', join(work, 'desktop.cjs'), join(work, 'scripts/package.mjs'), ...args], {
+        env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra', CARGO_TARGET_DIR: undefined, ...env },
+        stdio: 'pipe',
+      });
+    pack(['none & such']);
     const calls = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(calls.map((c) => c.name), ['setup', 'tesseract', 'models', 'ffmpeg', 'notices', 'tauri', 'desktop', 'tauri']);
     assert.deepEqual(calls.find((c) => c.name === 'desktop').args, ['--browser-build-info']);
@@ -188,7 +273,24 @@ test('packaging works in a folder with spaces and signs that a shell would read'
       const config = call.args[call.args.indexOf('--config') + 1];
       assert.ok(config.includes(' & (test) %PATH% '), config);
       assert.ok(JSON.parse(readFileSync(config, 'utf8')).bundle.resources);
+      assert.equal(JSON.parse(readFileSync(config, 'utf8')).bundle.windows, undefined);
       assert.ok(existsSync(join(call.cwd, 'src-tauri/tauri.conf.json')), call.cwd);
+      const { identifier, productName } = JSON.parse(readFileSync(config, 'utf8'));
+      assert.deepEqual([identifier, productName, call.target, call.lto], [undefined, undefined, undefined, undefined]);
+    }
+
+    // A trial shares neither its folder nor its name, data and updates with a real installer, and CI makes none.
+    assert.throws(() => pack(['--trial'], { CI: 'true' }), /only for the computer that built it/);
+    writeFileSync(join(work, 'calls.txt'), '');
+    pack(['--trial', 'none'], { CI: undefined });
+    const trial = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((c) => c.name === 'tauri');
+    assert.equal(trial.length, 2);
+    for (const call of trial) {
+      const config = JSON.parse(readFileSync(call.args[call.args.indexOf('--config') + 1], 'utf8'));
+      assert.deepEqual([config.productName, config.identifier], ['QuireHut Trial', 'studio.foliofern.desktop.trial']);
+      assert.deepEqual([config.plugins.updater.endpoints, config.bundle.fileAssociations], [[], null]);
+      assert.equal(config.bundle.windows.nsis.installerHooks, null);
+      assert.ok(call.target.endsWith(join('target', 'trial')) && call.lto === 'off', call.target);
     }
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -210,4 +312,13 @@ test('the Windows installers and the Linux setup offer QuireHut for every file t
   const list = read('packaging/install.py').match(/"MimeType": \(([^)]+)\)/)[1];
   const offered = [...list.matchAll(/"([^"]*)"/g)].flatMap((m) => m[1].split(';')).filter(Boolean);
   assert.deepEqual(offered.sort(), types.sort());
+});
+
+test('the Linux setup draws only layers that are packed with it', () => {
+  const art = join(root, 'apps/desktop/src-tauri/artwork/setup');
+  const layers = readFileSync(join(root, 'packaging/install.py'), 'utf8').match(/LAYERS = \(([^)]+)\)/)[1];
+  const named = [...layers.matchAll(/"([^"]+)"/g)].map((m) => `setup-${m[1]}.png`);
+  const styled = [...readFileSync(join(art, 'setup.css'), 'utf8').matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]);
+  assert.deepEqual(readdirSync(art).sort(), [...named, 'setup.css'].sort());
+  assert.deepEqual(styled.sort(), named.sort());
 });

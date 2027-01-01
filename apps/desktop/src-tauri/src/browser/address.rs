@@ -1,11 +1,10 @@
-//! Classify an explicit submission without looking up a host. Only Read and
-//! Search candidates can go to the reader, which must separately pin public DNS.
-use std::net::IpAddr;
+//! Classify an explicit submission without looking up a host.
+use std::net::{IpAddr, Ipv6Addr};
 use tauri::Url;
 
 #[derive(Debug)]
 pub enum Intent {
-    Read(Url),
+    Open(Url),
     Search(Url),
     External(Url),
     Reject(&'static str),
@@ -20,9 +19,75 @@ const ENGINES: &[(&str, &str)] = &[
     ("bing", "https://www.bing.com/search"),
 ];
 
+/// An address of a public site that may be kept or handed over. Websites themselves follow `site_policy`.
+pub fn allowed(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > 4096
+    {
+        return false;
+    }
+    let Some(domain) = url.domain() else {
+        return false;
+    };
+    let Some((_, suffix)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    domain.len() <= 253
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && suffix.len() >= 2
+        && !matches!(
+            suffix,
+            "localhost"
+                | "local"
+                | "home"
+                | "lan"
+                | "internal"
+                | "corp"
+                | "localdomain"
+                | "intranet"
+                | "private"
+                | "onion"
+                | "arpa"
+                | "alt"
+                | "invalid"
+                | "test"
+                | "example"
+        )
+        && !url.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "token"
+                    | "access_token"
+                    | "id_token"
+                    | "refresh_token"
+                    | "api_key"
+                    | "apikey"
+                    | "key"
+                    | "password"
+                    | "secret"
+                    | "authorization"
+                    | "code"
+                    | "signature"
+                    | "session"
+            )
+        })
+}
+
 fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+pub(super) fn sign_in_credential(word: &str) -> bool {
+    matches!(word, "accesstoken" | "idtoken" | "refreshtoken" | "clientsecret")
 }
 
 fn sensitive(text: &str) -> bool {
@@ -53,6 +118,7 @@ fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| {
         MARKERS.contains(&part)
+            || sign_in_credential(part)
             || part.starts_with("eyj")
             || part.starts_with("akia")
             || (part.len() >= 24 && part.bytes().any(|b| b.is_ascii_digit()))
@@ -70,9 +136,10 @@ pub fn search_needs_confirmation(url: &Url) -> bool {
 }
 
 pub(super) fn safe_heading(text: &str) -> bool {
-    !text.contains(['@', '?', '#', '=', '/'])
+    let lower = search_comparison(text);
+    !lower.contains(['@', '?', '#', '=', '/', '\\'])
         && !text.chars().any(invisible)
-        && !sensitive(&search_comparison(text))
+        && !sensitive(&lower)
         && !looks_private(text)
 }
 
@@ -178,11 +245,10 @@ fn search_word(word: &str) -> bool {
     word.chars().any(char::is_alphanumeric)
 }
 
-fn search(input: &str, engine: &str) -> Intent {
-    // False negatives are safer than turning an unknown local identifier into
-    // a search. The caller still presents the query and engine before sending.
+fn local_label(part: &str) -> bool {
     const LOCAL: &[&str] = &[
         "localhost",
+        "broadcasthost",
         "local",
         "localdomain",
         "internal",
@@ -197,6 +263,18 @@ fn search(input: &str, engine: &str) -> Intent {
         "printer",
         "fileserver",
     ];
+    let label = part.trim_end_matches(char::is_numeric);
+    let suffix = &part[label.len()..];
+    LOCAL.contains(&label)
+        || (!label.is_empty() && suffix.len() > 1 && suffix.starts_with('0'))
+        || part
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn search(input: &str, engine: &str) -> Intent {
+    // False negatives are safer than turning an unknown local identifier into
+    // a search. The caller still presents the query and engine before sending.
     const PASSWORD_TOPICS: &[&str] = &[
         "manager",
         "managers",
@@ -240,24 +318,42 @@ fn search(input: &str, engine: &str) -> Intent {
         if !topic && (sensitive(word) || (lower != word && sensitive(&lower))) {
             return PRIVATE;
         }
+        // A Unicode spelling can hide a local name, so also check the
+        // canonical host label the address bar would navigate to.
+        let mut forms = vec![lower.clone()];
+        if !lower.is_ascii() {
+            if let Some(domain) = Url::parse(&format!("https://{bare}"))
+                .ok()
+                .and_then(|url| url.domain().map(str::to_owned))
+            {
+                forms.push(search_comparison(&domain));
+            }
+        }
         if (single
             && (word.contains('-')
                 || (word.contains(char::is_numeric) && !short_number(word))
-                || matches!(
-                    lower.trim_matches(|c: char| !c.is_alphanumeric()),
-                    "home" | "private" | "admin" | "server" | "proxy" | "workstation"
-                )))
-            || lower.split(|c: char| !c.is_alphanumeric()).any(|part| {
-                let label = part.trim_end_matches(char::is_numeric);
-                let suffix = &part[label.len()..];
-                LOCAL.contains(&label)
-                    || (!label.is_empty() && suffix.len() > 1 && suffix.starts_with('0'))
-                    || part
-                        .strip_prefix("0x")
-                        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                || forms.iter().any(|form| {
+                    matches!(
+                        form.trim_matches(|c: char| !c.is_alphanumeric()),
+                        "home" | "private" | "admin" | "server" | "proxy" | "workstation"
+                    )
+                })))
+            // A zero-padded machine number can follow a hyphen as in db-01.
+            || forms.iter().any(|form| {
+                form.match_indices("-0").any(|(i, _)| {
+                    form[..i].ends_with(char::is_alphabetic) && form[i + 2..].starts_with(char::is_numeric)
+                })
+            })
+            || forms.iter().any(|form| {
+                form.split(|c: char| !c.is_alphanumeric()).any(|part| {
+                    // Use the same host spelling as navigation, without resolving it.
+                    local_label(part)
+                        || (!part.is_ascii() && Url::parse(&format!("https://{part}"))
+                            .is_ok_and(|url| url.domain().is_some_and(local_label)))
+                })
             })
         {
-            return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
+            return Intent::Reject(LOCAL_WORD);
         }
     }
     let Some((_, endpoint)) = ENGINES.iter().find(|(name, _)| *name == engine) else {
@@ -287,7 +383,7 @@ fn encoded_search(url: &Url) -> Option<Intent> {
         Intent::Search(candidate) if candidate.as_str() != input && !search_needs_confirmation(url) => None,
         Intent::Search(candidate) if candidate.as_str() != input => Some(PRIVATE),
         Intent::Search(candidate) if search_needs_confirmation(&candidate) => Some(Intent::Search(candidate)),
-        Intent::Search(candidate) => Some(Intent::Read(candidate)),
+        Intent::Search(candidate) => Some(Intent::Open(candidate)),
         _ => Some(PRIVATE),
     }
 }
@@ -355,7 +451,154 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
     search(word, engine)
 }
 
+const LOCAL_WORD: &str = "This can be the name of a device. To search for it, type “? ” before it. Nothing was sent.";
+
+const LOCAL_ADDRESS: &str =
+    "Addresses of devices and addresses made of numbers don’t open here. To search for this, type “? ” before it.";
+
+/// Typed text that can only be meant as an address of a device or as one made of numbers. Never a search.
+fn device(text: &str) -> bool {
+    use web_engine::{site_policy, Failure};
+    if matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return true;
+    }
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if place.contains(char::is_whitespace) {
+        return false;
+    }
+    let port = |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let service = place
+        .split_once(':')
+        .is_some_and(|(name, end)| !name.contains('.') && name.contains(char::is_alphabetic) && port(end));
+    let host = match place.strip_prefix('[').and_then(|host| host.split_once(']')) {
+        Some((host, _)) => host,
+        None if place.parse::<Ipv6Addr>().is_ok() => place,
+        None => place.split(':').next().unwrap_or_default(),
+    };
+    let local = || {
+        let url = Url::parse(&format!("https://{host}")).ok();
+        let visit = site_policy::Visit {
+            main: true,
+            ..Default::default()
+        };
+        url.is_some_and(|url| {
+            matches!(
+                site_policy::decide(&url, visit),
+                site_policy::Verdict::Refuse(Failure::OwnNetwork)
+            )
+        })
+    };
+    service
+        || host.parse::<IpAddr>().is_ok()
+        // Short forms such as 127.1 lead to this computer too.
+        || host.starts_with("127.") && host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || host.eq_ignore_ascii_case("localhost")
+        || rest.len() > place.len() && local_label(&host.to_lowercase())
+        || host.contains('.') && local()
+}
+
+/// The web address in typed text, whatever words it contains.
+fn website(text: &str) -> Option<Url> {
+    use web_engine::site_policy::{decide, Verdict, Visit};
+    if text.contains(['\\']) || text.chars().any(|c| c.is_whitespace() || invisible(c)) {
+        return None;
+    }
+    let explicit = text.contains("://");
+    let url = if explicit {
+        Url::parse(text).ok()?
+    } else {
+        Url::parse(&format!("https://{text}")).ok()?
+    };
+    // A file name or an e-mail address is not a site, unless the person wrote https:// before it.
+    if !url.username().is_empty() || url.password().is_some() || !explicit && looks_like_file(url.host_str()?) {
+        return None;
+    }
+    let visit = Visit {
+        main: true,
+        ..Visit::default()
+    };
+    match decide(&url, visit) {
+        Verdict::Open => Some(url),
+        Verdict::Secure(url) => Some(url),
+        _ => None,
+    }
+}
+
+/// What typed text means while websites can open. `Read` opens at once. `Search` holds words that look private,
+/// so the person is asked before they go to the search engine.
+pub fn browse(input: &str, engine: &str) -> Intent {
+    let text = input.trim();
+    if let Some(url) = website(text) {
+        return Intent::Open(url);
+    }
+    let words = text.strip_prefix("? ").map_or(text, str::trim);
+    let ordinary = match submitted(input, engine) {
+        Intent::External(url) => return Intent::External(url),
+        Intent::Reject(LOCAL_WORD) if !text.contains(char::is_whitespace) => return Intent::Reject(LOCAL_WORD),
+        _ if device(text) => return Intent::Reject(LOCAL_ADDRESS),
+        Intent::Search(url) => !search_needs_confirmation(&url),
+        _ => {
+            !words.starts_with(['/', '~'])
+                && !words.contains(['@', '\\'])
+                && !sensitive(&search_comparison(words))
+                && !looks_private(words)
+        }
+    };
+    let scheme = text.split_once(':').map_or("", |(scheme, _)| scheme);
+    if words.is_empty()
+        || words.len() > 2048
+        || words.chars().any(invisible)
+        || text.contains("://")
+        || ["about", "blob", "data", "file", "javascript", "view-source"]
+            .iter()
+            .any(|refused| scheme.eq_ignore_ascii_case(refused))
+    {
+        return EDIT;
+    }
+    let Some(endpoint) = endpoint(engine) else {
+        return Intent::Reject("Choose a supported search engine.");
+    };
+    let Ok(mut url) = Url::parse(endpoint) else { return EDIT };
+    url.query_pairs_mut().append_pair("q", words);
+    if ordinary {
+        Intent::Open(url)
+    } else {
+        Intent::Search(url)
+    }
+}
+
+fn endpoint(engine: &str) -> Option<&'static str> {
+    // The address in ENGINES is the version without scripts.
+    if engine == "duckduckgo" {
+        return Some("https://duckduckgo.com/");
+    }
+    ENGINES.iter().find(|(name, _)| *name == engine).map(|(_, url)| *url)
+}
+
+/// The words of a search that `browse` made.
+pub fn searched(url: &Url) -> Option<String> {
+    let page = url.as_str().split('?').next();
+    let known = ["duckduckgo", "google", "bing"]
+        .into_iter()
+        .any(|engine| endpoint(engine) == page);
+    url.query_pairs()
+        .find(|(key, _)| known && key == "q")
+        .map(|(_, words)| words.into_owned())
+}
+
+/// The shape a saved v1 address always had. Name rules tighten over time,
+/// so a saved list is validated without them and never becomes unreadable
+/// because a newer rule would refuse one of its entries today.
+pub(super) fn saved(input: &str) -> bool {
+    matches!(address_intent(input, "", false), Intent::Open(_))
+}
+
 pub fn classify(input: &str, engine: &str) -> Intent {
+    address_intent(input, engine, true)
+}
+
+fn address_intent(input: &str, engine: &str, filter_names: bool) -> Intent {
     if input.contains(['\\', '@']) {
         return PRIVATE;
     }
@@ -389,7 +632,7 @@ pub fn classify(input: &str, engine: &str) -> Intent {
     if let Some(intent) = encoded_search(&url) {
         return intent;
     }
-    if sensitive(input)
+    if filter_names && sensitive(input)
         || (!explicit && looks_like_file(host))
         || url.port() == Some(0)
         || host.ends_with('.')
@@ -440,7 +683,7 @@ pub fn classify(input: &str, engine: &str) -> Intent {
         };
     }
     if url.scheme() == "https" && url.port().is_none() {
-        Intent::Read(url)
+        Intent::Open(url)
     } else if explicit {
         Intent::External(url)
     } else {
@@ -459,7 +702,7 @@ mod tests {
             "HTTPS://example.org/docs",
             "https://EXAMPLE.ORG:443/docs",
         ] {
-            let Intent::Read(url) = classify(input, "") else {
+            let Intent::Open(url) = classify(input, "") else {
                 panic!("{input}")
             };
             assert_eq!(url.as_str(), "https://example.org/docs");
@@ -580,7 +823,7 @@ mod tests {
                 assert_eq!(url.query_pairs().next().unwrap().1, query);
                 assert!(!search_needs_confirmation(&url), "{query}");
                 assert!(
-                    matches!(classify(url.as_str(), ""), Intent::Read(_) | Intent::Search(_)),
+                    matches!(classify(url.as_str(), ""), Intent::Open(_) | Intent::Search(_)),
                     "{query}"
                 );
             }
@@ -610,6 +853,13 @@ mod tests {
             "server!",
             "(db01)",
             "check (db01)",
+            "check (db-01)",
+            "look up ℓocalhost",
+            "localhoſt",
+            "ſerver",
+            "ℎome",
+            "check db-⓪①",
+            "broadcasthost",
             "payroll?users",
             "find printer, please",
             "check 0x7f000001",
@@ -646,6 +896,8 @@ mod tests {
         for (_, endpoint) in ENGINES {
             for query in [
                 "lang=en&q=localhost",
+                "q=loca%E2%84%93host",
+                "q=check+db-01",
                 "%71=office.local",
                 "q=birds&q=router",
                 "q=birds&%71=192.168.0.1",
@@ -655,8 +907,33 @@ mod tests {
                 assert!(matches!(classify(&input, ""), Intent::Reject(_)), "{input}");
             }
             let ordinary = format!("{endpoint}?lang=en&q=class+notes");
-            assert!(matches!(classify(&ordinary, ""), Intent::Read(url) if url.as_str() == ordinary));
+            assert!(matches!(classify(&ordinary, ""), Intent::Open(url) if url.as_str() == ordinary));
         }
+    }
+
+    #[test]
+    fn joined_credential_names_cannot_carry_values_into_searches_or_saved_sites() {
+        for marker in ["accessToken", "idToken", "refreshToken", "clientSecret"] {
+            let site = Url::parse(&format!("https://{marker}-sample.example.org/guide")).unwrap();
+            assert!(super::super::library::clean(&site).is_none(), "{marker}");
+            let query = format!("{marker} sample");
+            assert!(matches!(submitted(&query, "google"), Intent::Reject(_)), "{marker}");
+            assert!(!safe_heading(&query), "{marker}");
+        }
+    }
+
+    #[test]
+    fn studio_titles_exclude_paths_and_full_width_address_details() {
+        for title in [
+            "member＠example.org",
+            r"C:\docs\private",
+            "form？user＝someone",
+            "page＃short",
+            "room／sample",
+        ] {
+            assert!(!safe_heading(title), "{title}");
+        }
+        assert!(safe_heading("東京のガイド"));
     }
 
     #[test]
@@ -786,6 +1063,49 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_address_of_a_device_is_never_sent_to_a_search_engine() {
+        for input in [
+            "192.168.1.1",
+            "192.168.1.1/admin?user=me",
+            "10.0.0.1:8080",
+            "[fd00::1]",
+            "8.8.8.8",
+            "office.local",
+            "nas.lan/files",
+            "localhost/class",
+            "nas:5000",
+            "myserver:8080/reset?user=anna",
+            "router/admin",
+            "intranet/wiki",
+            "fd00::1",
+            "::1",
+            "127.1",
+            "c:/Users/anna/tax.pdf",
+        ] {
+            assert!(
+                matches!(browse(input, "google"), Intent::Reject(LOCAL_ADDRESS)),
+                "{input}"
+            );
+        }
+        for input in [
+            "node.js 20",
+            "rust 1.90",
+            "local restaurants",
+            "best vpn",
+            "canon printer driver",
+            "? nas:5000",
+            "? vpn",
+            "tcp/ip",
+        ] {
+            assert!(matches!(browse(input, "google"), Intent::Open(_)), "{input}");
+        }
+        for input in ["3.14", "what is 192.168.1.1"] {
+            assert!(!matches!(browse(input, "google"), Intent::Reject(_)), "{input}");
+        }
+        assert!(matches!(browse("bbc.co.uk/news", "google"), Intent::Open(_)));
+    }
+
+    #[test]
     fn never_guess_a_destination_for_private_ambiguous_or_malformed_input() {
         for input in [
             "",
@@ -833,6 +1153,30 @@ mod tests {
             };
             assert!(!message.is_empty());
             assert!(matches!(submitted(input, "duckduckgo"), Intent::Reject(_)), "{input}");
+        }
+    }
+
+    #[test]
+    fn only_public_https_names_may_be_kept() {
+        assert!(allowed(&Url::parse("https://example.org/docs/start").unwrap()));
+        for value in [
+            "https://127.1",
+            "https://[::1]",
+            "https://example.org:8443",
+            "https://example.org./",
+            "https://localhost",
+            "https://mail.local",
+            "https://dev.internal",
+            "https://a.home.arpa",
+            "https://user:pass@example.org",
+            "https://example.org/a?access%5ftoken=secret",
+            "http://example.org",
+            "tauri://localhost",
+            "file:///tmp",
+            "javascript:void(0)",
+            "https://8.8.8.8",
+        ] {
+            assert!(!allowed(&Url::parse(value).unwrap()), "{value}");
         }
     }
 }

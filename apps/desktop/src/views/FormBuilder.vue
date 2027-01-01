@@ -248,7 +248,6 @@ export function mapTemplate(
 /** Builds a form: suggested and drawn fields, their order, their help text, and what they calculate or accept. */
 import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PageKind } from '@/bindings/PageKind';
-import type { FormField } from '@/bindings/FormField';
 import type { NewField } from '@/bindings/NewField';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
@@ -264,22 +263,12 @@ import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import ToolShell from '@/components/ToolShell.vue';
 import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
+import { packForm, unpackForm, type Item } from '@/lib/formDraft';
 import { useJob } from '@/lib/job';
-import { notify, report, settings, unsaved } from '@/lib/store';
+import { unkeptSays, useRecovery } from '@/lib/recovery';
+import { notify, recoveredForms, refreshLeftovers, report, settings, unreadable, unsaved } from '@/lib/store';
 import { forget } from '@/lib/tiles';
 const props = defineProps<{ id: string; files: OpenedFile[] }>();
-interface Item extends Required<Omit<NewField, 'rule'>> {
-  key: number;
-  /** The field of the document this stands for. */
-  was: FormField | null;
-  rule: FieldRule;
-  /** Every place an existing radio button stands. */
-  spots: Area[];
-  /** New choices added to an existing radio group, leaving its export values alone. */
-  extra: string[];
-  /** The answer a new field starts with. */
-  initial: string;
-}
 const kinds: [FieldKind, string, number, number][] = [
   ['text', 'Text', 180, 20],
   ['multiline', 'Several lines', 240, 70],
@@ -325,6 +314,30 @@ const { job, starting, outputs, run, again } = useJob(props.id);
 const asRead = ref('');
 const layout = () => JSON.stringify([items.value, gone.value]);
 unsaved.set(props.id, () => (job.value ? outputs.value.some((o) => !o.saved) : !!asRead.value && layout() !== asRead.value));
+/** The layout of the result that is shown, and of the last one that was saved. */
+let made = '',
+  saved = '';
+// The fields are kept until the form is saved or they are undone, so a crash loses nothing.
+const { unkept, touch, cameFrom } = useRecovery(() => {
+  const now = layout();
+  if (!session.value || !asRead.value) return null;
+  const { session: id } = session.value;
+  if (now === asRead.value || now === saved) return { session: id, work: null };
+  const work = () => {
+    const data = packForm({ items: items.value, gone: gone.value });
+    return data === null ? null : { kind: 'form' as const, data, extras: [] };
+  };
+  return { session: id, work };
+});
+watch([items, gone, asRead], touch, { deep: true });
+watch(
+  () => outputs.value.length > 0 && outputs.value.every((o) => o.saved),
+  (all) => {
+    if (!all) return;
+    saved = made;
+    touch();
+  },
+);
 const file = computed(() => files.value.find((f) => f.handle && !f.error));
 const sheets = computed(() => (session.value?.info.type === 'pdf' ? session.value.info.pages : [])),
   sheet = computed(() => sheets.value[page.value]),
@@ -345,6 +358,7 @@ function close() {
   items.value = [];
   gone.value = [];
   asRead.value = '';
+  made = saved = '';
   at.value = -1;
   page.value = 0;
   baselines.value = {};
@@ -415,6 +429,10 @@ watch(
     again();
     close();
     if (!f) return;
+    // What came back belongs to one file, also when another one is chosen before this one is read.
+    let back = recoveredForms.get(props.id);
+    recoveredForms.delete(props.id);
+    if (back?.file !== f.handle) back = undefined;
     busy.value = true;
     try {
       const s = await call('open', { handle: f.handle });
@@ -456,10 +474,23 @@ watch(
         }
       }
       asRead.value = layout();
+      if (back) {
+        const kept = unpackForm(back.data, items.value, sheets.value.length);
+        if (kept) {
+          remember();
+          items.value = kept.items;
+          gone.value = kept.gone;
+          keys = Math.max(keys, ...kept.items.map((i) => i.key + 1));
+          cameFrom(back.id);
+          back = undefined;
+        } else report(unreadable);
+      }
     } catch (e) {
       if (mine === turn) report(e);
     } finally {
       if (mine === turn) busy.value = false;
+      // It wasn't used, so Home offers it again.
+      if (back) await refreshLeftovers();
     }
   },
   { immediate: true },
@@ -924,6 +955,7 @@ function resetForm() {
   if (at.value >= 0 && !items.value.some((i) => i.key === at.value)) at.value = -1;
 }
 function save() {
+  made = layout();
   if (file.value && !problem.value) void run([file.value], steps(), '{stem}-form.pdf');
 }
 </script>
@@ -954,6 +986,7 @@ function save() {
           <AppIcon name="chevron" :size="18" /></button
         ><span class="grow" /><button type="button" class="link" @click="files = []">Use another file</button>
       </div>
+      <p v-if="unkept" class="hint warned" role="status">{{ unkeptSays(unkept) }}</p>
       <div ref="desk" class="desk scroll">
         <TileSurface
           :key="page"
@@ -1236,6 +1269,9 @@ function save() {
   </ToolShell>
 </template>
 <style scoped>
+.warned {
+  color: var(--warn);
+}
 .bar {
   align-items: center;
   font-size: 13.5px;

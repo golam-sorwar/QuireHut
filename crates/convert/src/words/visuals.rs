@@ -18,6 +18,9 @@ pub struct Visuals {
     /// The headings that have a style in this document. The others need their looks written with the words.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub headings: BTreeMap<u8, Look>,
+    /// The levels whose style cannot be changed here. 0 is the usual text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<u8>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Option<BlockLook>>,
     /// The rooms below and above two paragraphs are added. Usually only the larger one counts.
@@ -140,6 +143,12 @@ pub struct BlockLook {
     /// It is no paragraph but a table, or a box such as a cover page. A section can only end behind it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub apart: bool,
+    /// Something of the block before it, such as a bookmark, goes on here. The two cannot be moved apart.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tied: bool,
+    /// The paragraph holds a picture that is not shown, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<super::picture::Unseen>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1109,6 +1118,8 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
         turns: n.descendants().any(|b| turns(b) && !hidden.contains(b)),
         alone: only_turns(n),
         apart: false,
+        tied: false,
+        unseen: None,
     })
 }
 
@@ -1152,7 +1163,14 @@ pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hi
         .children()
         .filter(super::paragraph)
         .take(10000)
-        .map(|n| block_look(n, &sheet, &theme, hidden))
+        .zip(super::order::tied(body))
+        .map(|(n, tied)| match block_look(n, &sheet, &theme, hidden) {
+            Some(look) => Some(BlockLook { tied, ..look }),
+            None => tied.then(|| BlockLook {
+                tied,
+                ..Default::default()
+            }),
+        })
         .collect();
     let headings = (1..=9)
         .filter_map(|level| {
@@ -1165,6 +1183,7 @@ pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hi
         page,
         normal,
         headings,
+        fixed: super::styling::fixed(parts).unwrap_or_else(|_| (0..=9).collect()),
         blocks,
         added: added(parts),
     }

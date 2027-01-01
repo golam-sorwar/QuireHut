@@ -519,7 +519,8 @@ pub struct Written {
     pub bytes: Vec<u8>,
     /// Paragraphs that went on over the end of a page and are whole again.
     pub joined: usize,
-    pub running: bool,
+    /// Lines that became the header or footer of every page.
+    pub running: Vec<String>,
 }
 
 /// Flowing text. `picture` gives an image of a page that has nothing to read.
@@ -738,8 +739,12 @@ pub fn flowing(pages: &[PageLayout], picture: &mut dyn FnMut(usize) -> Result<Ve
     Ok(Written {
         bytes: finish(parts, &format!("{body}{last}"), extra)?,
         joined,
-        running: !r.skip.is_empty(),
+        running: r.header.iter().chain(&r.footer).map(said).collect(),
     })
+}
+/// The words of a header or footer for a note.
+fn said(b: &Block) -> String {
+    b.text().split_whitespace().take(16).collect::<Vec<_>>().join(" ")
 }
 fn text(parts: &mut Parts, b: &Block) -> String {
     let size = match b {

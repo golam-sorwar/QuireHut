@@ -38,6 +38,6 @@ it('names the place of a secret before a project is saved', () => {
   project.environments.push({ name: 'Two', variables: [{ kind: 'plain', name: 'token', value: 'synthetic-only' }] });
   expect(projectProblem(project)).toBe('Move passwords and tokens into a secret variable before saving. Look at environment 2.');
   project.environments.pop();
-  project.checks = [[{ kind: 'equals', field: 'password', value: 'synthetic-only' }]];
+  project.requests[0]!.checks = [{ kind: 'equals', field: 'password', value: 'synthetic-only' }];
   expect(projectProblem(project)).toBe('Remove secret values from names, folders and checks. Look at request 1.');
 });

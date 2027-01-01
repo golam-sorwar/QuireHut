@@ -569,7 +569,21 @@ fn imposition_and_stamps() {
     draw::stamp(&mut bates, &[0, 1], &both).unwrap();
     assert!(text(&bates.save().unwrap(), 1).contains("Page 2 as 000002"));
     let mut x = Doc::open(&b, None).unwrap();
-    impose::n_up(&mut x, 2, 1, 842.0, 595.0, 10.0, None, 0.0, &[], &[]).unwrap();
+    impose::n_up(
+        &mut x,
+        2,
+        1,
+        842.0,
+        595.0,
+        &impose::NUpStyle {
+            gap: 10.0,
+            background: None,
+            radius: 0.0,
+            slots: &[],
+            placements: &[],
+        },
+    )
+    .unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 3);
     assert!(text(&o, 0).contains("Sheet 1") && text(&o, 0).contains("Sheet 2"));
@@ -605,11 +619,13 @@ fn contact_sheet_arrangements() {
         2,
         600.0,
         600.0,
-        12.0,
-        Some("#ffeecc"),
-        18.0,
-        &[],
-        &placements,
+        &impose::NUpStyle {
+            gap: 12.0,
+            background: Some("#ffeecc"),
+            radius: 18.0,
+            slots: &[],
+            placements: &placements,
+        },
     )
     .unwrap();
     let o = x.save().unwrap();
@@ -637,7 +653,21 @@ fn contact_sheet_arrangements() {
             h: 580.0,
         },
     ];
-    impose::n_up(&mut x, 1, 1, 600.0, 600.0, 0.0, Some("#ffffff"), 0.0, &slots, &[]).unwrap();
+    impose::n_up(
+        &mut x,
+        1,
+        1,
+        600.0,
+        600.0,
+        &impose::NUpStyle {
+            gap: 0.0,
+            background: Some("#ffffff"),
+            radius: 0.0,
+            slots: &slots,
+            placements: &[],
+        },
+    )
+    .unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 2);
     external(&o, "");

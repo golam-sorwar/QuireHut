@@ -5,19 +5,35 @@ import { settingsAt } from './components';
 import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
+import type { EarlierTab } from '@/bindings/EarlierTab';
 import type { FfError } from '@/bindings/FfError';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import type { JobSnapshot } from '@/bindings/JobSnapshot';
 import type { MarkdownChange } from '@/bindings/MarkdownChange';
 import type { MarkdownOpened } from '@/bindings/MarkdownOpened';
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { LastTabsAsk } from '@/bindings/LastTabsAsk';
+import type { OpenTab } from '@/bindings/OpenTab';
 import type { Operation } from '@/bindings/Operation';
 import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, quickKeyTaken, windowDo, windowStays } from './bridge';
+import {
+  asError,
+  call,
+  globalKeysTaken,
+  listen,
+  listenStudioHandoff,
+  openBrowser,
+  onVisit,
+  windowDo,
+  windowStays,
+  type RecoveredWork,
+  native,
+} from './bridge';
+import { mac } from './shortcuts';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -27,6 +43,7 @@ import { rememberOrigin } from './sendTo/route';
 import { runningRequest, visualRequest } from './search';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
+import type { Studio } from './studio';
 import { start as first, toolById, type Field, type Values } from './tools';
 
 export type Tab =
@@ -59,6 +76,15 @@ const defaults: Settings = {
   clipEmail: { bytes: 20_000_000, height: 480 },
   clipMessaging: { bytes: 16_000_000, height: 720 },
   markdown: { mode: 'split', size: 15, leading: 1.6, width: 80, side: true, typewriter: false, focus: false },
+  capture: {
+    native: 'auto',
+    card: true,
+    cardCorner: 'bottom-right',
+    cardSeconds: 5,
+    cleanAfterDays: 0,
+    searchText: false,
+    storeTitles: true,
+  },
   careReadings: [],
   careIgnored: [],
   careWarningChoice: undefined,
@@ -72,6 +98,7 @@ const defaults: Settings = {
   homeSet: 'kept',
   spreadsheetNameSeen: true,
   suggestOpenActions: true,
+  welcomeSeen: true,
 };
 export const settings = reactive<Settings>({ ...defaults });
 export const capabilities = ref<Capabilities | null>(null);
@@ -485,6 +512,38 @@ export function openReview(review: RecoveredReview): void {
   tabs.push({ id, kind: 'tool', title: 'Spreadsheet Studio', tool: 'data-studio', files: [] });
   activeId.value = id;
 }
+/** Edits of a picture and fields of a form that came back from a crash and wait for their tab. */
+export const recoveredPictures = new Map<string, { id: string; settings: Studio }>();
+export const recoveredForms = new Map<string, { id: string; file: string; data: string }>();
+/** Said when nothing of a kept entry could be used. It stays on Home until it is discarded. */
+export const unreadable = { code: 'invalidRequest', detail: "the kept changes can't be read" } as const;
+async function openWork(w: RecoveredWork): Promise<void> {
+  if (w.kind === 'form') {
+    const id = `tool-${++next}`;
+    recoveredForms.set(id, { id: w.id, file: w.file.handle, data: w.data });
+    tabs.push({ id, kind: 'tool', title: 'Build a form', tool: 'build-form', files: [w.file] });
+    activeId.value = id;
+    return;
+  }
+  const { session } = w;
+  if (!session) throw unreadable;
+  try {
+    const extras: OpenedFile[] = [];
+    for (const f of w.extras) {
+      const known = await identify(f);
+      if (known.error) throw known.error;
+      extras.push(known);
+    }
+    const { unpackPicture } = await import('./imageDraft');
+    const edits = session.info.type === 'image' ? unpackPicture(w.data, extras, session.info) : null;
+    if (!edits) throw unreadable;
+    recoveredPictures.set(`doc-${session.session}`, { id: w.id, settings: edits });
+    adopt(w.file, session);
+  } catch (e) {
+    await call('close', { session: session.session }).catch(() => undefined);
+    throw e;
+  }
+}
 /** Markdown documents that are already open and wait for their tab, by its name. */
 export const written = new Map<string, MarkdownOpened>();
 /** Opens a tab for a Markdown document that came from a crash or from another tab. */
@@ -703,7 +762,7 @@ function adopt(f: OpenedFile, session: Session, mode = '', visual = false): void
 /** Documents whose changes were not saved when the application last ended unexpectedly. */
 export const leftovers = ref<Unsaved[]>([]);
 let recoveryRead = 0;
-async function refreshLeftovers(): Promise<void> {
+export async function refreshLeftovers(): Promise<void> {
   const read = ++recoveryRead;
   const before = leftovers.value;
   const list = await call('unsaved');
@@ -730,6 +789,7 @@ export async function recover(u: Unsaved): Promise<void> {
       } else if ('media' in r) await openFiles([r.media]);
       else if ('markdown' in r) openMarkdown(r.markdown);
       else if ('review' in r) openReview(r.review);
+      else if ('work' in r) await openWork(r.work);
       else adopt(r.file, r.session);
       leftovers.value = leftovers.value.filter((x) => x.id !== u.id);
     });
@@ -783,6 +843,7 @@ export function closeTab(id: string, sure = false): void {
   }
   // The tab goes first, so a second click can't reach its neighbour while the engine closes the file.
   tabs.splice(i, 1);
+  unlisted.delete(id);
   unsaved.delete(id);
   running.delete(id);
   savers.delete(id);
@@ -792,6 +853,8 @@ export function closeTab(id: string, sure = false): void {
   handovers.delete(id);
   reviewedTables.delete(id);
   recoveredReviews.delete(id);
+  recoveredPictures.delete(id);
+  recoveredForms.delete(id);
   if (receiving && id.startsWith('markdown-')) closedDuringHandoff.add(id);
   written.delete(id);
   if (originId.value === id) {
@@ -894,6 +957,128 @@ export async function reopen(h: HistoryItem): Promise<void> {
   }
 }
 
+/** Tabs of the last day that QuireHut was used, until they are brought back or forgotten. */
+export const earlierTabs = ref<EarlierTab[]>([]);
+/** The local date, as the person sees it. */
+function today(): string {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+let asked: Promise<unknown> = Promise.resolve();
+/** One request after the other, so an older list never replaces a newer one. */
+function lastTabs(ask: LastTabsAsk): Promise<unknown> {
+  // A list that can't be read or written must not stop anybody's work.
+  const answer = asked.then(() => call('lastTabs', { ask })).catch(() => null);
+  asked = answer;
+  return answer;
+}
+/** Tabs that were open when the history was cleared. They stay out, like the files in them. */
+const unlisted = new Set<string>();
+let clearings = 0;
+/** The ones that come back when the last clearing is undone. */
+const aside = new Set<string>();
+/** What is open now: the tool, and the file it was opened with. Typed text and unsaved work are never named. */
+function openNow(): OpenTab[] {
+  return tabs.flatMap((t): OpenTab[] => {
+    if (unlisted.has(t.id)) return [];
+    if (t.kind === 'document') return [{ kind: 'document', title: t.file.name, handle: t.file.handle }];
+    const tool = t.kind === 'tool' && t.tool !== 'command' ? toolById(t.tool) : undefined;
+    if (t.kind !== 'tool' || !tool) return [];
+    // Several files can't be found again through one place.
+    if (t.files.length > 1) return [];
+    const file = t.files[0];
+    // A studio with a name and no file holds something that was only written here.
+    if (!file)
+      return startPages.includes(t.tool) && t.title !== tool.name ? [] : [{ kind: 'tool', tool: t.tool, title: tool.name }];
+    const handle = sourceOf(file)?.file.handle ?? file.handle;
+    return handle ? [{ kind: 'tool', tool: t.tool, title: file.name, handle }] : [];
+  });
+}
+let keeping: ReturnType<typeof setTimeout> | undefined;
+function keepTabs(): void {
+  clearTimeout(keeping);
+  keeping = undefined;
+  if (settings.keepRecents) void lastTabs({ act: 'keep', day: today(), tabs: openNow() });
+}
+/** Takes the names of tabs away after the list of files was cleared. */
+export function leaveTabsOut(): void {
+  clearings++;
+  clearTimeout(keeping);
+  earlierTabs.value = [];
+  aside.clear();
+  for (const t of tabs) {
+    if (unlisted.has(t.id)) continue;
+    unlisted.add(t.id);
+    aside.add(t.id);
+  }
+  // A list on its way when the history was cleared would otherwise stay.
+  void lastTabs({ act: 'forget' });
+}
+/** Offers tabs of an earlier day. With `only`, those that are still in the kept list. */
+export async function offerEarlierTabs(only = false): Promise<void> {
+  const generation = clearings;
+  const list = await lastTabs({ act: 'list', day: today() });
+  if (!Array.isArray(list) || generation !== clearings) return;
+  const ids = new Set((list as EarlierTab[]).map((t) => t.id));
+  earlierTabs.value = only ? earlierTabs.value.filter((t) => ids.has(t.id)) : (list as EarlierTab[]);
+}
+/** The clearing was undone, so the tabs from before it are named again. */
+export async function listTabsAgain(): Promise<void> {
+  for (const id of aside) unlisted.delete(id);
+  aside.clear();
+  await offerEarlierTabs();
+  keepTabs();
+}
+/** Notes which tabs are open, and offers those of an earlier day. Nothing opens by itself. */
+function rememberTabs(): void {
+  watch(
+    () => JSON.stringify(openNow()),
+    () => {
+      clearTimeout(keeping);
+      keeping = setTimeout(keepTabs, 400);
+    },
+  );
+  watch(clearedHistory, leaveTabsOut, { flush: 'sync' });
+  if (settings.keepRecents) void offerEarlierTabs();
+}
+/** Takes the offer away. What is open now is noted again, because one list holds both days. */
+export async function forgetEarlierTabs(): Promise<void> {
+  earlierTabs.value = [];
+  await lastTabs({ act: 'forget' });
+  keepTabs();
+}
+/** Opens tabs of an earlier day again. A file that is gone is named and does not stop the others. */
+export async function openEarlierTabs(chosen: EarlierTab[]): Promise<void> {
+  const ids = new Set(chosen.map((t) => t.id));
+  const gone = chosen.filter((t) => t.missing).map((t) => t.title);
+  earlierTabs.value = earlierTabs.value.filter((t) => !ids.has(t.id));
+  for (const t of chosen) {
+    if (t.missing) continue;
+    while (dialogPending()) await waitForDialog();
+    try {
+      if (t.file && (t.kind === 'document' || !t.tool || startPages.includes(t.tool))) await openFiles([t.file]);
+      else if (t.tool && toolById(t.tool)) {
+        const file = t.file && (await identify(t.file));
+        if (file?.error) {
+          const x = explain(file.error);
+          if (file.error.code !== 'passwordRequired') notify(`${file.name}: ${x.title}`, x.next, 'error');
+        } else openTool(t.tool, file ? [file] : []);
+      }
+    } catch (e) {
+      report(e);
+    }
+  }
+  if (gone.length)
+    notify(
+      gone.length === 1 ? 'One file wasn’t found' : `${gone.length} files weren’t found`,
+      `${gone.slice(0, 5).join(', ')}${gone.length > 5 ? ` and ${gone.length - 5} more` : ''}. Moved, renamed or deleted since. Use Open files to choose ${gone.length === 1 ? 'it' : 'them'} again.`,
+      'error',
+      undefined,
+      true,
+    );
+  if (!earlierTabs.value.length) await forgetEarlierTabs();
+}
+
 /** Live state of every job started in this window, updated from events. */
 export const jobs = shallowReactive(new Map<string, JobSnapshot>());
 const seen = new Map<string, number>();
@@ -944,6 +1129,15 @@ export const working = computed(() => activeJobs.value.length + activeTransfers.
 export const leaving = ref<{ unsaved: string[]; working: boolean; snapshot: string; background?: boolean } | null>(null);
 let receiving = 0;
 const closedDuringHandoff = new Set<string>();
+const leaveWork = new Map<string, () => boolean>();
+/** Registers work with no tab of its own, such as a recording that outlives its tab. */
+export function watchLeaveWork(id: string, check: (() => boolean) | null): () => void {
+  if (check) leaveWork.set(id, check);
+  else leaveWork.delete(id);
+  return () => {
+    if (leaveWork.get(id) === check) leaveWork.delete(id);
+  };
+}
 function leaveQuestion() {
   const pages = tabs.map((t) => ({
     id: t.id,
@@ -952,10 +1146,13 @@ function leaveQuestion() {
     running: isRunning(t),
     version: t.kind === 'document' ? t.session.version : undefined,
   }));
+  const extra = [...leaveWork.values()].some((check) => check());
+  const titles = pages.filter((p) => p.unsaved).map((p) => p.title);
+  if (extra && !tabs.some((t) => t.kind === 'tool' && t.tool === 'capture')) titles.push('Capture & Record');
   return {
-    unsaved: pages.filter((p) => p.unsaved).map((p) => p.title),
+    unsaved: [...new Set(titles)],
     working: working.value > 0 || pages.some((p) => p.running),
-    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id)]),
+    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id), extra]),
   };
 }
 function canLeave() {
@@ -1069,6 +1266,7 @@ export async function start(): Promise<void> {
     else if (e.type === 'careProgress') careProgress.value = e.data;
     else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
     else if (e.type === 'openReminders') openTool('notes');
+    else if (e.type === 'notebookChanged') window.dispatchEvent(new CustomEvent('notebook-changed'));
     else if (e.type === 'careOpen') {
       if (['overview', 'monitor', 'cleanup', 'maintenance', 'storage', 'performance'].includes(e.data)) openCare(e.data);
     } else if (e.type === 'careMonitor') {
@@ -1126,22 +1324,37 @@ export async function start(): Promise<void> {
   await listening;
   void loadMonitor();
   void windowDo('ready');
-  void quickKeyTaken(settings.shortcuts['quick-note']).then(
+  void globalKeysTaken().then(
     (taken) =>
-      taken &&
+      taken.length &&
       notify(
-        'The keys for a quick note don’t work',
-        'Another program has them now, or this computer doesn’t allow them. Choose others in Settings.',
+        'Some shortcuts from other programs don’t work',
+        `${taken.slice(0, 3).join(', ')}${taken.length > 3 ? ' and more' : ''} could not be used. Another program has them now, or this computer doesn’t allow them. Choose others in Settings.`,
         'info',
         { label: 'Open Settings', run: () => show('settings') },
       ),
   );
-  void refreshHistory();
+  void refreshHistory().then(() => greet());
+  rememberTabs();
   await refreshLeftovers().catch(report);
   await tellRestoredNames();
   await refreshTransfers().catch(report);
   capabilities.value = await call('capabilities').catch(() => null);
 }
+/** The welcome of a new installation on a Mac. The other systems show theirs in their setup. */
+export const welcome = ref(false);
+/** Shows the welcome once, unless a file was opened at the same time or the app has been used before. */
+export async function greet(here = native && mac): Promise<void> {
+  if (!here || settings.welcomeSeen) return;
+  welcome.value = !occupied() && !history.value.length;
+  // Nobody asked for this to be saved, so a failure is no news. The welcome can then come back once more.
+  await saveSettings({ welcomeSeen: true }, undefined, () => {});
+}
+/** A file is on its way, a question waits, or something else than Home is in front. */
+const occupied = () => active.value.kind !== 'home' || opening.size > 0 || dialogPending();
+watch(occupied, (now) => {
+  if (now) welcome.value = false;
+});
 /** Says what a rename that was cut off got back at this start. It stays until it is dismissed. */
 export async function tellRestoredNames(): Promise<void> {
   const names = await call('restoredNames').catch(() => null);

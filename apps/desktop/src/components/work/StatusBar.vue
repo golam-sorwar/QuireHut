@@ -55,7 +55,7 @@ function choose(event: Event) {
   flex: none;
   align-items: center;
   gap: var(--gap-4);
-  min-height: 32px;
+  min-height: var(--bar);
   padding: 0 var(--gap-2) 0 var(--gap-4);
   color: var(--muted);
   background: var(--panel);

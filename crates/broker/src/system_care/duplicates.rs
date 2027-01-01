@@ -48,6 +48,10 @@ pub(crate) struct CareDuplicates {
     skipped: usize,
     linked: usize,
     truncated: bool,
+    /// The next part compares files of this size and smaller ones. Nothing is left without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    next: Option<u64>,
     groups: usize,
     exact: Vec<CareCopyGroup>,
     compared: usize,
@@ -293,6 +297,11 @@ struct Limit<'a> {
     stop: &'a AtomicBool,
     until: Instant,
     remaining: u64,
+}
+
+/// What one part of a large library holds at most, without a file that is too large for a preview.
+fn full(report: &CareDuplicates, photos: usize, videos: usize) -> bool {
+    report.exact.len() >= GROUPS || photos >= PHOTOS || videos >= VIDEOS
 }
 
 impl Limit<'_> {
@@ -717,6 +726,13 @@ fn group_photos(mut pictures: Vec<Picture>) -> Vec<Vec<CarePhoto>> {
     groups
 }
 
+/// Leaves out what the parts before have compared.
+fn rest(sizes: &mut BTreeMap<u64, Vec<Candidate>>, from: Option<u64>) {
+    if let Some(from) = from {
+        sizes.retain(|size, _| *size <= from);
+    }
+}
+
 #[cfg(test)]
 fn scan(
     scope: &Scope,
@@ -741,11 +757,27 @@ fn scan_sizes(
     preview: &mut impl FnMut(&mut File, u64, &Limit<'_>) -> Result<(Answer, Vec<u8>)>,
 ) -> Result<()> {
     let mut seen = HashSet::new();
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<&Candidate> = Vec::new();
+    let mut videos = 0;
+    // The pictures are looked at last, so they keep half of the time.
+    let now = Instant::now();
+    let turn = if photos {
+        now + limit.until.saturating_duration_since(now) / 2
+    } else {
+        limit.until
+    };
+    let first = sizes.keys().next_back().copied();
+    // Large files hold the most space, so they come first.
     for (&size, items) in sizes.iter().rev() {
-        if limit.stopped() {
-            report.truncated = true;
+        let small = candidates.iter().filter(|item| item.size <= PHOTO_LIMIT).count();
+        if first != Some(size) && (full(report, small, videos) || Instant::now() >= turn) {
+            report.next = Some(size);
             break;
+        }
+        let before = (report.checked, report.skipped, report.linked, candidates.len());
+        let mut cut = false;
+        if photos && size <= VIDEO_LIMIT {
+            videos += items.iter().filter(|item| item.video()).count();
         }
         if items.len() == 1 {
             if photos && items[0].photo() {
@@ -759,7 +791,7 @@ fn scan_sizes(
             let mut by_partial = BTreeMap::<((u64, u64), (u64, u64)), Vec<&Candidate>>::new();
             for item in items {
                 if limit.stopped() {
-                    report.truncated = true;
+                    cut = true;
                     break;
                 }
                 let Ok((mut file, id)) = item.open(scope) else {
@@ -793,7 +825,7 @@ fn scan_sizes(
         let mut matches = BTreeMap::<[u8; 32], Vec<(&Candidate, Identity)>>::new();
         for item in narrowed {
             if !limit.reserve(size) {
-                report.truncated = true;
+                cut = true;
                 report.skipped += 1;
                 continue;
             }
@@ -814,9 +846,21 @@ fn scan_sizes(
                 }
                 _ => {
                     report.skipped += 1;
-                    report.truncated |= limit.stopped();
+                    cut |= limit.stopped();
                 }
             }
+        }
+        let copies = matches.values().filter(|group| group.len() > 1).count();
+        if first != Some(size) && report.exact.len() + copies > GROUPS {
+            // A group that is only counted would never be shown, so the whole size waits for the next part.
+            cut = true;
+        }
+        if cut && first != Some(size) {
+            // The next part starts with this size again, and then it has the whole time.
+            (report.checked, report.skipped, report.linked) = (before.0, before.1, before.2);
+            candidates.truncate(before.3);
+            report.next = Some(size);
+            break;
         }
         for group in matches.values() {
             // At most one preview per distinct file content.
@@ -869,6 +913,12 @@ fn scan_sizes(
                     });
                 }
             }
+        }
+        if cut || copies > GROUPS {
+            // Even a part of its own was too short for the files of this size, so the next one leaves them.
+            report.truncated = true;
+            report.next = sizes.range(..size).next_back().map(|(size, _)| *size);
+            break;
         }
     }
 
@@ -978,17 +1028,26 @@ pub(crate) fn find(
     scope: &Scope,
     recursive: bool,
     photos: bool,
+    from: Option<u64>,
     stop: &AtomicBool,
 ) -> Result<CareDuplicates> {
-    compare(broker, scope, photos, stop, |report| {
+    compare(broker, scope, photos, from, stop, |report| {
         collect(scope, recursive, &mut listing(stop), report)
     })
 }
 
 /// Compare the person's own folders without a folder picker. Hidden folders, cloud placeholders
 /// and managed photo libraries stay out.
-pub(crate) fn find_home(broker: &Broker, home: &Scope, photos: bool, stop: &AtomicBool) -> Result<CareDuplicates> {
-    compare(broker, home, photos, stop, |report| collect_home(home, stop, report))
+pub(crate) fn find_home(
+    broker: &Broker,
+    home: &Scope,
+    photos: bool,
+    from: Option<u64>,
+    stop: &AtomicBool,
+) -> Result<CareDuplicates> {
+    compare(broker, home, photos, from, stop, |report| {
+        collect_home(home, stop, report)
+    })
 }
 
 fn collect_home(home: &Scope, stop: &AtomicBool, report: &mut CareDuplicates) -> Result<BTreeMap<u64, Vec<Candidate>>> {
@@ -1032,6 +1091,7 @@ fn compare(
     broker: &Broker,
     scope: &Scope,
     photos: bool,
+    from: Option<u64>,
     stop: &AtomicBool,
     gather: impl FnOnce(&mut CareDuplicates) -> Result<BTreeMap<u64, Vec<Candidate>>>,
 ) -> Result<CareDuplicates> {
@@ -1057,7 +1117,8 @@ fn compare(
         }
         let mut report = CareDuplicates::default();
         limit.tick()?;
-        let sizes = gather(&mut report)?;
+        let mut sizes = gather(&mut report)?;
+        rest(&mut sizes, from);
         scan_sizes(
             scope,
             &sizes,
@@ -1067,9 +1128,9 @@ fn compare(
             &mut |file, size, limit| render(broker, &viewer, file, size, limit),
         )?;
         if photos {
-            // Large videos hold the most space, so they come first.
             let mut found = Vec::new();
-            for item in sizes.values().rev().flatten().filter(|item| item.video()) {
+            let here = sizes.iter().rev().take_while(|(size, _)| report.next != Some(**size));
+            for item in here.flat_map(|(_, items)| items).filter(|item| item.video()) {
                 let sample = (item.size <= VIDEO_LIMIT && found.len() < VIDEOS && !limit.stopped())
                     .then(|| sample_video(broker, &viewer, scope, item, &limit))
                     .flatten();
@@ -1220,6 +1281,74 @@ mod tests {
         assert_eq!((result.checked, result.skipped), (1, 1));
         stop.store(true, Relaxed);
         assert!(matches!(exact(&scope, true, budget(&stop)), Err(FfError::Cancelled)));
+    }
+
+    #[test]
+    fn the_parts_of_a_large_library_show_every_group_once() {
+        let root = tempdir().unwrap();
+        let count = GROUPS * 2 + 3;
+        for n in 1..=count {
+            for name in ["a", "b"] {
+                fs::write(root.path().join(format!("{n}{name}")), vec![7; n]).unwrap();
+            }
+        }
+        let scope = Scope::new(root.path()).unwrap();
+        let stop = AtomicBool::new(false);
+        let part = |from, remaining| {
+            let mut report = CareDuplicates::default();
+            let mut sizes = collect(&scope, true, &mut listing(&stop), &mut report).unwrap();
+            rest(&mut sizes, from);
+            let mut limit = budget(&stop);
+            limit.remaining = remaining;
+            scan_sizes(
+                &scope,
+                &sizes,
+                false,
+                &mut limit,
+                &mut report,
+                &mut |_, _, _| unreachable!(),
+            )
+            .unwrap();
+            report
+        };
+        let shown = |report: &CareDuplicates| report.exact.iter().map(|group| group.bytes).collect::<Vec<_>>();
+        let (mut from, mut all, mut parts) = (None, vec![], 0);
+        loop {
+            let report = part(from, READ_LIMIT);
+            assert!(!report.truncated);
+            all.extend(shown(&report));
+            parts += 1;
+            from = report.next;
+            if from.is_none() {
+                break;
+            }
+        }
+        assert_eq!((parts, all), (3, (1..=count as u64).rev().collect()));
+
+        // Ten groups of one size do not fit beside 79 others, so they wait together.
+        let crowd = tempdir().unwrap();
+        for n in 0..10 {
+            for name in ["a", "b"] {
+                fs::write(crowd.path().join(format!("{n}{name}")), [n; 50]).unwrap();
+            }
+        }
+        for n in 100..179 {
+            for name in ["a", "b"] {
+                fs::write(crowd.path().join(format!("{n}{name}")), vec![7; n]).unwrap();
+            }
+        }
+        let crowd = Scope::new(crowd.path()).unwrap();
+        let report = scan(&crowd, true, false, budget(&stop), |_, _, _| unreachable!()).unwrap();
+        assert_eq!((report.groups, report.exact.len(), report.next), (79, 79, Some(50)));
+
+        // A size that no longer fits is left to the next part as a whole.
+        let most = count as u64;
+        let report = part(None, 2 * most + (most - 1));
+        assert_eq!((shown(&report), report.next), (vec![most], Some(most - 1)));
+        assert_eq!((report.checked, report.skipped, report.truncated), (2, 0, false));
+        // A size that does not even fit alone is left out, says so, and never holds up the rest.
+        let report = part(Some(9), 9);
+        assert_eq!((shown(&report), report.next, report.truncated), (vec![], Some(8), true));
     }
 
     fn pixels(value: u8) -> (Answer, Vec<u8>) {

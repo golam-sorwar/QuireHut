@@ -21,11 +21,52 @@ export interface NoteList {
   facts?: Record<string, Fact>;
   /** Bare Markdown names from the last full listing, keyed by note id. */
   fileNames?: Record<string, string>;
+  /** Second files of a note, by their ids, each with the id of the first one. */
+  doubles?: Record<string, string>;
   /** Files that cannot be shown. */
   unread?: number;
+  /** A restore that was stopped, and how far it could be ended. */
+  restore?: {
+    state: 'waiting' | 'unreadable' | 'ended' | 'remindersWaiting' | 'finished' | 'undoStopped';
+    count: number;
+    /** Earlier words of a note are only in the folder that was kept in the settings. */
+    words?: boolean;
+  };
   folderName?: string;
   notes: NoteFile[];
   deleted: NoteFile[];
+}
+
+const some = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
+/** What a person has to know about a restore that was stopped. */
+export function stoppedRestore({ state, count, words }: NonNullable<NoteList['restore']>): string {
+  switch (state) {
+    case 'waiting':
+      return (
+        'A restore was stopped, and ' +
+        (count ? some(count, 'file') : 'the notebook') +
+        ' could not be put back yet. Check that the notebook folder can be changed, then try again.'
+      );
+    case 'unreadable':
+      return 'A restore was stopped, and what it did can’t be read. Keep a copy of your notes before you go on.';
+    case 'ended':
+      return (
+        'A restore was stopped before it was complete. The notebook is as it was before.' +
+        (count ? ' ' + some(count, 'file') + ' changed in the meantime and stayed. Look through your notes.' : '') +
+        (words
+          ? ' The earlier words of a note are in a folder whose name starts with kept-note-restore, in QuireHut’s settings folder.'
+          : '')
+      );
+    case 'undoStopped':
+      return 'An undo of a restore was stopped before it was complete. Some restored notes, files or reminders can still be here. Look for what is missing in Deleted and in the version history of a note.';
+    case 'remindersWaiting':
+      return 'A restore was stopped. Its notes are here, but QuireHut could not finish adding its reminders.';
+    case 'finished':
+      return (
+        'A restore was stopped before its reminders were added. They were added now.' +
+        (count ? ' ' + some(count, 'reminder') + ' changed in the meantime and stayed.' : '')
+      );
+  }
 }
 
 export const notebook = <T>(ask: NotebookAsk) => call('notebook', { ask }) as Promise<T>;

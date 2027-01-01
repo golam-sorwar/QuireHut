@@ -26,7 +26,12 @@ const props = defineProps<{
   editor: ReturnType<typeof windowEditor>;
   ask: <T>(name: string, params?: Record<string, unknown>, grant?: string, others?: string[]) => Promise<T | undefined>;
 }>();
-const emit = defineEmits<{ close: []; compare: [left?: DataTable, right?: { file: OpenedFile; table: DataTable }] }>();
+const emit = defineEmits<{
+  close: [];
+  compare: [left?: DataTable, right?: { file: OpenedFile; table: DataTable }];
+  copied: [file: OpenedFile];
+  check: [];
+}>();
 const busy = ref(false),
   error = ref(''),
   status = ref('');
@@ -34,6 +39,7 @@ const column = ref(1),
   action = ref('spaces'),
   preview = ref<{ count: number; examples: { row: number; value: string }[] }>(),
   saved = ref<TransformStep[]>([]);
+const copied = ref(false);
 const all = ref(false),
   format = ref('xlsx');
 const width = computed(() => props.range.lastColumn - props.range.firstColumn + 1);
@@ -56,6 +62,7 @@ async function perform(fn: () => Promise<void>) {
   if (busy.value || props.locked) return;
   busy.value = true;
   error.value = status.value = '';
+  copied.value = false;
   try {
     await fn();
   } catch (e) {
@@ -90,8 +97,15 @@ function exportCopy() {
     const dest = await call('pickSave', { name: props.file.name.replace(/\.[^.]+$/, '') + '-copy.' + format.value });
     if (!dest) return;
     const rows = all.value ? props.total : props.rows;
-    if (await props.ask('export', { scope: all.value ? 'all' : 'visible', format: format.value }, dest.grant))
-      status.value = 'Saved ' + rows.toLocaleString() + (rows === 1 ? ' row.' : ' rows.');
+    const done = await props.ask<{ copy?: OpenedFile }>(
+      'export',
+      { scope: all.value ? 'all' : 'visible', format: format.value },
+      dest.grant,
+    );
+    if (!done) return;
+    status.value = 'Saved ' + rows.toLocaleString() + (rows === 1 ? ' row.' : ' rows.');
+    copied.value = !!done.copy;
+    if (done.copy) emit('copied', done.copy);
   });
 }
 function compare() {
@@ -239,6 +253,7 @@ function repeat() {
       </form>
       <Reshape v-if="panel === 'Clean'" :file="file" :headings="headings" :ask="ask" :locked="locked || busy" />
       <p v-if="status" role="status">{{ status }}</p>
+      <button v-if="status && copied" class="btn" @click="emit('check')">Check the copy</button>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>
   </SidePanel>

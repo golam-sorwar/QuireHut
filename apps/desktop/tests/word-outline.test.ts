@@ -68,19 +68,9 @@ it('navigates page sections without headings, without exposing hidden text or sw
   expect(e.back.value).toHaveLength(0);
 });
 
-it('blocks unsafe swaps on either side, including crossings of imported paragraph sources', async () => {
+it('blocks swaps across the end of a section, an open answer or something of the file that goes over both', async () => {
   const { e, down } = outline([]);
-  for (const more of [
-    { locked: true },
-    { hidden: true },
-    { comment: 'comment' },
-    { before: '' },
-    { ends: plainPaper() },
-    { table: { rows: [['x']], header: false } },
-    { contents: { title: 'Contents', levels: 1 } },
-    { picture: { data: '', description: 'A', width: 60 } },
-    { runs: [{ text: 'x', field: 'page' }] },
-  ]) {
+  for (const more of [{ comment: 'comment' }, { before: '' }, { ends: plainPaper() }]) {
     for (const index of [1, 2]) {
       const blocks = [heading('A'), heading('B')];
       blocks.splice(index, 0, line('x', more));
@@ -91,14 +81,33 @@ it('blocks unsafe swaps on either side, including crossings of imported paragrap
       expect(e.blocks.value).toBe(blocks);
     }
   }
-  e.blocks.value = [
-    { ...heading('A'), source: 0 },
-    { ...heading('B'), source: 1 },
-  ];
+  const blocks = [heading('A'), line('x'), heading('B')].map((b, source) => ({ ...b, source }));
+  e.loaded.value = { blocks, revision: 'doc', comments: true, styles: { blocks: [null, null, { tied: true }] } };
+  e.blocks.value = blocks;
   await nextTick();
   expect(down().attributes('disabled')).toBeDefined();
   await down().trigger('click');
   expect(e.back.value).toHaveLength(0);
+});
+
+it('moves a section of a file with its table, picture and protected parts, each as it is', async () => {
+  const parts: Block[] = [
+    heading('A'),
+    line('', { table: { rows: [['x']], header: false, original: true }, text: 'x' }),
+    line('', { picture: { data: 'png', description: 'A', width: 60, original: true } }),
+    line('Chart', { locked: true }),
+    line('Private', { locked: true, hidden: true }),
+    heading('B'),
+    line('More'),
+  ];
+  const blocks = parts.map((b, source) => ({ ...b, source }));
+  const { e, down } = outline(blocks);
+  await nextTick();
+  await down().trigger('click');
+  expect(e.blocks.value.map((b) => b.source)).toEqual([5, 6, 0, 1, 2, 3, 4]);
+  for (const b of e.blocks.value) expect(b).toEqual(blocks[b.source!]);
+  e.undo();
+  expect(e.blocks.value).toBe(blocks);
 });
 
 it('does not move sections while suggesting, writing a comment or editing a header', async () => {

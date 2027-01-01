@@ -150,6 +150,8 @@ it('opens a right-click menu at the pointer in the colour of its studio and give
   expect(menu.dataset.studio).toBe('notes');
   const pin = menu.querySelector('button')!;
   expect(document.activeElement).toBe(pin);
+  // A key in the same millisecond as the opening would be ignored.
+  await new Promise((ok) => setTimeout(ok, 5));
   pin.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await nextTick();
   expect(document.querySelector('.context-menu')).toBeNull();

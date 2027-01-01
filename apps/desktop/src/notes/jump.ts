@@ -1,6 +1,6 @@
 import { computed, shallowReactive, watch } from 'vue';
+import { fileOf } from './links/copy';
 import type { Place } from './links/place';
-import { call } from '@/lib/bridge';
 import { apiLink, rememberOrigin } from '@/lib/sendTo/route';
 import { activeId, openTool, openFiles, openReminder, tabs } from '@/lib/store';
 
@@ -8,7 +8,7 @@ type Arrival = { place: Place; note: string };
 const requests = shallowReactive(new Map<string, Arrival>());
 
 export async function openLinked(place: Place, note: string) {
-  const found = await call('openPlace', { id: place.id });
+  const found = await fileOf(place);
   if (place.request) {
     const id = activeId.value;
     openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });

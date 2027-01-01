@@ -556,23 +556,7 @@ pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
     if let Some(action) = event.id.as_ref().strip_prefix("capture:") {
-        if action == "show-main" {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
-        } else {
-            let phase = app
-                .try_state::<crate::capture::CaptureSession>()
-                .map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()).phase.clone())
-                .unwrap_or_default();
-            if let Some(resolved) = crate::capture::resolve_toggle_action(&phase, action) {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.emit("capture-action", resolved.to_owned());
-                }
-            }
-        }
+        let _ = crate::capture::dispatch_action(app, action);
         return;
     }
     if matches!(event.id.as_ref(), "updates" | "check-updates") && !installing(app) {

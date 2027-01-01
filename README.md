@@ -1,8 +1,16 @@
-<h1 align="center"><img src="docs/screenshots/quirehut.svg" alt="QuireHut — Offline tools for everyday files" width="100%"></h1>
+<h1 align="center"><img src="docs/screenshots/readme/hero.svg" alt="QuireHut — One free app for everyday files" width="100%"></h1>
+
+<p align="center">
+  <a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://img.shields.io/github/v/release/golam-sorwar/QuireHut?style=flat-square&amp;label=version&amp;color=0D5C36" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/golam-sorwar/QuireHut?style=flat-square&amp;label=licence&amp;color=0B2A36" alt="Apache 2.0 licence"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/commits/main"><img src="https://img.shields.io/github/last-commit/golam-sorwar/QuireHut?style=flat-square&amp;label=last%20change&amp;color=0D5C36" alt="Date of the last change"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/issues?q=is%3Aissue+is%3Aclosed"><img src="https://img.shields.io/github/issues-closed/golam-sorwar/QuireHut?style=flat-square&amp;label=issues&amp;color=0B2A36" alt="Closed issues"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/discussions"><img src="https://img.shields.io/github/discussions/golam-sorwar/QuireHut?style=flat-square&amp;label=discussions&amp;color=0D5C36" alt="Discussions"></a>
+</p>
 
 <p align="center">
   <strong>Edit PDFs, shrink photos, compare spreadsheets and trim videos.</strong><br>
-  Free and open source · No account · No file uploads · No usage tracking
+  Free and open source · No account · No usage tracking
 </p>
 
 <p align="center">
@@ -15,40 +23,33 @@
 
 <a id="install"></a>
 
-Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet Studio](docs/help.md#data-studio), Word copies in [Document Studio](docs/help.md#document-studio) and your own notes in [Notes & Reminders](docs/help.md#notes-and-reminders). Test requests in [API Studio](docs/developer-tools.md#api-studio). [See what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
+QuireHut is one free app for everyday files on Windows, Mac and Linux. [See all tools](docs/tools.md) or [what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
 
-## Download
+<p><img src="docs/screenshots/readme/promises.svg" alt="Works offline by default. Originals stay safe. Honest about limits." width="100%"></p>
 
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
 
-[**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
-
-| System                                        | Download                                                                                                                           | Approx. size |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -----------: |
-| **Windows** · PC with WebView2                | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) |       143 MB |
-| **Windows** 10 or 11 · x64                    | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe)      |       442 MB |
-| **Mac** · macOS 12+                           | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg)                |       136 MB |
-| **Mac** · macOS 12+                           | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg)                                |       146 MB |
-| **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb)                         |       137 MB |
-| **Linux** · Other recent versions · x64       | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage)                          |       233 MB |
-| **Linux** · Guided install · x64              | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz)               |       233 MB |
-
-**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
-
-<a id="opening-it-on-a-mac"></a>
-
-**Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
-
-<details>
-<summary><strong>Which Linux download should I use?</strong></summary>
-
-Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other recent distributions, start with the AppImage. The optional graphical setup needs GTK 3 and Python 3 with PyGObject. All three require a 64-bit Intel or AMD processor.
-
-</details>
-
-**Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
+Your files stay on your computer unless you choose to send them. Tools that connect say so before they do. [What connects and when](docs/privacy.md) · [What it can’t do yet](docs/limitations.md)
 
 ## What it does
+
+<p align="center">
+  <a href="docs/guides/pdfs.md"><img src="docs/screenshots/readme/pdfs.svg" alt="PDFs and forms: edit the text, fit a size limit, fill in and sign, merge and split, redact" width="49%"></a>
+  <a href="docs/guides/spreadsheets.md"><img src="docs/screenshots/readme/spreadsheets.svg" alt="Spreadsheets: formulas, charts, comparing tables and print layout" width="49%"></a>
+  <a href="docs/guides/documents.md"><img src="docs/screenshots/readme/documents.svg" alt="Documents and notes: edit Word files, write Markdown, checklists and reminders" width="49%"></a>
+  <a href="docs/guides/images-scans.md"><img src="docs/screenshots/readme/pictures.svg" alt="Pictures and scans: resize ID photos, read text in scans, cut out subjects, convert formats" width="49%"></a>
+  <a href="docs/guides/media-capture.md"><img src="docs/screenshots/readme/video.svg" alt="Video, audio and capture: trim and join, record the screen, take screenshots, extract the sound" width="49%"></a>
+  <a href="docs/guides/computer-care.md"><img src="docs/screenshots/readme/care.svg" alt="Computer Care: map your storage, find duplicates, review old caches, Recovery" width="49%"></a>
+  <a href="docs/guides/files-automation.md"><img src="docs/screenshots/readme/files.svg" alt="Files and batch jobs: rename many files, sync two folders, pack and unpack, repeat a recipe" width="49%"></a>
+  <a href="docs/developer-tools.md"><img src="docs/screenshots/readme/developer.svg" alt="Developer tools: JSON Studio, Email Sandbox, API Studio and the command line" width="49%"></a>
+</p>
+
+<p><a href="docs/tools.md"><img src="docs/screenshots/readme/screens.svg" alt="Real screens of clearing space, editing a PDF, working on a spreadsheet and writing a document" width="100%"></a></p>
+
+<details>
+<summary><strong>More about each task, with a screenshot</strong></summary>
 
 <table>
   <tr>
@@ -72,7 +73,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
     <td width="50%" valign="top">
       <strong><a href="docs/help.md#quirehut-computer-care">See where your space went</a></strong><br>
       <img src="docs/screenshots/computer-care.png" alt="Computer Care groups downloads by type and shows how much space each group uses"><br>
-      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Safety Net.
+      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Recovery.
     </td>
   </tr>
   <tr>
@@ -96,22 +97,55 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
     <td width="50%" valign="top">
       <strong><a href="docs/developer-tools.md">Inspect JSON and test email</a></strong><br>
       <img src="docs/screenshots/json-studio.png" alt="Developer Tools showing JSON Studio formatting an order"><br>
-      Nine Developer Tools, including JSON Studio, Email Sandbox and API Studio.
+      Developer Tools include JSON Studio, Email Sandbox and API Studio.
     </td>
   </tr>
 </table>
 
+</details>
+
 **Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
 
-[Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Make a video from clips](docs/help.md#video-editor) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
+[Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
-### Browser and Writing Assistant
+## Download
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
+<p align="center">
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-windows"><img src="docs/screenshots/readme/windows.svg" alt="Install on Windows" width="32%"></a>
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-macos"><img src="docs/screenshots/readme/mac.svg" alt="Install on Mac" width="32%"></a>
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-linux"><img src="docs/screenshots/readme/linux.svg" alt="Install on Linux" width="32%"></a>
+</p>
 
-Enable **Writing Assistant** in **Settings → Manage Features** for offline edits in Markdown Studio. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
+<p><a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://quirehut.golamsorwar.com/card.svg" alt="The latest version and its date" width="100%"></a></p>
 
-In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
+[**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
+
+| System | Download | Approx. size |
+| --- | --- | ---: |
+| **Windows** 10 or 11 · x64 | [Windows (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 444 MB |
+| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 138 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 149 MB |
+| **Linux** · recent versions · x64 | [Linux (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 236 MB |
+
+The Windows file has everything included and needs no internet for set-up.
+
+**Updating?** Save your open work and close QuireHut first. [What to do before an update](docs/help.md#updates).
+
+<a id="opening-it-on-a-mac"></a>
+
+**Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
+
+**Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
+
+## Browser and Writing Assistant
+
+**Browser (Preview)** opens websites in a window of its own, with tabs, bookmarks, downloads and separate profiles. It works on Linux and on a Mac with macOS 14 or later. On Windows and on older Macs it keeps your bookmarks and opens websites in your default browser. Video calls, passkeys on a Mac and films with copy protection do not work in it. [What Browser can do](docs/help.md#browser-and-writing-assistant)
+
+Browser starts off. Turn it on in **Settings → Manage Features** to show it in **All tools**. Turning it off again keeps your saved data. It connects only when you open an address, follow a link or search.
+
+Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also need **Browser** to be enabled.
+
+**Keep unfinished work** can retain one Browser draft. Check its recovery message, or send it to Markdown Studio and save it. Text you typed on a website is not recovered. Browser asks about unsaved work before it closes, and **Keep open** cancels that.
 
 ## First steps
 
@@ -127,7 +161,7 @@ Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-p
 
 ## For developers and IT
 
-**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all Developer Tools](docs/developer-tools.md).
+**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email on this computer](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all Developer Tools](docs/developer-tools.md).
 
 ### Command line
 

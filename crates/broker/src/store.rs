@@ -3,8 +3,13 @@ use crate::{
     command::{Command, Compared, ComparedSide, Event, Grant, RecipeList, Reply, Saved, ScratchPlace},
     history::{self, History, Visit},
     markdown::{self, Papers},
+    notebook_watch::{self, Watched},
     places::ReadingStore,
-    recovery::{self, Recovery, Review, Side},
+    recovery::{
+        self,
+        work::{KeptWork, Original, PageWork, WorkKept, WorkKind, FILES, MOST},
+        Recovery, Review, Side,
+    },
     settings::{self, read, write, Settings},
     unfinished, watch, Places, Shell,
 };
@@ -17,7 +22,7 @@ use ff_export::{files, is_one_of, publish, Identity, Outcome};
 use ff_jobs::{
     id, profile,
     transfer::{self, From as Origin},
-    viewer::{reads_whole_files, Doc},
+    viewer::{reads_whole_files, Doc, Tasks},
     Item, Notes, Program, Queue, Scanning, Target, Transfers, Viewer,
 };
 use serde_json::{json, Value};
@@ -51,6 +56,8 @@ struct Sess {
     version: u32,
     /// Being written to disk; changes wait until that is over.
     saving: bool,
+    /// The file asks for a password, or limits what may be done with it.
+    protected: bool,
 }
 #[derive(Clone)]
 pub(crate) enum Allowed {
@@ -119,6 +126,9 @@ pub struct Broker {
     // A cancelled sheet must not interrupt a document preview or comparison.
     samples: Viewer,
     sample_job: Mutex<Option<(String, bool)>>,
+    /// Work that a page can give up while it runs.
+    tasks: Tasks,
+    pub(crate) notebook_watch: Watched,
     sheets: Viewer,
     /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
     pub(crate) reminder_write: Mutex<HashMap<String, String>>,
@@ -303,9 +313,7 @@ impl Broker {
         let work = places.cache.join("work");
         let (scratch, lock) = workspace(&work)?;
         let restored = recover_renames(&places.config);
-        let settings: Settings = read(&places.config.join("settings.json"))
-            .filter(|s: &Settings| s.check().is_ok())
-            .unwrap_or_default();
+        let settings = settings::at_start(&places.config.join("settings.json"));
         let out = shell.clone();
         let program = Program {
             exe: places.worker.clone(),
@@ -353,6 +361,8 @@ impl Broker {
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
             crate::api_studio::clear_draft(&places.config)?;
+        } else {
+            recovery.prune(&work);
         }
         let b = Arc::new(Self {
             history,
@@ -368,6 +378,8 @@ impl Broker {
             comparisons: Mutex::default(),
             samples: viewer(&scratch),
             sample_job: Mutex::new(None),
+            tasks: Tasks::new(program.clone(), scratch.clone()),
+            notebook_watch: Watched::default(),
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
@@ -410,8 +422,14 @@ impl Broker {
         let _ = ff_jobs::process::ADDED_FONTS.set(b.fonts());
         // Another program may hold the mailbox. Only the Email Sandbox needs it, so everything else starts without it.
         let _ = b.mail();
+        // What could not be removed when the history was turned off goes now.
+        if !b.keep_note_recents() {
+            let _ = b.clear_remembered();
+        }
         let w = Arc::downgrade(&b);
         std::thread::spawn(move || watch::run(w));
+        let w = Arc::downgrade(&b);
+        std::thread::spawn(move || notebook_watch::run(w));
         let w = Arc::downgrade(&b);
         std::thread::spawn(move || markdown::watch(w));
         let w = Arc::downgrade(&b);
@@ -435,6 +453,7 @@ impl Broker {
                     for w in b.comparisons.lock().unwrap_or_else(|e| e.into_inner()).running.values() {
                         w.tend(Duration::MAX);
                     }
+                    b.tasks.tend(if empty { rest } else { idle });
                     for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.samples, &b.reader] {
                         v.tend(if empty { rest } else { idle });
                     }
@@ -443,6 +462,8 @@ impl Broker {
             }
         });
         b.monitor.start(&b);
+        // A discard that was waiting for undo when the app closed is finished at the next start.
+        let _ = b.purge_discarded();
         let on = b.lock().settings.care_auto_release_days.is_some();
         b.release.start(&b, on);
         Ok(b)
@@ -528,6 +549,16 @@ impl Broker {
     }
     pub(crate) fn keep_note_recents(&self) -> bool {
         self.lock().settings.keep_recents
+    }
+    /// Removes the private lists that go with the history. One that cannot be removed does not keep the others.
+    fn clear_remembered(&self) -> Result<()> {
+        let all = [
+            self.clear_note_recents(),
+            crate::linked_data::clear(self.config()),
+            crate::last_tabs::clear(self.config()),
+            crate::sheet::kept::clear(self.config()),
+        ];
+        all.into_iter().collect()
     }
     pub fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
@@ -668,10 +699,17 @@ impl Broker {
     }
     /// Only for the background, which first makes sure that `at` can be believed.
     pub(crate) fn release_held_caches(&self, at: u64) {
-        let days = self.lock().settings.care_auto_release_days;
-        if let Some(days) = days {
-            let _ = self.cleanup.release_expired(self, days, at);
+        if self.care_releasing() {
+            let _ = self.cleanup.release_expired(self, at);
         }
+    }
+    /// The days that the person is told about when something moves to Recovery now.
+    pub(crate) fn care_release_days(&self) -> Option<u32> {
+        self.lock().settings.care_auto_release_days
+    }
+    /// Off as soon as the setting is, and when QuireHut closes.
+    pub(crate) fn care_releasing(&self) -> bool {
+        self.care_release_days().is_some() && self.release.on()
     }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
         let chosen = read::<PathBuf>(&self.config().join("scratch.json"));
@@ -1049,6 +1087,8 @@ impl Broker {
                 at,
             },
         )?;
+        let protected =
+            !f.password.0.is_empty() || matches!(&a, Answer::Info { info: Inspection::Pdf(i), .. } if i.encrypted);
         self.lock().sessions.insert(
             s.clone(),
             Sess {
@@ -1058,6 +1098,7 @@ impl Broker {
                 saved_at,
                 version: 1,
                 saving: false,
+                protected,
             },
         );
         Ok((s, a))
@@ -1291,6 +1332,107 @@ impl Broker {
         };
         self.recovery.keep_review(review, &mut kept, pending)?;
         Ok(true)
+    }
+    /// Keeps settings that only the page holds. The answer says when they would not come back.
+    fn keep_work(&self, s: &str, work: Option<PageWork>, from: Option<&str>) -> Result<WorkKept> {
+        // Checked before a file is written or removed, because the names below come from the page.
+        let from = from.filter(|id| self.recovery.has_work(id));
+        let _writing = self.recovery.writing();
+        let Some(work) = work else {
+            self.recovery.drop_work(s)?;
+            if let Some(old) = from {
+                self.recovery.forget(old)?;
+            }
+            return Ok(WorkKept::Kept);
+        };
+        if !self.keeps_unsaved() {
+            return Ok(WorkKept::Off);
+        }
+        // A tool that began from an open document works on edits which are in no file either.
+        let (file, protected, edited) = self
+            .lock()
+            .sessions
+            .get(s)
+            .map(|x| (x.file.clone(), x.protected, x.saved_at > 0))
+            .ok_or_else(|| missing("document"))?;
+        if work.extras.len() > FILES {
+            return Err(FfError::invalid("too many pictures"));
+        }
+        if work.data.len() > MOST {
+            return Ok(WorkKept::TooLarge);
+        }
+        let mut files = vec![file];
+        for h in &work.extras {
+            files.push(self.file(h)?);
+        }
+        if protected || files.iter().any(|f| !f.password.0.is_empty()) {
+            return Ok(WorkKept::Protected);
+        }
+        let working = self.scratches();
+        if edited
+            || files
+                .iter()
+                .any(|f| f.copy || working.iter().any(|d| f.path.starts_with(d)))
+        {
+            return Ok(WorkKept::NoFile);
+        }
+        if files.iter().any(|f| f.identity.check(&f.path).is_err()) {
+            return Ok(WorkKept::Changed);
+        }
+        let mut files = files.into_iter().map(|f| Original {
+            path: f.path,
+            identity: f.identity,
+        });
+        let kept = KeptWork {
+            kind: work.kind,
+            original: files.next().ok_or_else(|| missing("document"))?,
+            extras: files.collect(),
+            data: work.data,
+            when: 0,
+        };
+        self.recovery.keep_work(s, kept)?;
+        // Closing the document meanwhile discarded this work.
+        if !self.lock().sessions.contains_key(s) {
+            self.recovery.drop_work(s)?;
+            return Err(missing("document"));
+        }
+        if let Some(old) = from {
+            self.recovery.settle(s)?;
+            self.recovery.forget(old)?;
+        }
+        Ok(WorkKept::Kept)
+    }
+    /// The settings and their files, each still as it was. The entry stays until the page has kept them again.
+    fn recover_work(&self, id: &str) -> Result<Reply> {
+        let kept = self.recovery.work(id)?;
+        let again = |o: &Original| -> Result<OpenedFile> {
+            let gone = || FfError::invalid(format!("an original is missing: {}", o.name()));
+            if !o.path.is_file() {
+                return Err(gone());
+            }
+            let file = self.add(vec![o.path.clone()]).pop().ok_or_else(gone)?;
+            if let Some(e) = file.error {
+                return Err(e);
+            }
+            if !o.is(&self.file(&file.handle)?.identity) {
+                return Err(FfError::invalid(format!("an original has changed: {}", o.name())));
+            }
+            Ok(file)
+        };
+        let file = again(&kept.original)?;
+        let extras = kept.extras.iter().map(again).collect::<Result<Vec<_>>>()?;
+        // The form builder opens its document by itself.
+        let session = match kept.kind {
+            WorkKind::Picture => {
+                let (s, a) = self.open(&file.handle, vec![], 0)?;
+                Some(self.session_info(&s, a)?)
+            }
+            WorkKind::Form => None,
+        };
+        let (kind, data) = (kept.kind, kept.data);
+        to_json(
+            json!({ "work": { "id": id, "kind": kind, "file": file, "session": session, "extras": extras, "data": data } }),
+        )
     }
     /// What was compared and decided. The notes stay until the page has made new ones of its own.
     fn recover_review(&self, id: &str) -> Result<Reply> {
@@ -2079,8 +2221,13 @@ impl Broker {
             self.check_ending(kind, params, grant)?;
         }
         match c {
-            Command::Notebook { ask } => self.notebook(*ask),
+            Command::Notebook { ask } => {
+                self.notebook_watch.begin();
+                self.notebook(*ask)
+            }
             Command::Reminders { ask } => self.reminders(*ask),
+            Command::LinkedData { ask } => self.linked_data(*ask),
+            Command::LastTabs { ask } => self.last_tabs(ask),
             Command::OfficePreview { ask } => self.office_preview(*ask),
             Command::ApiStudio { ask } => self.api_studio(*ask),
             Command::Capabilities => {
@@ -2199,7 +2346,9 @@ impl Broker {
             Command::Unsaved => to_json(self.recovery.list(&self.places.cache.join("work"))),
             Command::Recover { id } if self.recovery.has_draft(&id) => self.recover_draft(&id),
             Command::Recover { id } if self.recovery.has_review(&id) => self.recover_review(&id),
+            Command::Recover { id } if self.recovery.has_work(&id) => self.recover_work(&id),
             Command::Recover { id } => self.recover(&id),
+            Command::KeepWork { session, work, from } => to_json(self.keep_work(&session, work, from.as_deref())?),
             Command::KeepReview {
                 review,
                 decisions,
@@ -2229,6 +2378,10 @@ impl Broker {
                         jobs.cancelled.push_back(key.to_owned());
                     }
                     return done();
+                }
+                if kind == "devtools.cancel" {
+                    let task = params["task"].as_str().unwrap_or_default();
+                    return Ok(Reply::Json(json!(self.tasks.cancel(task))));
                 }
                 if kind == "sheet.new" {
                     if !handles.is_empty() || save_grant.is_some() {
@@ -2453,13 +2606,20 @@ impl Broker {
                 };
                 let whole = kind != "table.preview" && params["preview"] != true;
                 let comparison = matches!(kind.as_str(), "data.reconcile" | "data.page" | "data.export");
+                // Each of these has a worker of its own while it runs, so that giving it up stops nothing else.
+                let task = matches!(kind.as_str(), "devtools.convert" | "devtools.logPage")
+                    .then(|| params.as_object_mut().and_then(|v| v.remove("task")))
+                    .flatten()
+                    .and_then(|v| v.as_str().map(str::to_owned));
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
                     params,
                     out: staged.clone(),
                 };
-                let mut result = if comparison {
+                let mut result = if let Some(task) = &task {
+                    self.tasks.ask(task, ask)
+                } else if comparison {
                     self.comparison(ask)
                 } else {
                     worker.ask(None, ask)
@@ -2522,6 +2682,9 @@ impl Broker {
                         } else {
                             publish(tmp, dir, &name, conflict, &guards)?;
                         }
+                        if new_workbook {
+                            val["copy"] = json!(self.add(vec![to.clone()]).pop());
+                        }
                         self.history.add(&[to], Visit::Saved);
                         Ok(())
                     })();
@@ -2565,15 +2728,25 @@ impl Broker {
                     .map(|h| self.file(h).map(|f| f.path))
                     .collect::<Result<_>>()?;
                 let manifest = self.noting_rename(&paths, || ff_export::rename::apply(&paths, &rules))?;
-                self.reading
-                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.from), Path::new(&e.to))));
+                let pairs: Vec<_> = manifest
+                    .entries
+                    .iter()
+                    .map(|e| (Path::new(&e.from), Path::new(&e.to)))
+                    .collect();
+                self.history.renamed(&pairs);
+                self.reading.apply_renames(pairs);
                 to_json(manifest)
             }
             Command::UndoRename { manifest } => {
                 let paths: Vec<PathBuf> = manifest.entries.iter().map(|e| PathBuf::from(&e.to)).collect();
                 let count = self.noting_rename(&paths, || ff_export::rename::undo(&manifest))?;
-                self.reading
-                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.to), Path::new(&e.from))));
+                let pairs: Vec<_> = manifest
+                    .entries
+                    .iter()
+                    .map(|e| (Path::new(&e.to), Path::new(&e.from)))
+                    .collect();
+                self.history.renamed(&pairs);
+                self.reading.apply_renames(pairs);
                 to_json(count)
             }
             Command::RestoredNames => {
@@ -2629,7 +2802,6 @@ impl Broker {
                 done()
             }
             Command::Close { session } => {
-                self.recovery.drop(&session);
                 let (closed, preview) = {
                     let mut state = self.lock();
                     let closed = state.sessions.remove(&session).map(|s| {
@@ -2638,6 +2810,8 @@ impl Broker {
                     });
                     (closed, state.preview_sources.remove(&session))
                 };
+                // Work that is being kept right now looks for its session afterwards, so nothing discarded stays.
+                self.recovery.drop(&session);
                 if let Some((path, last)) = closed {
                     if last {
                         self.reading.forget(&path);
@@ -3747,9 +3921,6 @@ impl Broker {
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
-                    if !settings.keep_recents {
-                        self.clear_note_recents()?;
-                    }
                 }
                 self.queue.set_limit(settings.resource);
                 if previous.keep_unsaved && !settings.keep_unsaved {
@@ -3785,16 +3956,15 @@ impl Broker {
                     {
                         crate::system_care::forget_selections();
                     }
-                    state.settings = settings.clone();
+                    state.settings = (*settings).clone();
                 }
                 self.release.set(settings.care_auto_release_days.is_some());
                 drop(drafts);
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
-                    self.clear_note_recents()?;
-                    crate::sheet::kept::clear(self.config())?;
+                    self.clear_remembered()?;
                 }
-                self.shell.emit(Event::SettingsChanged(Box::new(settings)));
+                self.shell.emit(Event::SettingsChanged(settings));
                 done()
             }
             Command::Recipes => {
@@ -3852,15 +4022,19 @@ impl Broker {
             }
             Command::History => to_json(self.history.list(|p| self.add(vec![p]).pop())),
             Command::ForgetHistory { id } => {
-                self.history.forget(&id);
+                if let Some(path) = self.history.forget(&id) {
+                    crate::last_tabs::forget(self.config(), &path)?;
+                }
                 done()
             }
             Command::ClearHistory => {
-                self.clear_note_recents()?;
-                self.api_history.clear()?;
-                self.reading.clear_tables()?;
-                crate::sheet::kept::clear(self.config())?;
                 self.history.clear();
+                let others = [
+                    self.api_history.clear(),
+                    self.reading.clear_tables(),
+                    self.clear_remembered(),
+                ];
+                others.into_iter().collect::<Result<()>>()?;
                 done()
             }
             Command::EarlierPlaces { handle } => {
@@ -4249,20 +4423,21 @@ impl Broker {
                 grant,
                 recursive,
                 photos,
+                from,
             } => {
                 let report = self.care.task(&id, Some(&grant), |scope, stop| {
                     let root = scope.ok_or_else(|| FfError::invalid("choose a folder"))?;
-                    crate::system_care::duplicates::find(self, &root, recursive, photos, stop)
+                    crate::system_care::duplicates::find(self, &root, recursive, photos, from, stop)
                 })?;
                 self.care.offer_copies(&grant, &report);
                 to_json(report)
             }
-            Command::CareHomeDuplicates { id, photos } => {
+            Command::CareHomeDuplicates { id, photos, from } => {
                 self.care_folder_access()?;
                 let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
                 let scope = self.care.home_copies(&home)?;
                 let mut report = self.care.task(&id, None, |_, stop| {
-                    crate::system_care::duplicates::find_home(self, &scope, photos, stop)
+                    crate::system_care::duplicates::find_home(self, &scope, photos, from, stop)
                 })?;
                 self.care_folder_access()?;
                 report.set_grant(self.care.offer_home_copies(scope, &report));
@@ -4295,7 +4470,7 @@ impl Broker {
                 self.cleanup.nothing_installing(&programs)?;
                 done()
             }
-            Command::CareRecovery => to_json(self.cleanup.recovery(self.config())?),
+            Command::CareRecovery => to_json(self.cleanup.review(self)?),
             Command::CareShowRecovery => {
                 self.cleanup.show_recovery(self)?;
                 done()
@@ -4310,6 +4485,13 @@ impl Broker {
             Command::CareScanProgress { id, paused } => to_json(self.care.progress(&id, paused)),
             Command::EnterCareFolder { grant, token } => to_json(self.care.enter(&grant, &token)?),
             Command::CareReference { grant, protect } => to_json(self.care.reference(&grant, protect)?),
+            Command::CarePhones { id } => {
+                self.care_folder_access()?;
+                to_json(self.care.task(&id, None, |_, stop| {
+                    self.cleanup
+                        .checked(|| crate::system_care::phones::phones(self.care_protected(), stop))
+                })?)
+            }
             Command::CareExtraSources { id } => to_json(self.care.task(&id, None, |_, stop| {
                 self.cleanup
                     .checked(|| crate::system_care::cleanup::extra_sources(self.care_protected(), stop))
@@ -4322,9 +4504,9 @@ impl Broker {
                 self.care.forget(&grant);
                 done()
             }
-            Command::CancelSystemCare { id } => {
+            Command::CancelSystemCare { id, change } => {
                 if id == "care-moves" {
-                    self.cleanup.stop();
+                    self.cleanup.stop(change.as_deref().unwrap_or_default());
                 }
                 self.care.cancel(&id);
                 done()
@@ -4361,6 +4543,7 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.samples.release();
+                self.tasks.release();
                 self.reader.release();
                 let edited = {
                     let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
@@ -4406,6 +4589,7 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.samples.release();
+                self.tasks.release();
                 self.reader.release();
                 for w in self.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                     w.tend(Duration::ZERO);
@@ -4457,6 +4641,7 @@ impl Broker {
         }
         self.sheets.end();
         self.samples.end();
+        self.tasks.end();
         self.reader.end();
         for d in self.scratches() {
             let _ = fs::remove_dir_all(&d);

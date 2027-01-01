@@ -1,13 +1,19 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bridge = vi.hoisted(() => ({ reply: {} as Record<string, (a: never) => unknown> }));
+const bridge = vi.hoisted(() => ({
+  reply: {} as Record<string, (a: never) => unknown>,
+  globalKey: vi.fn(),
+  globalInfo: vi.fn(),
+}));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
   call: (name: string, args: never) => Promise.resolve(bridge.reply[name]?.(args) ?? null),
   windowDo: () => Promise.resolve(),
   windowStays: () => Promise.resolve(true),
   listen: () => Promise.resolve(),
+  globalKey: bridge.globalKey,
+  globalShortcutInfo: bridge.globalInfo,
 }));
 
 import { languages } from '@/lib/languages';
@@ -17,6 +23,8 @@ import BatchView from '@/views/BatchView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 
 beforeEach(() => {
+  bridge.globalKey.mockReset().mockResolvedValue(true);
+  bridge.globalInfo.mockReset().mockResolvedValue({ mode: 'ready', message: '', platform: 'macos' });
   batchPane.value = 'setup';
   capabilities.value = {
     pdf: true,
@@ -154,7 +162,7 @@ describe('Settings', () => {
     await tab!.trigger('click');
     await flushPromises();
     expect(w.text()).toContain('Enable or disable built-in optional features');
-    expect(w.text()).toContain('offline Browser guide');
+    expect(w.text()).toContain('built-in Browser guide');
     w.unmount();
   });
 });
@@ -170,5 +178,77 @@ describe('Batch', () => {
     await flushPromises();
     expect(w.text()).toContain('Nothing is running');
     expect(w.find('[role="region"][aria-label="What’s running"]').exists()).toBe(true);
+  });
+});
+
+describe('Shortcuts from other programs', () => {
+  it('shows every global action with its suggested key in the Shortcuts section', async () => {
+    const w = mount(SettingsView);
+    await flushPromises();
+    await w
+      .findAll('button[role="tab"]')
+      .find((b) => b.text() === 'Shortcuts')!
+      .trigger('click');
+    const section = w.get('[data-testid="global-shortcuts"]');
+    for (const label of [
+      'Quick note from any program',
+      'Capture an area from any program',
+      'Capture a window from any program',
+      'Capture a screen from any program',
+      'Start or stop recording from any program',
+      'Capture text from any program',
+    ]) {
+      expect(section.text()).toContain(label);
+    }
+    expect(section.text()).toContain('Suggested:');
+    expect(w.find('[data-testid="print-screen-choice"]').exists()).toBe(false);
+  });
+
+  it('offers Print Screen as a separate choice on Windows and says Windows may already use it', async () => {
+    bridge.globalInfo.mockResolvedValue({ mode: 'ready', message: '', platform: 'windows' });
+    const w = mount(SettingsView);
+    await flushPromises();
+    await w
+      .findAll('button[role="tab"]')
+      .find((b) => b.text() === 'Shortcuts')!
+      .trigger('click');
+    const choice = w.get('[data-testid="print-screen-choice"]');
+    expect(choice.text()).toContain('Use Print Screen for a screen capture');
+    expect(choice.text()).toContain('Windows may already use this key');
+  });
+
+  it('changes one key, keeps the others, and keeps the old key when another program has the new one', async () => {
+    const before = { ...settings.shortcuts };
+    try {
+      settings.shortcuts['quick-note'] = 'Mod+Alt+N';
+      settings.shortcuts['global-capture-area'] = 'Mod+Shift+Alt+1';
+      const w = mount(SettingsView);
+      await flushPromises();
+      await w
+        .findAll('button[role="tab"]')
+        .find((b) => b.text() === 'Shortcuts')!
+        .trigger('click');
+      const press = (key: string) =>
+        new KeyboardEvent('keydown', { key, ctrlKey: true, metaKey: true, shiftKey: true, altKey: true });
+      const area = w.get('button[aria-label="Change shortcut for Capture an area from any program"]');
+      await area.trigger('click');
+      bridge.globalKey.mockResolvedValueOnce(false);
+      await area.trigger('keydown', press('7'));
+      await flushPromises();
+      expect(bridge.globalKey).toHaveBeenCalledWith('global-capture-area', 'Mod+Alt+Shift+7');
+      expect(bridge.globalKey).toHaveBeenCalledWith('global-capture-area', 'Mod+Shift+Alt+1');
+      expect(settings.shortcuts['global-capture-area']).toBe('Mod+Shift+Alt+1');
+      expect(settings.shortcuts['quick-note']).toBe('Mod+Alt+N');
+
+      const quick = w.get('button[aria-label="Change shortcut for Quick note from any program"]');
+      await quick.trigger('click');
+      bridge.globalKey.mockResolvedValueOnce(true);
+      await quick.trigger('keydown', press('M'));
+      await flushPromises();
+      expect(settings.shortcuts['quick-note']).toBe('Mod+Alt+Shift+M');
+      expect(settings.shortcuts['global-capture-area']).toBe('Mod+Shift+Alt+1');
+    } finally {
+      settings.shortcuts = before;
+    }
   });
 });

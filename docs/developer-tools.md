@@ -4,7 +4,9 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The nine shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+
+Most tools here have the label **On this computer**: they need no connection. Tools that connect say so before they do. [What connects and when](privacy.md#at-a-glance-what-connects-and-when)
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -22,7 +24,7 @@ In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows an
 
 For a list inside a reply, choose **Records**, then the list you need. Open **Sheet types** to keep a column as text. Ordinary numbers can be used in sums. In an editable sheet a missing field leaves a blank cell. A row with no fields shows `Missing` so it survives saving. Empty text shows as `""` and a null value as `null`. Text that could be mistaken for one of these values appears in quotes, such as `"null"`. Keep the original JSON. Large tables open for review only.
 
-![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
+![JSON Studio with the tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
 ### Format and check JSON
 
@@ -49,7 +51,7 @@ To try a patch you already have, use **Format → Paste a patch…**. JSON Patch
 
 ### Convert formats or generate code
 
-For a large **.jsonl** or **.ndjson** file, choose **Open**. Above 2 MiB the editor stays unchanged. QuireHut checks each line, counts empty or invalid lines and lists the first 50 rejected line numbers. **Cancel inspection** leaves partial counts. Use UTF-8 and split records larger than 1 MiB. This checks the spelling of the data, not whether it meets a schema.
+For a large **.jsonl** or **.ndjson** file, choose **Open**. Above 2 MiB the editor stays unchanged. QuireHut checks each line, counts empty or invalid lines and lists the first 50 rejected line numbers. **Cancel inspection** leaves partial counts. Use UTF-8 and split records larger than 1 MiB. This checks the spelling of the data, not whether it meets a schema. A large **.json**, **.geojson** or **.topojson** file is checked in the same way as one document. It stops at the first problem and shows where it is.
 
 Under **Convert → Other format**, choose **Transform** to pick a list and map fields to new names. A missing field stops the result. **Copy recipe** and **Paste recipe** reuse your choices. To make examples, select **Sample data**, supply a local schema or template and set a count and seed. Some rules cannot produce a sample. Simplify the rules or lower the count.
 
@@ -57,7 +59,7 @@ Under **Convert → Other format**, choose **Transform** to pick a list and map 
 
 Check numbers, dates and key order after YAML or TOML conversion. XML import drops the root name and comments and groups repeated tags into arrays. Namespaces, mixed content and attributes other than `type` are unsupported.
 
-**Generate Code** offers TypeScript, Dart, PHP, SQL, JSON Schema, Python, Go, Rust, C#, Java, Kotlin and Swift. **Options** changes with the target. For example, choose nested models, a PHP namespace, or a SQL dialect and statement type. For Swift, use a sample with one known type per field and list. If a column mixes large integers with decimals, select a narrower sample. Check optional fields, numeric ranges and database constraints. QuireHut never runs the generated code.
+**Generate Code** offers TypeScript, Dart, PHP, SQL, JSON Schema, Python, Go, Rust, C#, Java, Kotlin and Swift. **Options** changes with the target. For example, choose nested models, a PHP namespace, or a SQL dialect and statement type. If a column mixes large integers with decimals, select a narrower sample. Check optional fields, numeric ranges and database constraints. QuireHut never runs the generated code.
 
 Use the [JSON Studio shortcuts](shortcuts.md#developer-tools) to find and replace, jump to a line, beautify, process or save. Drag the divider or focus it and use the arrow keys to resize the panes.
 
@@ -109,7 +111,7 @@ Decoding does **not** check the signature. Dates do not prove a claim is genuine
 
 ## Email Sandbox {#email-sandbox}
 
-Capture messages from a development app on this computer. The sandbox accepts mail for any recipient and never forwards it. Use made-up addresses and content. Messages and attachments stay on disk after you stop capture.
+**On this computer.** Capture messages from a development app on this computer. The sandbox listens on this computer only. It accepts mail for any recipient and never forwards it. Use made-up addresses and content. Messages and attachments stay on disk after you stop capture.
 
 The four buttons at the top open **Inbox**, **Connection setup**, **Failure simulation** and **Activity and storage**. Hover over each icon to see its name.
 
@@ -253,21 +255,23 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 
 ## API Studio {#api-studio}
 
+**Connects when you ask.** Connecting is part of the job of API Studio. It says where before it connects.
+
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 
 The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use. Each one shows its list beside the bar, with a search and, where you can add something, a **+**. Drag the edge of the list to change its width, or close it with **Show list**.
 
-Use **New request**, the **+** above the list, to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
+Use **New request**, the **+** above the list, to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. To move a request or folder without dragging, right-click it or press **Shift+F10** and choose **Move to folder**. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
 
 A pasted command works as in a terminal, also as `curl.exe`. If it skips certificate checks with `-k`, QuireHut says so and still checks certificates.
 
 For a variable named host, write <code v-pre>{{host}}</code>. Type two opening braces to choose from your variables. The ones a request uses stand below the address with their values. Press one to change it under **Environments**. A value can use other variables. If one leads back to itself, the request says so before **Send**. Mark credentials as secret before typing them. Keep them out of plain text.
 
-**Save** stands beside **Send**, and at the top right in the other areas. It remembers the file you choose. When nothing has changed, it says that there is nothing to save. **File** holds **New project**, **Open project** and **Export project** as well. Saving checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
+**Save** stands beside **Send**, and at the top right in the other areas. It remembers the file you choose. When nothing has changed, it says that there is nothing to save. **File** holds **New project**, **Open project** and **Export project** as well. Saving checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source. The first save keeps a copy of the old file beside it. Checks that belong to no request are kept until you place or remove them under **Checks**. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
 
 ### Read an answer
 
-To compare later replies, open **Expected**, choose **Preview expected answer** and check the covered values before saving. QuireHut keeps the status and covered JSON for this request and environment until the project closes. Choose **Ignore** on a difference to skip that field at that exact place. Expand **Ignored fields** to see what changed and which choices no longer apply. **Restore** includes a field again. The comparison accepts complete JSON up to 2 MiB and shows up to 100 differences. It cannot check covered values.
+To compare later replies, open **Expected**, choose **Preview expected answer** and check the covered values before saving. QuireHut keeps the status and covered JSON for this request and environment until the project closes. To use a reply after a restart, choose **Keep reply on this computer** and check the preview. **Clear history** deletes kept replies. Choose **Ignore** on a difference to skip that field at that exact place. Expand **Ignored fields** to see what changed and which choices no longer apply. **Restore** includes a field again. The comparison accepts complete JSON up to 2 MiB and shows up to 100 differences. It cannot check covered values.
 
 After a lost reply, use **Review remaining**. Check the server before choosing to repeat any write. Changing **Rows at once** or **Stop at the first failure** keeps the results. **Start over** clears them after confirmation and can repeat earlier writes.
 
@@ -308,10 +312,10 @@ For **GraphQL**, choose it as the body type and press **Schema → Read fields f
 
 ### Test two linked tables
 
-1. Open **Sample data → Create linked tables**. Choose **Generate rows** to make 50 customers and 80 orders. Check that the orders refer to customer numbers. Reuse the same starting number to repeat a sample.
+1. Open **Sample data → Create linked tables**. Choose **Generate rows** to make 50 customers and 80 orders. Check that the orders refer to customer numbers. Reuse the same starting number to repeat a sample. **Use API description** makes linked tables from the schemas of an OpenAPI 3 file.
 2. In **Mock server**, choose **Add table routes** for customers. Choose **Start server**. A port of zero lets QuireHut find a free one.
 3. In **Requests**, choose **GET → Use server address → Send request**. Check the status, time, size and response headers. For a field check, open **Checks** in the answer and enter `0.id` and the first customer’s number.
-4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset data** or **Stop server**.
+4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset scenario** or **Stop server**.
 
 Create mock routes from an OpenAPI import or a response. Add conditions on the path, query, headers or body. Put specific rules first because the first match wins. Other programs on this computer can contact a running mock server. Use made-up data. Changes to records last until you reset or stop it.
 
@@ -319,10 +323,10 @@ The mock server and Email Sandbox REST API require a matching loopback Host and 
 
 ### Live connections
 
-Choose **Live** in the desktop app to connect to a WebSocket or receive server events. Filter or save messages. Binary messages show their size.
+Choose **Live** in the desktop app to connect to a WebSocket, receive server events or listen to a GraphQL subscription. **Keep conversation** stores the address, the headers, the subscription with its variables, the checks and up to 100 messages in the project. Of a secret header only the name is stored. A sign-in token under an ordinary header name is refused, so mark that header as secret. **Connect and check** repeats it and compares the replies. Filter or save messages. Binary messages show their size.
 
 For an incoming request, choose **Webhook inbox**, choose a response and start the listener. Copy its address, then choose **Copy token**. Set `X-QuireHut-Token` to that token in your local test client's request headers. Do not put it in the address or body. Every start creates a new token, so copy it again and update your client after restarting the listener. Old tokens no longer work.
 
 The inbox accepts local test clients only. It requires a matching loopback Host and the current token, and rejects Origin, Referer and Sec-Fetch headers. It is not a public webhook URL or a browser endpoint. Unlike the mock server and Email Sandbox REST API, it has a per-start token; do not assume those services use this header. The token stays in memory and is masked in message capture and exports. Keep it out of shared examples and clipboard history.
 
-Preparing a replay creates a draft. Review it and supply any credentials before sending. Stop listeners when finished.
+Under **Signature and answers**, choose how deliveries are signed and what each one is answered. Open a delivery and choose **Make signature tests** to check how your own app treats valid, wrong, missing and old signatures. Preparing a replay creates a draft. Review it and supply any credentials before sending. Stop listeners when finished.

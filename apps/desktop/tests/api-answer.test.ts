@@ -274,7 +274,7 @@ it('reads a copied path again in checks and in values for later requests', () =>
   expect(results.map((r) => r.ok)).toEqual([true, true, true, false]);
   expect([...captured]).toEqual([['id', '7']]);
   const project = blankProject();
-  project.checks = [[{ kind: 'equals', field: '["a.b"]["token"]', value: 'synthetic-only' }]];
+  project.requests[0]!.checks = [{ kind: 'equals', field: '["a.b"]["token"]', value: 'synthetic-only' }];
   expect(projectProblem(project)).toContain('Remove secret values');
 });
 it('counts what a search finds and goes from one to the next', async () => {

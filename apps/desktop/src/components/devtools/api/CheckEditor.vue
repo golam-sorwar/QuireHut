@@ -2,16 +2,22 @@
 import { computed, nextTick, ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import AppIcon from '@/components/AppIcon.vue';
-import { checksFor, kinds } from './checks';
+import { checksOf, kinds, strayChecks, strayWords } from './checks';
 const props = defineProps<{ project: ApiProject; index: number; capture: boolean }>();
 const rules = ref<HTMLElement>();
-const list = computed(() => props.project.checks?.[props.index] ?? []);
+const request = computed(() => props.project.requests[props.index]!);
+const list = computed(() => request.value.checks ?? []);
+const stray = computed(() => strayWords(props.project));
+function adopt() {
+  checksOf(request.value).push(...strayChecks(props.project));
+  props.project.checks = undefined;
+}
 const shown = computed(() =>
   list.value.map((check, index) => ({ check, index })).filter(({ check }) => (check.kind === 'capture') === props.capture),
 );
 const options = Object.entries(kinds).filter(([key]) => key !== 'capture');
 async function add() {
-  checksFor(props.project, props.index).push(
+  checksOf(request.value).push(
     props.capture ? { kind: 'capture', field: '', value: '' } : { kind: 'status', field: '', value: '200' },
   );
   await nextTick();
@@ -105,6 +111,11 @@ async function add() {
       <button class="btn" type="button" @click="add">
         <AppIcon name="plus" :size="16" />{{ capture ? 'Use this value later' : 'Add check' }}
       </button>
+    </div>
+    <div v-if="stray && !capture" class="rule" role="group" aria-label="Checks without a request">
+      <span class="hint">{{ stray }}. They came with an older project and stay in it until you choose.</span>
+      <button class="btn" type="button" @click="adopt">Add them to this request</button>
+      <button class="btn quiet" type="button" @click="project.checks = undefined">Remove them</button>
     </div>
   </div>
 </template>

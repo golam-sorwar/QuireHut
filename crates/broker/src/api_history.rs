@@ -1,7 +1,9 @@
 //! Persistent API history contains only a fixed method, action and outcome, local/remote flag and numbers.
 //! Live request objects, URLs, credentials, response files and cookies stay outside this type.
+//! A reply is kept beside it only when a person chooses that, and goes when the history is cleared.
 use crate::{settings, Broker};
-use ff_core::Result;
+use ff_core::{FfError, Result};
+use ff_mail::local_client::Redactor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -13,6 +15,12 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis() as u64)
+}
 
 const LIMIT: usize = 500;
 const FILE_LIMIT: u64 = 128 << 10;
@@ -88,9 +96,7 @@ impl ApiHistoryEntry {
             method: serde_json::from_value(Value::String(method.into())).ok()?,
             source: None,
             local,
-            at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |t| t.as_millis() as u64),
+            at: now(),
             outcome: ApiHistoryOutcome::NotSent,
             status: None,
             redirect_status: None,
@@ -113,11 +119,104 @@ impl ApiHistoryEntry {
     }
 }
 
+const ANSWERS: usize = 50;
+const ANSWER: usize = 2 << 20;
+const ALL_ANSWERS: usize = 16 << 20;
+
+/// A reply that a person chose to keep. The page covers what is private in it before it comes here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiAnswer {
+    pub project: String,
+    pub request: String,
+    pub environment: String,
+    pub method: String,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// Fields that a comparison leaves out.
+    pub ignored: Vec<String>,
+}
+
+impl ApiAnswer {
+    /// Leaves out the headers that can sign someone in, and covers every known secret once more.
+    fn covered(mut self, secrets: &[String]) -> Result<Self> {
+        let names = [&self.project, &self.request, &self.environment];
+        if names.iter().any(|name| name.len() > 1024)
+            || serde_json::from_value::<ApiHistoryMethod>(Value::String(self.method.clone())).is_err()
+            || !(100..=599).contains(&self.status)
+            || self.headers.len() > 256
+            || self.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > 65536
+            || self.ignored.len() > 100
+            || self.ignored.iter().any(|path| path.len() > 4096)
+        {
+            return Err(FfError::invalid("Check this answer before keeping it."));
+        }
+        if self.body.len() > ANSWER {
+            return Err(FfError::invalid("Keep an answer of 2 MiB or less."));
+        }
+        let hide = Redactor::new(secrets)?;
+        self.headers.retain(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            ![
+                "auth",
+                "cookie",
+                "token",
+                "key",
+                "secret",
+                "password",
+                "session",
+                "signature",
+            ]
+            .iter()
+            .any(|word| name.contains(word))
+        });
+        let texts = [
+            &mut self.project,
+            &mut self.request,
+            &mut self.environment,
+            &mut self.body,
+        ];
+        let pairs = self.headers.iter_mut().flat_map(|(name, value)| [name, value]);
+        for text in texts.into_iter().chain(pairs).chain(&mut self.ignored) {
+            *text = hide.text(text);
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptAnswer {
+    id: String,
+    at: u64,
+    answer: ApiAnswer,
+}
+
+/// A kept reply in the list, without its text.
+#[derive(Clone, Serialize, TS)]
+#[ts(export)]
+pub(crate) struct ApiAnswerRow {
+    id: String,
+    #[ts(type = "number")]
+    at: u64,
+    project: String,
+    request: String,
+    environment: String,
+    method: String,
+    status: u16,
+    #[ts(type = "number")]
+    bytes: usize,
+}
+
 #[derive(Clone, Serialize, TS)]
 #[ts(export)]
 pub(crate) struct ApiHistoryList {
     enabled: bool,
     saved: bool,
+    /// Whether replies are kept, which clearing the history deletes as well.
+    answers: bool,
     entries: Vec<ApiHistoryEntry>,
     // New rows only enter at the front. A running attempt can locate its row without a saved identifier.
     #[serde(skip)]
@@ -129,6 +228,7 @@ pub(crate) struct ApiHistory {
     path: PathBuf,
     previous: PathBuf,
     legacy: PathBuf,
+    answers: PathBuf,
     state: Mutex<ApiHistoryList>,
 }
 impl ApiHistory {
@@ -140,6 +240,7 @@ impl ApiHistory {
         let mut state = ApiHistoryList {
             enabled,
             saved: true,
+            answers: false,
             entries: vec![],
             sequence: 0,
         };
@@ -164,6 +265,7 @@ impl ApiHistory {
             path,
             previous,
             legacy,
+            answers: config.join("api-answers.json"),
             state: Mutex::new(state),
         };
         if !enabled {
@@ -175,18 +277,87 @@ impl ApiHistory {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn list(&self) -> ApiHistoryList {
-        self.lock().clone()
+        let state = self.lock();
+        ApiHistoryList {
+            answers: self.answers.try_exists().unwrap_or(true),
+            ..state.clone()
+        }
+    }
+
+    fn read_answers(&self) -> Result<Vec<KeptAnswer>> {
+        if !self.answers.try_exists()? {
+            return Ok(vec![]);
+        }
+        settings::read_up_to(&self.answers, ALL_ANSWERS as u64)
+            .ok_or_else(|| FfError::invalid("Could not read the kept answers. Clear history to start again."))
+    }
+    fn write_answers(&self, kept: &[KeptAnswer]) -> Result<()> {
+        if kept.is_empty() {
+            return crate::sheet::kept::remove(&self.answers);
+        }
+        let bytes = serde_json::to_vec(kept).map_err(|_| FfError::invalid("Check this answer before keeping it."))?;
+        if kept.len() > ANSWERS || bytes.len() > ALL_ANSWERS {
+            return Err(FfError::invalid(
+                "There is no room for another answer. Delete a kept one first.",
+            ));
+        }
+        settings::write_with(&self.answers, |file| Ok(file.write_all(&bytes)?))
+    }
+    /// The lock is held throughout, so that a reply can't come back after the history was cleared.
+    pub fn keep_answer(&self, answer: ApiAnswer, secrets: &[String]) -> Result<String> {
+        let answer = answer.covered(secrets)?;
+        let state = self.lock();
+        if !state.enabled {
+            return Err(FfError::invalid("Turn on history in Settings to keep answers."));
+        }
+        let mut kept = self.read_answers()?;
+        let id = ff_jobs::id();
+        kept.insert(
+            0,
+            KeptAnswer {
+                id: id.clone(),
+                at: now(),
+                answer,
+            },
+        );
+        self.write_answers(&kept)?;
+        Ok(id)
+    }
+    pub fn answers(&self) -> Result<Vec<ApiAnswerRow>> {
+        let _state = self.lock();
+        let row = |KeptAnswer { id, at, answer }| ApiAnswerRow {
+            id,
+            at,
+            bytes: answer.body.len(),
+            project: answer.project,
+            request: answer.request,
+            environment: answer.environment,
+            method: answer.method,
+            status: answer.status,
+        };
+        Ok(self.read_answers()?.into_iter().map(row).collect())
+    }
+    pub fn answer(&self, id: &str) -> Result<ApiAnswer> {
+        let _state = self.lock();
+        let found = self.read_answers()?.into_iter().find(|kept| kept.id == id);
+        found
+            .map(|kept| kept.answer)
+            .ok_or_else(|| FfError::invalid("This answer is no longer kept."))
+    }
+    pub fn drop_answer(&self, id: &str) -> Result<()> {
+        let _state = self.lock();
+        let mut kept = self.read_answers()?;
+        kept.retain(|kept| kept.id != id);
+        self.write_answers(&kept)
     }
 
     fn remove(&self, state: &mut ApiHistoryList) -> Result<()> {
         state.entries.clear();
         state.saved = false;
-        for path in [&self.legacy, &self.previous, &self.path] {
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
+        // One that cannot be removed does not keep the others.
+        let all =
+            [&self.answers, &self.legacy, &self.previous, &self.path].map(|path| crate::sheet::kept::remove(path));
+        all.into_iter().collect::<Result<()>>()?;
         state.saved = true;
         Ok(())
     }
@@ -808,5 +979,75 @@ mod tests {
         let reopened = ApiHistory::new(directory.path(), false);
         assert!(!reopened.path.exists());
         assert!(!reopened.list().enabled);
+    }
+
+    fn reply(body: &str) -> ApiAnswer {
+        serde_json::from_value(json!({
+            "project":"Shop", "request":"Orders", "environment":"Local", "method":"GET", "status":200,
+            "headers":[["Content-Type","application/json"],["Set-Cookie","private-cookie"],["X-Api-Key","private-key"]],
+            "body":body, "ignored":["time"]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_chosen_reply_survives_a_restart_without_secrets_and_goes_with_the_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ApiHistory::new(directory.path(), true);
+        store.record("GET", true, &json!({"status":200,"body":"private-body"}));
+        assert!(store.answers().unwrap().is_empty() && !store.list().answers);
+        assert!(!store.answers.exists());
+        let secrets = ["private-value".to_owned()];
+        let id = store
+            .keep_answer(
+                reply("{ \"a\": 9007199254740993,\r\n \"b\": \"private-value\" }"),
+                &secrets,
+            )
+            .unwrap();
+        let text = fs::read_to_string(&store.answers).unwrap();
+        assert!(!text.contains("private-"), "{text}");
+        let store = ApiHistory::new(directory.path(), true);
+        assert!(store.list().answers);
+        let kept = store.answer(&id).unwrap();
+        // The rest stays as the server wrote it.
+        assert_eq!(kept.body, "{ \"a\": 9007199254740993,\r\n \"b\": \"*\" }");
+        assert_eq!(
+            kept.headers,
+            [("Content-Type".to_owned(), "application/json".to_owned())]
+        );
+        assert_eq!(store.answers().unwrap()[0].bytes, kept.body.len());
+        store.clear().unwrap();
+        assert!(!store.answers.exists());
+        assert!(store.answer(&id).is_err());
+        store.keep_answer(reply("1"), &[]).unwrap();
+        store.keep(false).unwrap();
+        assert!(!store.answers.exists());
+        assert!(store.keep_answer(reply("1"), &[]).is_err());
+        assert!(!store.answers.exists());
+    }
+
+    #[test]
+    fn kept_replies_are_bounded_and_a_damaged_file_is_not_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ApiHistory::new(directory.path(), true);
+        assert!(store.keep_answer(reply(&"a".repeat(ANSWER + 1)), &[]).is_err());
+        let mut wrong = reply("1");
+        wrong.method = "private-method".into();
+        assert!(store.keep_answer(wrong, &[]).is_err());
+        assert!(!store.answers.exists());
+        let ids = (0..ANSWERS)
+            .map(|i| store.keep_answer(reply(&i.to_string()), &[]).unwrap())
+            .collect::<Vec<_>>();
+        assert!(store.keep_answer(reply("more"), &[]).is_err());
+        assert_eq!(store.answers().unwrap().len(), ANSWERS);
+        store.drop_answer(&ids[0]).unwrap();
+        assert!(store.answer(&ids[0]).is_err());
+        assert_eq!(store.answer(&ids[1]).unwrap().body, "1");
+        fs::write(&store.answers, "[{").unwrap();
+        assert!(store.answers().is_err());
+        assert!(store.keep_answer(reply("1"), &[]).is_err());
+        assert_eq!(fs::read_to_string(&store.answers).unwrap(), "[{");
+        store.clear().unwrap();
+        assert!(store.answers().unwrap().is_empty());
     }
 }

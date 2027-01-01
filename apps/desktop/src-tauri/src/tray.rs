@@ -157,6 +157,8 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
     };
     let quick = item("quick-note", "Quick note", true)?;
     let reminders = item("reminders", "Notes && Reminders", true)?;
+    let pins_allow = item("pins-allow-clicks", "Pinned pictures: allow clicks", true)?;
+    let pins_close = item("pins-close-all", "Close all pinned pictures", true)?;
     let (open, quit) = (
         item("show", "Show QuireHut", true)?,
         item("quit", "Quit QuireHut", true)?,
@@ -167,6 +169,8 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         &t.care,
         &quick,
         &reminders,
+        &pins_allow,
+        &pins_close,
         &open,
         &line()?,
         &t.pause,
@@ -202,6 +206,16 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
             "reminders" => {
                 show(app);
                 let _ = app.emit_to("main", "app", Event::OpenReminders);
+            }
+            "pins-allow-clicks" => {
+                if let Some(pins) = app.try_state::<crate::capture::pins::PinState>() {
+                    pins.allow_clicks_all(app);
+                }
+            }
+            "pins-close-all" => {
+                if let Some(pins) = app.try_state::<crate::capture::pins::PinState>() {
+                    pins.close_all(app);
+                }
             }
             // Asked again at the moment of the choice, because the words may be a second old.
             "pause" => {

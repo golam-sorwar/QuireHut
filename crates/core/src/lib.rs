@@ -1,5 +1,6 @@
 //! Shared contracts: operations, page selections, units, errors and recipes.
 mod api_project;
+pub mod capture;
 pub mod components;
 pub mod convert;
 pub mod data;
@@ -7,6 +8,7 @@ pub mod detail;
 pub mod drawing;
 pub mod error;
 pub mod film;
+pub mod handoff;
 pub mod languages;
 pub mod markdown;
 pub mod model;
@@ -22,6 +24,7 @@ pub mod transfer;
 pub mod units;
 
 pub use api_project::field_steps;
+pub use capture::*;
 pub use components::{Component, ComponentFile, ComponentKind, Components, InstalledComponent};
 pub use convert::*;
 pub use data::*;
@@ -29,6 +32,7 @@ pub use detail::*;
 pub use drawing::*;
 pub use error::{FfError, Result};
 pub use film::*;
+pub use handoff::*;
 pub use languages::{AddedModel, InstalledModel, LanguageModel, Languages, ModelFile, ModelKind, OcrProfile, Tier};
 pub use markdown::*;
 pub use model::*;

@@ -18,7 +18,7 @@ pub(crate) fn open(inputs: &[Input]) -> Result<Value> {
         return Err(FfError::invalid("Choose an API project up to 4 MiB."));
     }
     let project: ApiProject = serde_json::from_slice(&bytes).map_err(|e| wrong(&bytes, &e))?;
-    project.check_storage()?;
+    project.check_opening()?;
     serde_json::to_value(project).map_err(|_| FfError::invalid("Choose a JSON file saved by API Studio."))
 }
 

@@ -40,8 +40,21 @@ import {
   type HistoryState,
   type HistoryStepView,
 } from '@/lib/imageHistory';
+import { packPicture } from '@/lib/imageDraft';
+import { unkeptSays, useRecovery } from '@/lib/recovery';
 import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
-import { handoff, identify, imageEdits, notify, report, saveSettings, settings, showBatch, type Tab } from '@/lib/store';
+import {
+  handoff,
+  identify,
+  imageEdits,
+  notify,
+  recoveredPictures,
+  report,
+  saveSettings,
+  settings,
+  showBatch,
+  type Tab,
+} from '@/lib/store';
 import * as studio from '@/lib/studio';
 import type { Panel, SizeUnit, Studio } from '@/lib/studio';
 import { builtInLooks, mixAdjust, previewFilter, type PhotoLook } from '@/lib/looks';
@@ -107,6 +120,19 @@ imageEdits.set(props.tab.id, {
     comparing.value = false;
     panel.value = 'export';
   },
+});
+// The settings are kept until they are saved or undone, so a crash loses nothing.
+const {
+  unkept,
+  touch: keepSoon,
+  cameFrom,
+} = useRecovery(() => {
+  if (!changed.value || snapshot.value === savedCopy?.settings) return { session, work: null };
+  const work = () => {
+    const kept = packPicture(toRaw(s));
+    return kept && { kind: 'picture' as const, ...kept };
+  };
+  return { session, work };
 });
 function commit() {
   clearTimeout(settle);
@@ -191,6 +217,17 @@ watch(historyOpen, (open) => {
   if (open) window.addEventListener('pointerdown', outsideHistory, true);
   else window.removeEventListener('pointerdown', outsideHistory, true);
 });
+
+const back = recoveredPictures.get(props.tab.id);
+if (back) {
+  recoveredPictures.delete(props.tab.id);
+  Object.assign(s, back.settings);
+  commit();
+  const now = history.value;
+  history.value = { ...now, current: { ...now.current, label: 'Recovered changes' } };
+  props.tab.session.dirty = true;
+  cameFrom(back.id);
+}
 
 /** Pages of one file can differ in size. */
 const whole = computed(() => info.pageSizes[s.page] ?? [info.width, info.height]);
@@ -373,6 +410,7 @@ watch(
     }, 200);
     later();
     touch();
+    keepSoon();
   },
   { deep: true },
 );
@@ -1319,6 +1357,7 @@ async function keep() {
   if (result && snapshot.value === savingState) {
     savedCopy = { settings: savingState, handle: result.handle };
     props.tab.session.dirty = false;
+    keepSoon();
   }
 }
 const reviewBatch = ref(false);
@@ -2736,6 +2775,7 @@ useShortcuts({
         </div>
         <div v-if="error && !working" class="bad" role="alert">{{ explain(error).title }}. {{ explain(error).next }}</div>
         <div v-for="w in working ? [] : (output?.facts.warnings ?? [])" :key="w.code" class="hint">{{ note(w) }}.</div>
+        <div v-if="unkept" class="hint warned" role="status">{{ unkeptSays(unkept) }}</div>
         <button type="button" class="btn primary big wide" :disabled="!ready" :title="hint('save')" @click="keep">
           <AppIcon name="save" />{{ saving ? 'Saving…' : 'Save a copy' }}
         </button>
@@ -3242,6 +3282,29 @@ footer {
 @media (max-width: 1100px) {
   .studio {
     grid-template-columns: minmax(0, 1fr) 284px;
+  }
+}
+/* The tools go on in a second row, and the history opens from the edge of the window instead of its button. */
+@media (max-width: 760px) {
+  .studio {
+    grid-template-rows: max-content minmax(0, 1fr) 28px;
+  }
+  .strip {
+    position: relative;
+    z-index: 13;
+    flex-wrap: wrap;
+    min-height: 48px;
+    padding-block: 4px;
+  }
+  .history-wrap {
+    position: static;
+  }
+  .history-menu {
+    top: calc(100% + 4px);
+    right: 8px;
+  }
+  .history-list {
+    max-height: max(96px, 100vh - 210px);
   }
 }
 /* A very short window, such as at 200% zoom: the panel scrolls as one, or the choices are squeezed away. */

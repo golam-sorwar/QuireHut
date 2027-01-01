@@ -259,12 +259,18 @@
     checkpointVersion = savedRevision;
     discard.disabled = false;
   }
-  window.draftCheckpoint = (attemptedVersion,savedRevision) => {
+  window.draftCheckpoint = (attemptedVersion,savedRevision,deferred) => {
     const cleared = !draft.value && attemptedVersion === version && (pendingVersion || checkpointVersion);
     // A Studio receipt authorizes removal but only the helper knows whether it succeeded.
     const acknowledged = !pendingVersion && attemptedVersion === durableVersion && attemptedVersion === checkpointVersion;
     if (acknowledged && attemptedVersion && !savedRevision && attemptedVersion === version && recovery && !conflict) {
       showRecovery('Browser removed its recovery copy after the transfer.');
+    }
+    // A tab or feature switch can overtake a queued save. Only that skip, not a failed write, merits a retry.
+    if (deferred && attemptedVersion === pendingVersion && attemptedVersion === version &&
+        version !== savedRevision && version !== durableVersion) {
+      unsaved = true;
+      scheduleSave();
     }
     if (cleared || acknowledged || attemptedVersion === pendingVersion) setCheckpoint(savedRevision);
   };
@@ -362,7 +368,7 @@
     for (const button of [sendToStudio,sendOnClose]) button.setAttribute('aria-disabled',String(next === 'pending'));
     draftNotice.textContent = publicWriting ? message : '';
     if (closeDraft.open) describeTransfer();
-    // The same status area can now belong to an article or another tab.
+    // The same status area can now belong to a page or another tab.
     const status = get('studioStatus');
     if (!status.hidden && status.firstChild !== draftStatus) return;
     const announce = scratch.hidden && publicWriting && next !== 'pending' && message;
@@ -445,7 +451,8 @@
     }
     saveDraft();
     const cleared = !draft.value && (pendingVersion || checkpointVersion);
-    if (mode === 'window' && !draft.value && !conflict && !cleared) return approveDiscard(0);
+    const empty = !draft.value && !conflict && !cleared;
+    if (mode === 'window' && empty) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
@@ -465,10 +472,10 @@
         'Your temporary sign-in and any unsaved changes in this tab will be lost.';
     }
     if (mode === 'site' || mode === 'sites' || mode === 'reload-site') {
-      get('closeDraftTitle').textContent = reload ? 'Reload this page?' : mode === 'sites' ? 'Close Browser?' : 'Close this tab?';
+      get('closeDraftTitle').textContent = reload ? 'Reload this page?' :
+        mode === 'site' ? 'This page does not answer. Close the tab?' : 'A page does not answer. Close Browser?';
       get('closeDraftMessage').textContent = reload ? 'Reloading may discard unsaved changes. Save your work first.' :
-        mode === 'sites' ? 'All temporary sessions will end. Save unsaved work and copy any drafts before closing.' :
-        'This temporary session will end. Save any unsaved changes before closing.';
+        'It may hold unsaved work, which is lost when you close.' + (mode === 'site' ? '' : ' Copy any drafts first.');
     }
     const downloading = mode === 'download' || mode === 'downloads';
     if (downloading) {

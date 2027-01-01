@@ -74,6 +74,7 @@ pub fn validate_steps(input: Kind, steps: &[Operation]) -> Result<Kind> {
     }
     let mut kind = input;
     for (i, s) in steps.iter().enumerate() {
+        s.check()?;
         let (want, out) = s.kinds();
         // Assembly accepts images and PDFs alike.
         let ok = want == kind || matches!(s, Operation::Assemble { .. }) && kind == Kind::Image;
@@ -292,6 +293,92 @@ mod tests {
         for c in cases {
             assert!(Recipe::parse(&c).is_err(), "{c}");
         }
+    }
+    #[test]
+    fn old_shape_recipes_read_the_same() {
+        let old = r##"{"version":1,"input":"image","steps":[{"op":"shape-overlay","kind":"arrow","points":[{"x":0.1,"y":0.2},{"x":0.5,"y":0.6}],"colour":"#d92d20","width":0.008,"opacity":1}],"output":{"name":"{stem}.png","conflict":"number"}}"##;
+        let r = Recipe::parse(old).unwrap();
+        let written = serde_json::to_string(&r).unwrap();
+        assert!(!written.contains("\"text\""));
+        assert_eq!(Recipe::parse(&written).unwrap(), r);
+    }
+    #[test]
+    fn new_picture_steps_are_read() {
+        let step = |input: &str, op: &str| {
+            Recipe::parse(&format!(
+                r##"{{"version":1,"input":"{input}","steps":[{op}],"output":{{"name":"{{stem}}.{{ext}}","conflict":"number"}}}}"##
+            ))
+            .unwrap();
+        };
+        for kind in ["highlight", "step", "callout", "spotlight", "magnify"] {
+            let text = match kind {
+                "step" | "callout" => r##","text":"Look here""##,
+                _ => "",
+            };
+            step(
+                "image",
+                &format!(
+                    r##"{{"op":"shape-overlay","kind":"{kind}","points":[{{"x":0.1,"y":0.2}},{{"x":0.4,"y":0.5}}],"colour":"#d92d20","width":0.008{text}}}"##
+                ),
+            );
+        }
+        for background in [r##""#fff""##, r##"["#fff","#000"]"##, "1"] {
+            step(
+                "image",
+                &format!(
+                    r##"{{"op":"frame","background":{background},"padding":0.1,"corner":0.05,"shadow":true,"shape":"rectangle"}}"##
+                ),
+            );
+        }
+    }
+    #[test]
+    fn steps_out_of_range_are_refused() {
+        let bad = |input: &str, op: &str| {
+            let json = format!(
+                r##"{{"version":1,"input":"{input}","steps":[{op}],"output":{{"name":"{{stem}}.{{ext}}","conflict":"number"}}}}"##
+            );
+            assert!(Recipe::parse(&json).is_err(), "{json}");
+        };
+        let shape = |kind: &str, extra: &str| {
+            format!(
+                r##"{{"op":"shape-overlay","kind":"{kind}","points":[{{"x":0.1,"y":0.2}},{{"x":0.4,"y":0.5}}],"colour":"#d92d20","width":0.008{extra}}}"##
+            )
+        };
+        bad("image", &shape("rectangle", r##","text":"not allowed""##));
+        bad("image", &shape("step", r##","text":"" "##));
+        bad(
+            "image",
+            &shape("callout", &format!(r##","text":"{}""##, "a".repeat(2001))),
+        );
+        bad(
+            "image",
+            r##"{"op":"shape-overlay","kind":"arrow","points":[{"x":0.1,"y":0.2},{"x":0.4,"y":0.5}],"colour":"red","width":0.008}"##,
+        );
+        bad("image", &shape("arrow", "").replace("0.008", "0.8"));
+        bad(
+            "image",
+            r##"{"op":"frame","background":"red","padding":0.1,"corner":0,"shadow":false,"shape":"rectangle"}"##,
+        );
+        bad(
+            "image",
+            r##"{"op":"frame","background":["#fff","red"],"padding":0.1,"corner":0,"shadow":false,"shape":"rectangle"}"##,
+        );
+        bad(
+            "image",
+            r##"{"op":"frame","background":0,"padding":0.1,"corner":0,"shadow":false,"shape":"rectangle"}"##,
+        );
+        bad(
+            "image",
+            r##"{"op":"frame","background":"#fff","padding":2,"corner":0,"shadow":false,"shape":"rectangle"}"##,
+        );
+        bad(
+            "image",
+            r##"{"op":"frame","background":"#fff","padding":0.1,"corner":0.6,"shadow":false,"shape":"rectangle"}"##,
+        );
+        bad(
+            "image",
+            r##"{"op":"frame","background":"#fff","padding":0.1,"corner":0,"shadow":false,"shape":"line"}"##,
+        );
     }
     #[test]
     fn secrets_are_masked() {

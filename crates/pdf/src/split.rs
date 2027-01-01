@@ -1,5 +1,9 @@
 //! One document into many. Every boundary is computed before anything is written.
-use crate::{doc::Doc, outline, pages, Pdfium};
+use crate::{
+    attachments::{self, Held},
+    doc::Doc,
+    outline, pages, Pdfium,
+};
 use ff_core::{Area, FfError, Result, SplitBy};
 
 pub struct Part {
@@ -188,10 +192,13 @@ fn inside(w: &Area, a: &Area) -> bool {
     x >= a.x && x <= a.right() && y >= a.y && y <= a.bottom()
 }
 
-fn take(bytes: &[u8], p: &[usize]) -> Result<Vec<u8>> {
+fn cut(bytes: &[u8], p: &[usize]) -> Result<Doc> {
     let mut d = Doc::open(bytes, None)?;
     pages::arrange(&mut d, p)?;
-    d.save()
+    Ok(d)
+}
+fn take(bytes: &[u8], p: &[usize]) -> Result<Vec<u8>> {
+    cut(bytes, p)?.save()
 }
 
 pub fn split(doc: &mut Doc, rule: &SplitBy) -> Result<Vec<(String, Vec<u8>, usize)>> {
@@ -202,10 +209,28 @@ pub fn split(doc: &mut Doc, rule: &SplitBy) -> Result<Vec<(String, Vec<u8>, usiz
     }
     let bytes = doc.save()?;
     let parts = plan(doc, &bytes, rule)?;
-    parts
-        .into_iter()
-        .map(|p| Ok((p.label, take(&bytes, &p.pages)?, p.pages.len())))
-        .collect()
+    // Nothing tells which pages a file of the whole document belongs to, so every part keeps it. That is said,
+    // because parts often go to different people.
+    let mut missing = Held::new();
+    if !attachments::held(doc).is_empty() {
+        missing = attachments::held(&Doc::open(&bytes, None)?);
+    }
+    let mut common: Option<Held> = (parts.len() > 1 && !missing.is_empty()).then(|| missing.clone());
+    let mut made = Vec::with_capacity(parts.len());
+    for p in parts {
+        let mut d = cut(&bytes, &p.pages)?;
+        if !missing.is_empty() || common.is_some() {
+            let here = attachments::held(&d);
+            missing.retain(|id, _| !here.contains_key(id));
+            if let Some(c) = &mut common {
+                c.retain(|id, _| here.contains_key(id));
+            }
+        }
+        made.push((p.label, d.save()?, p.pages.len()));
+    }
+    attachments::left_out(doc, missing.into_values());
+    attachments::in_every_part(doc, common.into_iter().flat_map(Held::into_values));
+    Ok(made)
 }
 
 fn spreads(doc: &mut Doc, gutter: f64, rtl: bool) -> Result<()> {

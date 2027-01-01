@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
 import Letters from '@/words/Letters.vue';
 import { plainPaper } from '@/words/paper';
 import type { NoteFile } from '@/bindings/NoteFile';
@@ -449,5 +450,127 @@ it('does not write a task if the reviewed source changes while looking for dupli
   await vi.waitFor(() => expect(ui.text()).toContain('The source changed'));
   expect(notes).toHaveLength(0);
   expect(reminders).toHaveLength(0);
+  ui.unmount();
+});
+
+/** Three people. `answer` says what becomes of each letter. */
+async function each(layout: string, answer: (args: { kind: string; params: Record<string, unknown> }) => unknown) {
+  const { ui, action } = await classroom([2, 3, 4]);
+  const usual = call.getMockImplementation()!;
+  call.mockImplementation(async (op, args) => {
+    if (op === 'pickFolder') return { grant: 'folder', name: 'Out', folder: true };
+    if (op === 'pickFiles') return [{ name: 'Letters.zip', handle: 'earlier' }];
+    if (args.kind === 'words.preview')
+      return (args.params.sourceRows as number[]).map((sourceRow) => ({
+        sourceRow,
+        lines: ['Dear'],
+        missing: [],
+        omitted: [],
+        name: `000${sourceRow - 1}-S.docx`,
+      }));
+    return (await answer(args)) ?? usual(op, args);
+  });
+  await ui.get('select[aria-label="Output"]').setValue(layout);
+  await action('Preview letters');
+  return { ui, action };
+}
+
+it('makes only the letters that failed again, in the same folder, and offers nobody twice', async () => {
+  let full = true;
+  const asked: unknown[] = [];
+  const { ui, action } = await each('folder', ({ kind, params }) => {
+    if (kind !== 'words.draft') return;
+    asked.push(params);
+    if (full && params.name === '0002-S.docx') throw { code: 'invalidRequest', detail: 'No room.' };
+    return { state: params.name === '0001-S.docx' ? 'kept' : 'saved', warnings: [] };
+  });
+  await action('Create 3 letters');
+  expect(asked).toHaveLength(3);
+  expect(asked[1]).toMatchObject({
+    act: 'letter',
+    grant: 'folder',
+    letter: { sourceRows: [3], layout: 'separate', field: 'Name', listRevision: 'list-token' },
+  });
+  const results = () => ui.get('[aria-label="Results"]').text();
+  expect(results()).toContain('2 of 3 letters are in the folder');
+  expect(results()).toContain('Already there');
+  expect(results()).toContain('Failed');
+  expect(ui.text()).toContain('Saved 1 letter. 1 was there already and stays as before. 1 failed.');
+  expect(ui.text()).toContain('Review reminder');
+  full = false;
+  await action('Retry 1 missing');
+  expect(asked).toHaveLength(4);
+  expect(asked[3]).toMatchObject({ grant: 'folder', name: '0002-S.docx' });
+  expect(call.mock.calls.filter(([op]) => op === 'pickFolder')).toHaveLength(1);
+  expect(results()).toContain('3 of 3 letters are in the folder');
+  expect(ui.text()).not.toContain('Review reminder');
+  ui.unmount();
+});
+
+it('does not count a file of somebody else as the letter of a person', async () => {
+  const problem = 'Another letter already has this name.';
+  const { ui, action } = await each('folder', ({ kind, params }) =>
+    kind !== 'words.draft' ? undefined : params.name === '0002-S.docx' ? { state: 'conflict', problem } : { state: 'saved' },
+  );
+  await action('Create 3 letters');
+  const results = ui.get('[aria-label="Results"]').text();
+  expect(results).toContain('2 of 3 letters are in the folder');
+  expect(results).toContain('Not saved · ' + problem);
+  expect(ui.text()).toContain('Saved 2 letters. 1 not saved, because another file has the name.');
+  // The person has no letter, and trying again would not change that.
+  expect(ui.text()).toContain('Review reminder');
+  expect(ui.text()).not.toContain('Retry');
+  ui.unmount();
+});
+
+it('stops between two letters and says which ones were not started', async () => {
+  let stop = async () => {};
+  const { ui, action } = await each('folder', async ({ kind }) => {
+    if (kind !== 'words.draft') return;
+    await stop();
+    return { state: 'saved', warnings: [] };
+  });
+  stop = async () => {
+    // The button comes with the next drawing of the page.
+    await nextTick();
+    await ui
+      .findAll('button')
+      .find((b) => b.text() === 'Cancel')!
+      .trigger('click');
+  };
+  await action('Create 3 letters');
+  expect(ui.text()).toContain('Stopped. Saved 1 letter. 2 not started.');
+  expect(ui.text()).toContain('Retry 2 missing');
+  ui.unmount();
+});
+
+it('goes on with an earlier ZIP, which is only read, and retries from the one it has just saved', async () => {
+  const asked: { handles?: string[]; params: Record<string, unknown> }[] = [];
+  const { ui, action } = await each('separate', (args) => {
+    if (args.kind === 'words.draft') return { handle: 'fresh', name: 'Letters.zip' };
+    if (args.kind !== 'words.letters') return;
+    asked.push(args);
+    const last = asked.length > 1;
+    return {
+      count: 1,
+      warnings: [],
+      results: [2, 3, 4].map((sourceRow) => ({
+        sourceRow,
+        name: `000${sourceRow - 1}-S.docx`,
+        state: sourceRow === 2 ? 'kept' : sourceRow === 3 && !last ? 'failed' : last && sourceRow === 4 ? 'kept' : 'saved',
+        problem: null,
+      })),
+    };
+  });
+  await action('Continue a ZIP');
+  expect(asked[0]).toMatchObject({ handles: ['earlier', 'list'], params: { resume: true, sourceRows: [2, 3, 4] } });
+  expect(ui.text()).toContain('1 failed');
+  await action('Retry 1 missing');
+  expect(call).toHaveBeenCalledWith(
+    'runTool',
+    expect.objectContaining({ kind: 'words.draft', params: { act: 'saved', grant: 'output' } }),
+  );
+  expect(asked[1]).toMatchObject({ handles: ['fresh', 'list'], params: { resume: true } });
+  expect(ui.text()).toContain('3 of 3 letters');
   ui.unmount();
 });

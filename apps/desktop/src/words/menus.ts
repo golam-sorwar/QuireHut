@@ -26,6 +26,12 @@ interface Actions {
   bibliography: () => void;
   caption: (reference: boolean) => void;
   symbol: () => void;
+  styles: () => void;
+  /** Templates and texts that are kept for other documents. */
+  shelf: (kind: 'template' | 'text') => void;
+  /** Reads the last saved copy back. */
+  inspect: () => void;
+  canInspect: Ref<boolean>;
   paragraph: () => void;
   showPages: (on: boolean) => void;
   toggleReview: () => void;
@@ -86,7 +92,9 @@ export function wordMenus(editor: WordEditor, a: Actions) {
             })),
           ],
         },
+        { label: 'Save as template', icon: 'copy', run: () => a.shelf('template'), disabled: !ready.value },
         { label: 'Check before sharing', icon: 'check', run: a.check, disabled: !ready.value },
+        { label: 'Check the saved copy', icon: 'search', run: a.inspect, disabled: !ready.value || !a.canInspect.value },
         { label: 'Send to…', icon: 'arrow', run: a.sendTo, disabled: !ready.value },
         { label: 'Document details', icon: 'doc', run: a.details, disabled: !ready.value },
         ...(canSetPaper.value
@@ -153,6 +161,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
           run: a.symbol,
           disabled: !canFormat.value || editor.current().start !== editor.current().end,
         },
+        { label: 'Reusable text', icon: 'paste', run: () => a.shelf('text'), disabled: !canInsert.value },
         { label: 'Repeated field', icon: 'text', run: a.field, disabled: !canInsert.value },
         {
           label: 'Link',
@@ -200,6 +209,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
               { label: 'Text', icon: 'bold', items: textItems(f) },
               { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
               { label: 'Paragraph style', icon: 'text', items: styleItems(p) },
+              { label: 'Change styles', icon: 'roller', run: a.styles, disabled: !ready.value || a.inEdge.value },
               {
                 label: 'Paragraph settings',
                 icon: 'line-space',

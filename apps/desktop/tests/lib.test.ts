@@ -633,6 +633,7 @@ describe('what a person is told', () => {
   it('names what a repair and an unfinished conversion left out', () => {
     expect(note({ code: 'repaired', detail: '2 pages were recovered' })).toBe('2 pages were recovered');
     expect(note({ code: 'formulas-empty', detail: '“Budget” D2' })).toContain('Cells left empty: “Budget” D2');
+    expect(note({ code: 'attachments-left-out', detail: 'list.csv' })).toBe('Attached files that are not in this copy: list.csv');
     const lost = explain({ code: 'damaged', detail: 'nothing could be recovered: no complete page is left in the file' });
     expect(lost.title).toBe('Nothing could be recovered from this file');
     expect(lost.next).not.toContain('Repair');

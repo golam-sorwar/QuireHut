@@ -2,6 +2,7 @@
 import DueList from '@/notes/reminders/DueList.vue';
 import { alertTarget } from '@/notes/reminders/schedule';
 import { computed, onMounted, ref, useTemplateRef, watch } from 'vue';
+import type { EarlierTab } from '@/bindings/EarlierTab';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
@@ -15,6 +16,9 @@ import { interrupted, refreshTransfers, unfinished } from '@/lib/transfers';
 import {
   capabilities,
   chooseAnother,
+  earlierTabs,
+  forgetEarlierTabs,
+  openEarlierTabs,
   currentOffer,
   notify,
   openCommand,
@@ -39,7 +43,7 @@ import {
   track,
 } from '@/lib/store';
 import { featuredStudios, findAnything, type SearchRow } from '@/lib/search';
-import { homeTools, suited } from '@/lib/tools';
+import { homeTools, suited, toolById } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 const query = ref('');
 watch(alertTarget, (target) => {
@@ -143,6 +147,14 @@ async function forgetRecent(h: HistoryItem) {
   await call('forgetHistory', { id: h.id }).catch(report);
   await refreshHistory();
 }
+/** A few names say enough. The rest are one press away. */
+const FEW = 6;
+const everyTab = ref(false);
+const listedTabs = computed(() => (everyTab.value ? earlierTabs.value : earlierTabs.value.slice(0, FEW)));
+const present = computed(() => earlierTabs.value.filter((t) => !t.missing).length);
+const about = (t: EarlierTab) =>
+  t.missing ? 'Moved, renamed or deleted since' : t.file && t.tool ? (toolById(t.tool)?.name ?? '') : '';
+const tabIcon = (t: EarlierTab) => (t.missing ? 'warning' : (t.tool && toolById(t.tool)?.icon) || 'page');
 onMounted(refreshHistory);
 </script>
 <template>
@@ -220,10 +232,11 @@ onMounted(refreshHistory);
       <p class="muted">QuireHut closed before this work was saved. Open and save anything you want to keep.</p>
       <ul>
         <li v-for="u in leftovers" :key="u.id" class="row wrap">
-          <AppIcon name="page" :size="20" />
+          <AppIcon :name="u.kind === 'picture' ? 'image' : u.kind === 'form' ? 'form' : 'page'" :size="20" />
           <span class="grow clip"
             >{{ u.name }}
             <span class="muted"
+              ><template v-if="u.kind">{{ u.kind === 'picture' ? 'Picture edits' : 'Form fields' }}, </template
               ><template v-if="u.changes">{{ u.changes === 1 ? 'One change' : `${u.changes} changes` }}, </template>
               {{ new Date(u.when).toLocaleString(settings.language, { dateStyle: 'medium', timeStyle: 'short' }) }}</span
             ></span
@@ -315,6 +328,41 @@ onMounted(refreshHistory);
       </p>
     </section>
     <template v-else>
+      <section v-if="settings.keepRecents && earlierTabs.length" class="earlier" aria-labelledby="earlier">
+        <header class="row wrap">
+          <h2 id="earlier" class="grow">Tabs from your last day</h2>
+          <button
+            v-if="earlierTabs.length > FEW"
+            type="button"
+            class="link"
+            :aria-expanded="everyTab"
+            @click="everyTab = !everyTab"
+          >
+            {{ everyTab ? 'Show fewer' : `Show all ${earlierTabs.length}` }}
+          </button>
+          <button type="button" class="link" aria-label="Forget the tabs from your last day" @click="forgetEarlierTabs()">
+            Forget
+          </button>
+          <button v-if="present > 1" type="button" class="btn" @click="openEarlierTabs(earlierTabs)">
+            <AppIcon name="history" :size="16" />Open {{ present === 2 ? 'both' : `all ${present}` }} again
+          </button>
+        </header>
+        <ul class="recent">
+          <li v-for="t in listedTabs" :key="t.id" :class="{ gone: t.missing }">
+            <button v-if="!t.missing" type="button" class="recent-open" @click="openEarlierTabs([t])">
+              <span class="tab-icon"><AppIcon :name="tabIcon(t)" :size="20" /></span><span class="grow clip">{{ t.title }}</span
+              ><span class="muted clip">{{ about(t) }}</span>
+            </button>
+            <p v-else class="recent-open">
+              <span class="tab-icon"><AppIcon :name="tabIcon(t)" :size="20" /></span
+              ><span class="grow"
+                ><span class="clip">{{ t.title }}</span
+                ><span class="muted">{{ about(t) }}</span></span
+              >
+            </p>
+          </li>
+        </ul>
+      </section>
       <section v-if="settings.keepRecents && history.length" aria-labelledby="rec">
         <header class="row">
           <h2 id="rec" class="grow">Recent files</h2>
@@ -681,6 +729,24 @@ header.row {
 }
 .recent-open:hover {
   background: var(--canvas);
+}
+.tab-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  color: var(--action);
+}
+.gone .tab-icon {
+  color: var(--warn);
+}
+.gone .grow {
+  display: grid;
+  font-size: 13px;
+}
+.earlier header.wrap {
+  margin-top: 0;
 }
 .recent-remove {
   width: 30px;

@@ -77,6 +77,8 @@ For an upgrade, first install the earlier version from its release page. Change 
 | Upgrade from 1.0.1: settings, pinned tools and file history stay | No. Upgrades from 0.4.0 through 1.0.0 are tried | **Yes** |
 | Upgrade from 1.1.0: the same, and My places works afterwards | No | **Yes** |
 | Upgrade from 1.1.0 through **Settings → Updates** | No. Only the signatures and the update list are checked | **Yes**, after publication, as the app reads the public list |
+| One damaged file fails alone, and the retry finishes only that file | Yes, with the installed command line | No |
+| An earlier version opens a copy of the new data | On Linux, by hand with `tests/ui/old-version.mjs` | **Yes**, on Windows and Mac |
 | The command line, a PDF, a picture, text recognition, sound and video work after installing | Yes | No |
 | Start without any network: turn off Wi-Fi and unplug the cable, restart the computer and open QuireHut, a PDF and one of the Developer Tools | In part. The installed command line and the page run with outside connections blocked. The window does not | **Yes** |
 | The words, icons and sizes of the installer look right, in light and dark | No | **Yes** |

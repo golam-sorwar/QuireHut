@@ -2,7 +2,7 @@
 //! extracted and created offline. Extraction stages privately and moves into place only when every
 //! entry passed, so a hostile archive never leaves partial or misplaced output.
 use crate::{
-    fold,
+    clock, fold,
     publish::{place, Outcome},
 };
 use ff_core::{recipe::Conflict, FfError, Result, Warning};
@@ -12,6 +12,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,6 +397,36 @@ fn wanted(sel: &Option<Vec<String>>, name: &str) -> bool {
     })
 }
 
+/// When a packed file was last changed. The exact moment comes first; many programs store only the
+/// time on the wall, and the first moment it can hold means that there is no date.
+fn zip_date<R: Read>(f: &zip::read::ZipFile<'_, R>) -> Option<SystemTime> {
+    let exact = f.extra_data_fields().find_map(|x| match x {
+        zip::extra_fields::ExtraField::ExtendedTimestamp(t) => t.mod_time(),
+        _ => None,
+    });
+    if let Some(secs) = exact {
+        return clock::since_1970(secs.into());
+    }
+    let d = f
+        .last_modified()
+        .filter(|d| d.is_valid() && *d != zip::DateTime::DEFAULT)?;
+    clock::from_wall([
+        d.year(),
+        d.month().into(),
+        d.day().into(),
+        d.hour().into(),
+        d.minute().into(),
+        d.second().into(),
+    ])
+}
+
+/// A file without its date is still complete, so a drive that refuses the date stops nothing.
+fn set_date(file: &fs::File, date: Option<SystemTime>) {
+    if let Some(date) = date {
+        let _ = file.set_modified(date);
+    }
+}
+
 pub fn extract_archive(
     archive_path: &Path,
     dest_dir: &Path,
@@ -536,8 +567,10 @@ fn stage_entries(
                     (true, Some(p)) => z.by_index_decrypt(i, p.as_bytes()).map_err(wrong_password)?,
                     (false, _) => z.by_index(i).map_err(|_| FfError::damaged("the archive is damaged"))?,
                 };
+                let date = zip_date(&f);
                 let mut out = fs::File::create(&to)?;
                 b.copy(&mut f, &mut out)?;
+                set_date(&out, date);
                 files += 1;
             }
         }
@@ -571,8 +604,10 @@ fn stage_entries(
                     dirs += 1;
                     continue;
                 }
+                let date = e.header().mtime().ok().filter(|s| *s > 0).and_then(clock::since_1970);
                 let mut out = fs::File::create(&to)?;
                 b.copy(&mut e, &mut out)?;
+                set_date(&out, date);
                 files += 1;
             }
         }
@@ -685,9 +720,26 @@ pub fn create_archive(sources: &[PathBuf], base_dir: &Path, out_path: &Path, opt
                         z.add_directory(format!("{name}/"), o)
                             .map_err(|_| FfError::damaged("archive"))?;
                     } else {
+                        let mut source = fs::File::open(p)?;
+                        let date = source.metadata()?.modified().ok();
+                        if let Some([year, month, day, hour, minute, second]) = date.and_then(clock::wall) {
+                            let small = [month, day, hour, minute, second].map(|n| n as u8);
+                            if let Ok(d) = zip::DateTime::from_date_and_time(
+                                year, small[0], small[1], small[2], small[3], small[4],
+                            ) {
+                                o = o.last_modified_time(d);
+                            }
+                        }
+                        // The time on the wall means another moment in another time zone. Most programs read this too.
+                        let exact = date
+                            .and_then(|d| d.duration_since(UNIX_EPOCH).ok())
+                            .and_then(|d| u32::try_from(d.as_secs()).ok());
+                        let o = o
+                            .with_extended_timestamp(exact, None, None)
+                            .map_err(|_| FfError::damaged("archive"))?;
                         z.start_file(name.as_str(), o)
                             .map_err(|_| FfError::damaged("archive"))?;
-                        std::io::copy(&mut fs::File::open(p)?, &mut z)?;
+                        std::io::copy(&mut source, &mut z)?;
                     }
                 }
                 z.finish().map_err(|_| FfError::damaged("archive"))?;
@@ -795,6 +847,66 @@ mod tests {
             .unwrap();
             assert!(only.join("src/top.txt").is_file() && !only.join("src/ডাটা").exists());
         }
+    }
+
+    #[test]
+    fn packed_files_keep_the_day_they_were_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("invoice.txt");
+        fs::write(&file, b"paid").unwrap();
+        let changed = UNIX_EPOCH + std::time::Duration::from_secs(1_721_000_001);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(changed)
+            .unwrap();
+        for (format, password) in [
+            (ArchiveFormat::Zip, None),
+            (ArchiveFormat::Zip, Some("secret")),
+            (ArchiveFormat::Tar, None),
+            (ArchiveFormat::TarGz, None),
+        ] {
+            let work = tempfile::tempdir_in(t.path()).unwrap();
+            let out = work.path().join("a.pack");
+            let options = CreateOptions {
+                format,
+                password: password.map(Into::into),
+                include_empty_dirs: true,
+                conflict: Conflict::Ask,
+            };
+            create_archive(std::slice::from_ref(&src), t.path(), &out, &options).unwrap();
+            if format == ArchiveFormat::Zip {
+                let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+                let year = z.by_index_raw(0).unwrap().last_modified().unwrap().year();
+                assert_eq!(year, 2024, "programs that read only the plain date see it too");
+            }
+            extract_archive(&out, work.path(), password, &ExtractOptions::default()).unwrap();
+            let kept = fs::metadata(work.path().join("src/invoice.txt")).unwrap();
+            assert_eq!(kept.modified().unwrap(), changed, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_zip_file_with_only_a_plain_date_or_none_still_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("a.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&out).unwrap());
+        let plain = zip::write::SimpleFileOptions::default();
+        let day = zip::DateTime::from_date_and_time(2020, 2, 29, 12, 30, 8).unwrap();
+        z.start_file("dated.txt", plain.last_modified_time(day)).unwrap();
+        z.start_file("undated.txt", plain.last_modified_time(zip::DateTime::DEFAULT))
+            .unwrap();
+        z.finish().unwrap();
+        extract_archive(&out, t.path(), None, &ExtractOptions::default()).unwrap();
+        let date = |name: &str| fs::metadata(t.path().join(name)).unwrap().modified().unwrap();
+        assert_eq!(clock::wall(date("dated.txt")), Some([2020, 2, 29, 12, 30, 8]));
+        let age = SystemTime::now()
+            .duration_since(date("undated.txt"))
+            .unwrap_or_default();
+        assert!(age.as_secs() < 3600, "no date means the date of unpacking, not 1980");
     }
 
     #[test]

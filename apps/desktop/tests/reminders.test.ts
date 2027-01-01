@@ -298,3 +298,13 @@ it.each([
     expect(missedRepeats(due.value[0]!)).toBe(count);
   },
 );
+it('shows a repeat that was missed during sleep once, however many clocks notice that the computer is back', async () => {
+  stored[0] = { ...stored[0]!, repeat: 'daily', date: '2026-03-20', state: 'waiting', shown: ['2026-03-26'] };
+  // The tick, the window and its focus all look at the same moment after four days of sleep.
+  await Promise.all([check(now), check(now), check(now + 1000)]);
+  await check(now + 30000);
+  expect(notifications).toBe(1);
+  expect(due.value).toHaveLength(1);
+  expect(stored[0]!.shown).toEqual(['2026-03-26', '2026-03-30']);
+  expect(missedRepeats(stored[0]!)).toBe(3);
+});

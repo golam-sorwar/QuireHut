@@ -78,10 +78,10 @@ const pageFor = (shown) =>
     ),
   ].join('\n');
 
-test('the page must show the version and every download of the release', () => {
+test('the page must show the version and the one download for each system', () => {
   const shown = describe(release);
   assert.equal(shown.tag, 'v' + version);
-  assert.equal(Object.keys(shown.assets).length, 7);
+  assert.equal(Object.keys(shown.assets).length, 4);
   const html = pageFor(shown);
   assert(onSite(html, shown));
   assert(!onSite(html.replace('.dmg"', '.old"'), shown));

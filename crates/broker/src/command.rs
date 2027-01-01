@@ -84,6 +84,15 @@ pub enum Command {
         #[ts(optional, type = "Record<string, unknown>")]
         from: Option<Box<Compared>>,
     },
+    /// Notes settings of a page that are no file yet, so they survive if the application ends unexpectedly.
+    /// None takes them away. `from` is a recovered entry, which goes once this one took its place.
+    KeepWork {
+        session: String,
+        #[serde(default)]
+        work: Option<crate::PageWork>,
+        #[serde(default)]
+        from: Option<String>,
+    },
     Edit {
         session: String,
         op: Operation,
@@ -625,7 +634,7 @@ pub enum Command {
 
     Settings,
     SetSettings {
-        settings: Settings,
+        settings: Box<Settings>,
         review: Option<crate::PlaceReview>,
     },
     Recipes,
@@ -722,6 +731,10 @@ pub enum Command {
         protect: bool,
     },
     CareExtraSources {
+        id: String,
+    },
+    /// Sizes and ages of phone backups and device support files. Nothing here can move one.
+    CarePhones {
         id: String,
     },
     CareDevice,
@@ -865,10 +878,17 @@ pub enum Command {
         grant: String,
         recursive: bool,
         photos: bool,
+        /// Where the last part of a large library ended.
+        #[serde(default)]
+        #[ts(optional)]
+        from: Option<u64>,
     },
     CareHomeDuplicates {
         id: String,
         photos: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        from: Option<u64>,
     },
     CareSavedMap,
     CareSnapshots {
@@ -937,6 +957,10 @@ pub enum Command {
     },
     CancelSystemCare {
         id: String,
+        /// The plan or batch of the change that a Stop is for.
+        #[serde(default)]
+        #[ts(optional)]
+        change: Option<String>,
     },
     CacheBytes,
     ClearCache,
@@ -1070,6 +1094,14 @@ pub enum Command {
     Notebook {
         ask: Box<crate::NotebookAsk>,
     },
+    /// Earlier values of linked data.
+    LinkedData {
+        ask: Box<crate::LinkedDataAsk>,
+    },
+    /// Tabs of the last day of use.
+    LastTabs {
+        ask: crate::LastTabsAsk,
+    },
 }
 
 /// What a comparison under review was made from.
@@ -1151,6 +1183,8 @@ pub enum Event {
         change: MarkdownChange,
     },
     Transfer(TransferStatus),
+    /// Another program changed a file of the open notebook.
+    NotebookChanged,
     /// A local Email Sandbox project changed: `message`, `attempt`, `flags`, `status` or `projects`.
     Mail {
         project: String,
@@ -1197,6 +1231,8 @@ fn workspace_commands_accept_handles_and_reject_paths() {
         ("apiStudio", json!({"act":"open", "handle":"project-id"})),
         ("notebook", json!({"act":"read", "id":"note-id"})),
         ("reminders", json!({"act":"list"})),
+        ("linkedData", json!({"act":"list", "key":"link"})),
+        ("lastTabs", json!({"act":"list", "day":"2027-01-31"})),
     ] {
         let mut command = json!({"do":name, "ask":ask});
         assert!(from_value::<Command>(command.clone()).is_ok());

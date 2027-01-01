@@ -395,7 +395,7 @@ export const tools: Tool[] = [
     id: 'developer-tools',
     view: 'page',
     name: 'Developer Tools',
-    summary: 'Work offline with JSON, text, logs, web previews, test emails and codes',
+    summary: 'Work with JSON, text, logs, web previews, test emails and codes',
     icon: 'code',
     group: 'Automate',
     aliases:
@@ -2373,7 +2373,7 @@ const optional: Tool[] = [
     id: 'browser',
     name: 'Browser',
     summary: 'Search the web, open tabs and save bookmarks',
-    aliases: 'web search website address tabs bookmarks history reader mode private browsing',
+    aliases: 'web search website address tabs bookmarks history downloads profiles private browsing',
     view: 'page',
     icon: 'browser',
     group: 'Automate',

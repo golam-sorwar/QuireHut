@@ -195,6 +195,7 @@ fn a_later_read_cannot_recover_a_secret_from_an_edited_mock_record() {
         fields: None,
         variables: None,
         timeout: None,
+        checks: None,
         name: "Add".into(),
         address: format!("http://localhost:{port}/items"),
         method: "POST".into(),

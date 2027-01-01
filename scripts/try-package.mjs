@@ -2,10 +2,11 @@
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
 import { duplicateLibraries } from './size-guard.mjs';
-import { checkBrowserBuild } from './package.mjs';
+import { checkBrowserBuild, detach, diskImage } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
-import { checkProfile } from '../tests/fixtures/upgrade.mjs';
+import { failAndRetry } from '../tests/fixtures/retry.mjs';
+import { checkBrowserFiles, checkBrowserLaunch, checkProfile, seedBrowserUpgrade } from '../tests/fixtures/upgrade.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,9 +28,9 @@ const old = (version, end) => downloadInstaller(name, version, end);
 const image = (f, app) => {
   const at = mkdtempSync(join(tmpdir(), 'ff-dmg-'));
   // An image that shows a licence asks for agreement first.
-  run('hdiutil', ['attach', f, '-nobrowse', '-mountpoint', at], { input: 'Y\n', stdio: ['pipe', 'inherit', 'inherit'] });
+  diskImage('hdiutil', ['attach', f, '-nobrowse', '-mountpoint', at], { input: 'Y\n' });
   run('cp', ['-R', join(at, app), '/Applications/']);
-  run('hdiutil', ['detach', at]);
+  detach(at);
 };
 const base = { linux: join(homedir(), '.config'), darwin: join(homedir(), 'Library/Application Support'), win32: process.env.APPDATA }[platform];
 const config = join(base, 'studio.foliofern.desktop');
@@ -76,6 +77,12 @@ assert.ok(visits.some((entry) => entry.path === listed), 'The previous release l
 assert.ok(visits.some((entry) => entry.path === previousPage && entry.at > 0), 'The previous release did not record a visit');
 checkProfile(kept, settings(), [], visits);
 const expectedVersion = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8')).version;
+const priorBrowser = seedBrowserUpgrade(config, expectedVersion);
+function checkBrowserUpgrade(executable) {
+  checkBrowserBuild(executable);
+  checkBrowserLaunch(executable, expectedVersion);
+  checkBrowserFiles(config, priorBrowser);
+}
 if (platform === 'linux') {
   installDeb(file('.deb'));
 } else if (platform === 'darwin') {
@@ -93,7 +100,7 @@ if (platform === 'linux') {
   checkProfile(kept, settings(), visits, history());
   writeFileSync(join(served, 'SHA256SUMS.txt'), `${createHash('sha256').update(data).digest('hex')}  ${n}\n`);
   install();
-  checkBrowserBuild(app);
+  checkBrowserUpgrade(app);
   // A stale release link must not replace a newer install.
   const installedVersion = () => execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', info], { encoding: 'utf8' }).trim();
   assert.equal(installedVersion(), expectedVersion, 'installer copied a different version');
@@ -143,7 +150,7 @@ if (platform === 'linux') {
     );
   // The earlier installation already has a CLI, so existence alone cannot prove an upgrade.
   run(file('-standard-setup.exe'), ['/S']);
-  checkBrowserBuild(app);
+  checkBrowserUpgrade(app);
   assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
   checkProfile(kept, settings(), visits, history());
   const standardPrograms = installedPrograms();
@@ -161,7 +168,7 @@ if (platform === 'linux') {
   const extensions = config.bundle.fileAssociations.flatMap((type) => type.ext.map((ext) => `.${ext}`));
   assert.deepEqual(registered.types.sort(), extensions.sort());
 }
-checkBrowserBuild(app);
+checkBrowserUpgrade(app);
 console.log(readdirSync(dir).filter((f) => /quirehut/i.test(f)));
 assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
 checkProfile(kept, settings(), visits, history());
@@ -208,6 +215,7 @@ for (const [format, video, sound] of [
   const codecs = JSON.parse(told).streams.map((s) => s.codec_name);
   assert.deepEqual(codecs, [video, sound].filter(Boolean), `${format} holds ${codecs}`);
 }
+failAndRetry(cli, page, join(work, 'retry'));
 const made = readdirSync(work);
 assert.ok(made.some((f) => f.endsWith('.pdf')) && made.some((f) => f.endsWith('.png')), `missing results: ${made}`);
 assert.ok(readFileSync(page).equals(before), 'the original changed');
@@ -261,9 +269,10 @@ async function open(app, ...files) {
 }
 if (platform === 'linux') {
   run('chmod', ['+x', file('.AppImage')]);
-  checkBrowserBuild(file('.AppImage'));
+  checkBrowserUpgrade(file('.AppImage'));
   close(await open(file('.AppImage'), page));
   await wait(2000);
+  checkBrowserFiles(config, priorBrowser);
   checkProfile(kept, settings(), visits, history());
 }
 const child = await open(app, page);
@@ -279,6 +288,7 @@ try {
   console.log(`No picture of the screen: ${e.message}`);
 }
 try {
+  checkBrowserFiles(config, priorBrowser);
   if (platform === 'darwin') await measureIdle(child);
   if (platform === 'win32') {
     const note = join(work, 'Second launch #1.md');
@@ -292,6 +302,7 @@ try {
   close(child);
 }
 await wait(2000);
+checkBrowserFiles(config, priorBrowser);
 checkProfile(kept, settings(), visits, history());
 const seen = history().map((e) => e.path);
 assert.ok(seen.includes(page) && seen.includes(listed), `the update lost the history: ${seen}`);
@@ -307,6 +318,7 @@ try {
   close(await open(app, page, note));
   assert.equal(readFileSync(note, 'utf8'), '# First launch\n');
   await wait(2000);
+  checkBrowserFiles(config);
   checkProfile(kept, settings(), [], history());
   assert.ok(history().some((entry) => entry.path === listed), 'The candidate lost the legacy list');
 } finally {

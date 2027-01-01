@@ -209,7 +209,9 @@ describe('Recent list preview, change and undo', () => {
       .mockResolvedValueOnce({ count: 2, restorable: 0, token: 'private-preview' })
       .mockResolvedValueOnce({ count: 0, restorable: 2, token: 'private-undo' })
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ count: 3, restorable: 0, token: '' })
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]);
     await panel.get(selector('preview')).trigger('click');
     await flushPromises();
@@ -217,6 +219,7 @@ describe('Recent list preview, change and undo', () => {
     expect(panel.html()).not.toContain('private-preview');
     await panel.get(selector('clear')).trigger('click');
     expect(panel.get('[role=dialog]').text()).toContain('2 entries');
+    expect(panel.get('[role=dialog]').text()).toContain('the list of tabs from your last day');
     await panel.get(selector('cancel')).trigger('click');
     expect(read.mock.calls).toEqual([['careHistory', { action: 'preview' }]]);
     await panel.get(selector('clear')).trigger('click');
@@ -233,8 +236,11 @@ describe('Recent list preview, change and undo', () => {
       ['careHistory', { action: 'preview' }],
       ['careHistory', { action: 'clear', token: 'private-preview' }],
       ['history'],
+      ['lastTabs', { ask: { act: 'forget' } }],
       ['careHistory', { action: 'undo', token: 'private-undo' }],
       ['history'],
+      ['lastTabs', { ask: { act: 'list', day: expect.any(String) } }],
+      ['lastTabs', { ask: { act: 'keep', day: expect.any(String), tabs: [] } }],
     ]);
     panel.unmount();
   });

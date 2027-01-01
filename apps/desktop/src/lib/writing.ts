@@ -12,7 +12,7 @@ export interface WritingSelection {
 // Bound synchronous review work. A larger selection must be narrowed explicitly.
 export const selectionLimit = 16_384;
 export const resultLimit = 2 * selectionLimit;
-export const shorterSelection = 'Select a shorter passage. The offline preview reviews up to 16,384 text units at once.';
+export const shorterSelection = 'Select a shorter passage. The preview reviews up to 16,384 text units at once.';
 
 export function reviewIssue(text: string): string {
   if (text.length > selectionLimit) return shorterSelection;

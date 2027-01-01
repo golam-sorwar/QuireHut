@@ -1,9 +1,10 @@
 //! Optional list of open tabs for the next start. Nothing is written until the
 //! person asks for it. Only cleaned public HTTPS addresses from non-private
 //! tabs are stored. Private tabs, queries, fragments, internal schemes and
-//! opaque paths are never persisted. Restored tabs start suspended so restoring a session
+//! opaque paths are never persisted. A page with such an address is kept as
+//! the start page of its site. Restored tabs start suspended so restoring a session
 //! makes zero network requests until the user activates a tab.
-use super::{library, Tabs};
+use super::{library, profile_id::Id, project, Tabs};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -27,6 +28,25 @@ pub(super) struct SavedTab {
     pub title: String,
     pub pinned: bool,
     pub suspended: bool,
+    #[serde(default, with = "profile", skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Id>,
+}
+
+/// The identifier of a profile, as the list of profiles writes it.
+mod profile {
+    use super::super::profile_id::{identifier, spell, Id};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(id: &Option<Id>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&id.map(spell).unwrap_or_default())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Id>, D::Error> {
+        let text = String::deserialize(from)?;
+        identifier(&text)
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("not an identifier"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +96,7 @@ fn validate(raw: &SavedSession) -> Option<SavedSession> {
             title: site_title(&clean),
             pinned: entry.pinned,
             suspended: entry.suspended,
+            profile: entry.profile,
         });
     }
     if tabs.is_empty() {
@@ -106,7 +127,6 @@ pub(super) struct SessionStore {
     restoring: bool,
     /// What this window last wrote, so an unchanged list costs no disk write.
     written: Option<SavedSession>,
-    failed: bool,
     restored: bool,
     notice: Option<String>,
 }
@@ -127,6 +147,13 @@ impl SessionStore {
             return Ok(());
         };
         let raw: SavedSession = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        // Struct decoding also accepts positional arrays. Check the object shapes
+        // separately; decoding only from Value would hide duplicate fields.
+        let shape: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        let tabs = shape["tabs"].as_array().ok_or(UNREADABLE)?;
+        if !tabs.iter().all(Value::is_object) {
+            return Err(UNREADABLE);
+        }
         let saved = validate(&raw).ok_or(UNREADABLE)?;
         let complete = saved == raw;
         self.previous = Some(saved);
@@ -174,7 +201,6 @@ impl SessionStore {
         self.previous = None;
         self.original = None;
         self.written = None;
-        self.failed = false;
     }
 
     fn remove(&self) -> Result<(), ()> {
@@ -205,18 +231,15 @@ impl SessionStore {
                 break;
             }
             // Strict privacy invariant: never persist private tabs or local sessions.
-            if tab.private || tab.project.is_some() {
+            if tab.private || tab.local_project() {
                 continue;
             }
             let Some(url) = tab.url() else {
                 continue;
             };
-            let Some(clean) = library::clean(url) else {
+            let Some(clean) = project::handoff(&url, tab) else {
                 continue;
             };
-            if clean != *url {
-                continue;
-            }
             let idx = saved_tabs.len();
             if tab.id == active_id {
                 active_idx = Some(idx);
@@ -227,6 +250,7 @@ impl SessionStore {
                 title: site_title(&clean),
                 pinned: tab.pinned,
                 suspended: !tab.loaded(),
+                profile: tab.profile,
             });
         }
         if saved_tabs.is_empty() {
@@ -249,8 +273,7 @@ impl SessionStore {
         let current = Self::collect(tabs);
         if let Some(previous) = &self.previous {
             if !std::mem::take(&mut self.restoring) {
-                if current.is_some() && !self.failed {
-                    self.failed = true;
+                if current.is_some() && self.notice.is_none() {
                     self.notice = Some("Restore or dismiss the previous session before saving new tabs.".into());
                 }
                 return;
@@ -276,7 +299,6 @@ impl SessionStore {
             }
             let count = previous.tabs.len();
             self.previous = None;
-            self.failed = false;
             self.restored = !self.protected;
             self.notice = Some(if self.protected {
                 PARTIAL.into()
@@ -290,28 +312,17 @@ impl SessionStore {
             return;
         }
         let Some(session) = current else {
-            self.failed = false;
             if self.original.is_some() {
                 self.forget();
             }
             return;
         };
         if self.written.as_ref() == Some(&session) {
-            // Closing the excess tab can restore the saved list without a
-            // write. The next overflow still needs its own warning.
-            self.failed = false;
             return;
         }
         match self.write(&session) {
-            Ok(()) => {
-                self.written = Some(session);
-                self.failed = false;
-            }
-            Err(message) if !self.failed => {
-                self.failed = true;
-                self.notice = Some(message.into());
-            }
-            Err(_) => {}
+            Ok(()) => self.written = Some(session),
+            Err(message) => self.notice = Some(message.into()),
         }
     }
 
@@ -387,16 +398,14 @@ mod tests {
     }
 
     fn reading(address: &str) -> Tabs<()> {
-        let mut tabs = Tabs::default();
-        tabs.readers
-            .active_mut()
-            .commit((), 1, Url::parse(address).unwrap(), None);
+        let mut tabs = Tabs::<()>::default();
+        tabs.readers.active_mut().visit(Url::parse(address).unwrap());
         tabs
     }
 
     #[test]
     fn sensitive_addresses_never_reach_saved_files_recents_or_external_review() {
-        use super::super::{library::Library, project};
+        use super::super::library::Library;
 
         let (_home, root) = root();
         fs::create_dir(&root).unwrap();
@@ -434,7 +443,7 @@ mod tests {
                 let dir = root.join(cases.to_string());
                 let mut tabs = reading(&input);
                 let tab = tabs.readers.active();
-                let url = tab.url().unwrap();
+                let url = &tab.url().unwrap();
                 let safe = |value: &str| !callback && value == origin;
                 let mut library = Library::new(Some(dir.clone()));
                 library.handle("history-on", None).unwrap();
@@ -476,12 +485,12 @@ mod tests {
 
     #[test]
     fn ordinary_links_keep_their_public_paths_but_not_unreviewed_queries() {
-        use super::super::{library::Library, project};
+        use super::super::library::Library;
 
         let (_home, dir) = root();
         let mut library = Library::new(Some(dir.clone()));
         let mut store = SessionStore::new(Some(dir.clone()), true);
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         for (host, path, query) in [
             ("papers", "papers/trees", ""),
             ("video", "watch", "?v=trees"),
@@ -496,13 +505,14 @@ mod tests {
             library.handle("bookmark", Some(&url)).unwrap();
             assert!(project::handoff(&url, tabs.readers.active()).is_some_and(|u| u.as_str() == expected));
             tabs.start(false);
-            tabs.readers.active_mut().commit((), 1, url, None);
+            tabs.readers.active_mut().visit(url);
             store.save(&tabs);
             let saved = Library::new(Some(dir.clone())).snapshot(None);
             assert!(saved["bookmarks"][0]["url"] == expected);
         }
         let saved = SessionStore::new(Some(dir), true).take_previous().unwrap();
-        assert_eq!(saved.tabs.len(), 4);
+        // An address with a query is saved without it, so no tab is missing.
+        assert_eq!(saved.tabs.len(), 7);
         assert!(saved.tabs.iter().all(|t| !t.url.contains('?')));
     }
 
@@ -561,8 +571,12 @@ mod tests {
         let (_home, dir) = root();
         fs::create_dir(&dir).unwrap();
         let file = dir.join(FILE);
+        let tabs = SessionStore::collect(&reading("https://example.org/")).unwrap().tabs;
         for text in [
             "{".to_owned(),
+            json!([tabs, 0, null]).to_string(),
+            format!(r#"{{"tabs":{},"active":1,"active":0}}"#, json!(tabs)),
+            json!({"tabs": [["https://example.org/", "example.org", false, true]], "active": 0}).to_string(),
             json!({"tabs": [], "active": 0}).to_string(),
             json!({"tabs": [], "active": 0, "version": 2}).to_string(),
             json!({"tabs": [{"url": "about:blank", "title": "", "pinned": false, "suspended": true}], "active": 0})
@@ -618,6 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_restore_keeps_the_reason_when_current_tabs_are_saved() {
+        let (_home, dir) = root();
+        let mut writer = SessionStore::new(Some(dir.clone()), true);
+        writer.save(&reading("https://example.org/first"));
+        let mut stale = SessionStore::new(Some(dir.clone()), true);
+        writer.save(&reading("https://example.org/new"));
+        let newer = fs::read(dir.join(FILE)).unwrap();
+
+        assert!(stale.take_previous().is_none());
+        stale.save(&reading("https://example.org/current"));
+        assert_eq!(stale.take_notice().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_failed_retry_explains_why_the_tabs_are_still_unsaved() {
+        let (_home, dir) = root();
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        let tabs = reading("https://example.org/current");
+        fs::write(&dir, "blocked").unwrap();
+        store.save(&tabs);
+        assert_eq!(store.take_notice().as_deref(), Some(UNSAVED));
+        fs::remove_file(&dir).unwrap();
+        SessionStore::new(Some(dir.clone()), true).save(&reading("https://example.org/new"));
+        let newer = fs::read(dir.join(FILE)).unwrap();
+        store.save(&tabs);
+        assert_eq!(store.take_notice().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), newer);
+    }
+
+    #[test]
     fn forgetting_history_drops_addresses_that_are_no_longer_open() {
         let (_home, dir) = root();
         let mut store = SessionStore::new(Some(dir.clone()), true);
@@ -649,10 +694,10 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         let docs = Url::parse("https://docs.example.org/guide").unwrap();
         let wiki = Url::parse("https://wiki.example.org/home").unwrap();
-        tabs.readers.active_mut().commit((), 1, docs.clone(), None);
+        tabs.readers.active_mut().visit(docs.clone());
         tabs.tab("pin-tab", 1);
         tabs.start(false);
-        tabs.readers.active_mut().commit((), 2, wiki.clone(), None);
+        tabs.readers.active_mut().visit(wiki.clone());
         assert!(tabs.readers.toggle_split());
 
         let mut store = SessionStore::new(Some(dir.clone()), true);
@@ -697,7 +742,7 @@ mod tests {
         previous
             .readers
             .active_mut()
-            .commit((), 2, Url::parse("https://example.org/guide").unwrap(), None);
+            .visit(Url::parse("https://example.org/guide").unwrap());
         SessionStore::new(Some(dir.clone()), true).save(&previous);
         let original = fs::read(dir.join(FILE)).unwrap();
         let mut store = SessionStore::new(Some(dir.clone()), true);
@@ -725,16 +770,16 @@ mod tests {
         previous
             .readers
             .active_mut()
-            .commit((), 2, Url::parse("https://example.org/second").unwrap(), None);
+            .visit(Url::parse("https://example.org/second").unwrap());
         SessionStore::new(Some(dir.clone()), true).save(&previous);
         let original = fs::read(dir.join(FILE)).unwrap();
         let mut store = SessionStore::new(Some(dir.clone()), true);
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         for _ in 0..MAX_TABS {
             tabs.start(false);
             tabs.readers
                 .active_mut()
-                .commit((), 3, Url::parse("https://example.org/current").unwrap(), None);
+                .visit(Url::parse("https://example.org/current").unwrap());
         }
         assert!(tabs.restore_session(store.take_previous().unwrap()).is_some());
         store.save(&tabs);
@@ -758,7 +803,7 @@ mod tests {
             tabs.start(false);
             tabs.readers
                 .active_mut()
-                .commit((), 2, Url::parse("https://example.org/next").unwrap(), None);
+                .visit(Url::parse("https://example.org/next").unwrap());
         }
         store.save(&tabs);
         assert!(store.take_notice().is_none());
@@ -770,7 +815,7 @@ mod tests {
         for _ in 0..2 {
             tabs.start(false);
             let extra = tabs.readers.active_mut();
-            extra.commit((), 3, Url::parse("https://example.org/extra").unwrap(), None);
+            extra.visit(Url::parse("https://example.org/extra").unwrap());
             let id = extra.id;
             store.save(&tabs);
             assert!(store.take_notice().is_some());
@@ -788,32 +833,29 @@ mod tests {
         tabs.start(true);
         tabs.readers
             .active_mut()
-            .commit((), 1, Url::parse("https://secret.example.org/notes").unwrap(), None);
-        // Tab 2: non-private with query string token -> must NEVER persist
+            .visit(Url::parse("https://secret.example.org/notes").unwrap());
+        // Tab 2: a token in the query -> only the site may persist
         tabs.start(false);
-        tabs.readers.active_mut().commit(
-            (),
-            2,
-            Url::parse("https://example.org/page?token=abc123").unwrap(),
-            None,
-        );
-        // Tab 3: non-private with opaque invite path -> must NEVER persist
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("https://example.org/page?token=abc123").unwrap());
+        // Tab 3: an opaque invite path -> only the site may persist
         tabs.start(false);
-        tabs.readers.active_mut().commit(
-            (),
-            3,
-            Url::parse("https://example.org/invite/abcdef123456").unwrap(),
-            None,
-        );
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("https://example.org/invite/abcdef123456").unwrap());
         // Tab 4: non-private HTTP -> must NEVER persist
         tabs.start(false);
         tabs.readers
             .active_mut()
-            .commit((), 4, Url::parse("http://example.org/plain").unwrap(), None);
+            .visit(Url::parse("http://example.org/plain").unwrap());
 
         let mut store = SessionStore::new(Some(dir.clone()), true);
         store.save(&tabs);
-        assert!(!dir.join(FILE).exists());
+        let written: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        let addresses: Vec<_> = written["tabs"].as_array().unwrap().iter().map(|t| &t["url"]).collect();
+        assert_eq!(addresses, ["https://example.org/"; 2]);
+        store.forget();
 
         // Even if a tampered file on disk injects about: or query strings, validate() drops them.
         fs::create_dir_all(&dir).unwrap();
@@ -874,7 +916,7 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         tabs.readers
             .active_mut()
-            .commit((), 1, Url::parse("https://example.org/guide").unwrap(), None);
+            .visit(Url::parse("https://example.org/guide").unwrap());
         let mut store = SessionStore::new(Some(dir.clone()), true);
         store.save(&tabs);
         assert!(store.take_notice().is_some());
@@ -888,7 +930,7 @@ mod tests {
         prev_tabs
             .readers
             .active_mut()
-            .commit((), 1, Url::parse("https://docs.example.org/guide").unwrap(), None);
+            .visit(Url::parse("https://docs.example.org/guide").unwrap());
         let mut writer = SessionStore::new(Some(dir.clone()), true);
         writer.save(&prev_tabs);
         let session_file = dir.join(FILE);
@@ -920,7 +962,7 @@ mod tests {
         live_tabs
             .readers
             .active_mut()
-            .commit((), 2, Url::parse("https://wiki.example.org/new").unwrap(), None);
+            .visit(Url::parse("https://wiki.example.org/new").unwrap());
         replacing.save(&live_tabs);
         assert_eq!(replacing.snapshot(false)["canRestore"], true);
         assert!(replacing.take_notice().is_some());

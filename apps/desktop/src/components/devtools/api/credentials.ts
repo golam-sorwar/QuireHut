@@ -8,6 +8,19 @@ export { sensitive };
 export const template = /^\s*(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}\s*$/i;
 export const auth = /^(?:bearer|basic|token|api-?key|digest|negotiate|hmac|oauth)\s+\S/i;
 
+/**
+ * Whether a text holds a value in the form of a sign-in token: a signed one with its parts between dots, or any that
+ * follows `bearer` and a comma, as a list of WebSocket protocols has it. The storage check has the same rule.
+ */
+export function holdsToken(text: string): boolean {
+  // An encrypted token can have an empty second part and always has five.
+  if (/(?:^|[^\w-])eyJ[\w-]{8,}\.(?:[\w-]+\.|\.[\w-]*\.[\w-]*\.)/.test(text)) return true;
+  const opaque = (word: string) => /^[\w.~+/=-]{16,}$/.test(word) && /\d/.test(word) && /[a-z]/i.test(word);
+  for (const [, list] of text.matchAll(/(?:^|[^\w-])bearer\s*,([^\r\n]*)/gi))
+    if (list!.split(',').some((word) => opaque(word.trim()))) return true;
+  return false;
+}
+
 // Forms and queries often repeat a name. Keep only the last name for this scan, never its value.
 function repeatedNames() {
   let previous: string | undefined;

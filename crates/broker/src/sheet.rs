@@ -74,11 +74,15 @@ fn room(file: &FileRef, factor: u64) -> Result<()> {
     Ok(())
 }
 
-/// The workbook of an action. Extra files are limited to picture insertion and combining tables.
+/// The workbook of an action. Extra files are limited to picture insertion, combining tables and an earlier workbook.
 pub(crate) fn workbook<'a>(kind: &str, handles: &'a [String], params: &serde_json::Value) -> Option<&'a String> {
     match handles {
         [one] => Some(one),
-        [one, _] if kind == "table.change" && params["step"]["op"] == "picture" => Some(one),
+        [one, _]
+            if kind == "table.change" && (params["step"]["op"] == "picture" || params["operation"] == "earlier") =>
+        {
+            Some(one)
+        }
         [one, ..] if kind == "table.shape" && handles.len() <= 65 => Some(one),
         _ => None,
     }
@@ -131,11 +135,13 @@ mod tests {
         }
     }
     #[test]
-    fn only_a_new_picture_brings_a_second_file_to_a_table_change() {
+    fn only_a_picture_or_an_earlier_workbook_brings_a_second_file_to_a_table_change() {
         let two = ["a".to_owned(), "b".to_owned()];
         let picture = serde_json::json!({"operation":"layout","step":{"op":"picture"}});
         assert!(workbook("table.change", &two, &picture).is_some());
         assert!(workbook("table.history", &two, &picture).is_none());
+        assert!(workbook("table.change", &two, &serde_json::json!({"operation":"earlier"})).is_some());
+        assert!(workbook("table.change", &two, &serde_json::json!({"operation":"putBack"})).is_none());
         assert!(workbook("table.change", &two, &serde_json::json!({"step":{"op":"chart"}})).is_none());
         assert!(workbook("table.open", &two[..1], &serde_json::json!({})).is_some());
     }
@@ -288,9 +294,9 @@ impl Broker {
             publish(tmp, dir, name, conflict, &guards)?;
             self.history.add(std::slice::from_ref(to), Visit::Saved);
             self.sheet_kept_follow(&file.path, to);
-            if replace {
-                val["file"] = serde_json::json!(self.add(vec![to.clone()]).pop());
-            }
+            // The page opens or checks the new file by its handle. It never learns where it is.
+            let saved = self.add(vec![to.clone()]).pop();
+            val[if replace { "file" } else { "copy" }] = serde_json::json!(saved);
             Ok(Reply::Json(val))
         };
         let result = perform();

@@ -211,9 +211,14 @@ const actions = [
 const external = computed(() => drive.value?.externalDrive && props.tasks.some((t) => t.id === 'archive'));
 const remainingTasks = computed(() => props.tasks.filter((t) => !external.value || t.id !== 'archive'));
 const downloads = computed(() => drive.value?.rows.find((row) => row.name === 'Downloads'));
+let guided: string | undefined;
 watch(
-  () => props.context.guidedTask,
-  (id) => {
+  [() => props.context.guidedTask, () => props.context.visible],
+  ([id, shown]) => {
+    // Coming back to the same task, or to none, must not undo what the person opened since.
+    if (!shown && !id) guided = undefined;
+    if (!shown || id === guided) return;
+    guided = id;
     if (id === 'hidden') {
       mode.value = undefined;
       reveal();
@@ -244,9 +249,11 @@ const last = computed(() => {
 watch(drive, (_, previous) => {
   fileSelection.value = 0;
   if (previous?.space?.continuing && facts.value && !facts.value.continuing) return;
-  if (!props.context.visible) showUnknown.value = false;
-  section.value = '';
-  selected.value = '';
+  if (!props.context.visible && !drive.value) showUnknown.value = false;
+  // A newer reading of the same places keeps the area that is open.
+  const open = drive.value?.rows.find((row) => row.name === section.value);
+  if (!open) section.value = '';
+  if (!(open?.breakdown ?? drive.value?.rows)?.some((row) => row.name === selected.value)) selected.value = '';
   if (drive.value && controls?.personal === personal.value && !!controls?.libraries === libraries.value) prior.value = previous;
   else prior.value = null;
   personal.value = !!controls?.personal;
@@ -267,6 +274,7 @@ watch(
       !savingSettings.value &&
       controls &&
       !controls.mapping &&
+      !controls.queued &&
       (!controls.mappedAt || Date.now() - controls.mappedAt > 60_000)
     )
       void controls.mapDrive();
@@ -357,7 +365,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           To explain hidden space, Computer Care checks names and sizes in your home folder and looks for apps on connected
           drives.
         </p>
-        <p>It does not read file contents. Nothing leaves this computer or changes without you.</p>
+        <p>It does not read file contents. It changes nothing without you.</p>
         <div class="scope-buttons">
           <button
             type="button"
@@ -611,7 +619,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
             <span v-if="target">{{
               remaining ? bytes(remaining) + ' to reach your goal.' : 'Selected sizes reach your goal.'
             }}</span>
-            <small v-if="amount">Moving to Safety Net keeps the space in use.</small>
+            <small v-if="amount">Moving to Recovery keeps the space in use.</small>
           </div>
           <progress
             v-if="target"
@@ -652,7 +660,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           Local snapshots
         </button>
         <span v-if="trashIssue">{{ trashIssue }}</span>
-        <button v-if="controls?.mapping" @click="controls.stopMap()">Stop</button>
+        <button v-if="controls && (controls.mapping || controls.queued)" @click="controls.stopMap()">Stop</button>
         <button v-else-if="controls" @click="controls.mapDrive()">Recheck</button>
         <button v-if="active" data-testid="sc-choose-folder" :disabled="!context.visible || context.busy" @click="emit('choose')">
           {{ context.folder ? 'Change folder' : 'Another drive or folder' }}

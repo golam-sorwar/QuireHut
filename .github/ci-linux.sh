@@ -30,7 +30,7 @@ switch() {
     if [[ "$to" != "$from" ]] && answers "$to"; then
       echo "::notice::The package mirror $from is slow or does not answer. $to is used instead."
       sudo find "$etc" -type f \( -name apt-mirrors.txt -o -name '*.list' -o -name '*.sources' \) \
-        -exec sed -i -E "s#https?://${from//./\\.}/#http://$to/#g" {} +
+        -exec perl -pi -e "s#https?://${from//./\\.}/#http://$to/#g" {} +
       return
     fi
   done
@@ -38,8 +38,8 @@ switch() {
 }
 
 fetch() {
-  local names
-  mapfile -t names < "$packages"
+  local names=() name
+  while IFS= read -r name; do names+=("$name"); done < "$packages"
   sudo apt-get update && sudo apt-get install -y --no-install-recommends "${names[@]}"
 }
 

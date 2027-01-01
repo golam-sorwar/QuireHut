@@ -168,7 +168,7 @@ fn available_bytes(dir: &Path) -> Option<u64> {
         } else {
             s.f_bsize as u64
         };
-        return Some(s.f_bavail as u64 * block);
+        Some(s.f_bavail as u64 * block)
     }
     #[cfg(not(unix))]
     {
@@ -418,17 +418,14 @@ mod macos {
                 Some(&video_out),
             );
 
-            let codec_key = AVVideoCodecKey.ok_or_else(err).map_err(|e| {
+            let codec_key = AVVideoCodecKey.ok_or_else(err).inspect_err(|_| {
                 let _ = fs::remove_file(&out);
-                e
             })?;
-            let width_key = AVVideoWidthKey.ok_or_else(err).map_err(|e| {
+            let width_key = AVVideoWidthKey.ok_or_else(err).inspect_err(|_| {
                 let _ = fs::remove_file(&out);
-                e
             })?;
-            let height_key = AVVideoHeightKey.ok_or_else(err).map_err(|e| {
+            let height_key = AVVideoHeightKey.ok_or_else(err).inspect_err(|_| {
                 let _ = fs::remove_file(&out);
-                e
             })?;
             let (codec, width, height) = if deep {
                 (
@@ -445,7 +442,7 @@ mod macos {
             };
             let keys = [codec_key, width_key, height_key];
             let values: [&objc2::runtime::AnyObject; 3] = [
-                &*codec as &objc2::runtime::AnyObject,
+                codec as &objc2::runtime::AnyObject,
                 &*width as &objc2::runtime::AnyObject,
                 &*height as &objc2::runtime::AnyObject,
             ];

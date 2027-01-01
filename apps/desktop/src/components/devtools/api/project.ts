@@ -2,11 +2,12 @@ import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
 import { notify, settings, refreshHistory } from '@/lib/store';
+import { strayWords } from './checks';
 import { rememberMethods } from './covers';
 import { readDraft, writeDraft } from './draft';
-import { projectProblem, serializable, type Secrets } from './request';
+import { projectFormat, projectProblem, serializable, type Secrets } from './request';
 
-type Saved = { name?: string; handle?: string; changed?: boolean };
+type Saved = { name?: string; handle?: string; changed?: boolean; earlier?: string };
 
 export function projectFile(
   project: Ref<ApiProject>,
@@ -63,7 +64,7 @@ export function projectFile(
     const problem = projectProblem(project.value, known.value);
     if (problem) return tell(problem, leaving);
     kept();
-    void draft({ ...JSON.parse(file.value), format: 2 });
+    void draft({ ...JSON.parse(file.value), format: projectFormat });
   }
   function schedule() {
     clearTimeout(timer);
@@ -77,7 +78,7 @@ export function projectFile(
       const source = await readDraft();
       if (closed) return;
       if (source) {
-        if (projectProblem(source)) throw new Error();
+        if (projectProblem(source, [], true)) throw new Error();
         recovery.value = serializable(source);
       }
       ready = true;
@@ -109,7 +110,10 @@ export function projectFile(
     baseline.value = '';
     recovery.value = undefined;
     schedule();
-    status.value = 'Recovered unsaved work. Enter your secret values again and save the project.';
+    const stray = strayWords(project.value);
+    status.value =
+      'Recovered unsaved work. Enter your secret values again and save the project.' +
+      (stray ? ' ' + stray + '. See Checks.' : '');
   }
   let saving = false,
     again = false;
@@ -129,7 +133,7 @@ export function projectFile(
       failure.value = projectProblem(project.value, known.value);
       if (failure.value) return;
       const snapshot = file.value,
-        data: ApiProject = { ...JSON.parse(snapshot), format: 2 };
+        data: ApiProject = { ...JSON.parse(snapshot), format: projectFormat };
       let result: Saved;
       if (handle.value && !copy && !another) {
         result = (await call('apiStudio', { ask: { act: 'update', handle: handle.value, project: data } })) as Saved;
@@ -160,6 +164,7 @@ export function projectFile(
         if (file.value === snapshot) await draft(null);
       }
       status.value = copy ? 'Exported a copy without secret values.' : 'Project saved without secret values.';
+      if (result?.earlier) status.value += ' The file as it was before is kept beside it as ' + result.earlier + '.';
     } catch {
       failure.value = 'Could not save this project. Choose a new file name and keep the project under 4 MiB.';
     } finally {

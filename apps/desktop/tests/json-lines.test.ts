@@ -2,7 +2,14 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import JsonStudio from '@/components/studio/JsonStudio.vue';
 import { bytes, limit } from '@/lib/studio/document';
-import { lineCounter, sectionLimit, type LineChunk, type LineCounts } from '@/lib/studio/lines';
+import {
+  documentCounter,
+  lineCounter,
+  sectionLimit,
+  type DocumentCounts,
+  type LineChunk,
+  type LineCounts,
+} from '@/lib/studio/lines';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -13,8 +20,8 @@ const panel = '[aria-label="JSON Lines inspection"]';
 const open = 'button[aria-label="Open"]';
 class Processor {
   terminate = vi.fn();
-  count = lineCounter();
-  onmessage?: (event: { data: LineCounts }) => void;
+  constructor(readonly count: (chunk: LineChunk) => LineCounts | DocumentCounts = lineCounter()) {}
+  onmessage?: (event: { data: LineCounts | DocumentCounts }) => void;
   postMessage = vi.fn((chunk: LineChunk) => this.onmessage?.({ data: structuredClone(this.count(chunk)) }));
 }
 function render(worker = new Processor()) {
@@ -50,10 +57,13 @@ it('opens oversized JSON Lines in sections without replacing the current input',
   expect(call).toHaveBeenCalledWith('pickFiles', expect.objectContaining({ only: expect.arrayContaining(['jsonl', 'ndjson']) }));
   expect(call).toHaveBeenCalledWith('runTool', {
     kind: 'devtools.logPage',
-    params: { offset: 0, encoding: 'utf-8' },
+    params: { offset: 0, encoding: 'utf-8', raw: true, task: expect.any(String) },
     handles: [file.handle],
   });
-  expect(call).toHaveBeenLastCalledWith('runTool', expect.objectContaining({ params: { offset: 7, encoding: 'utf-8' } }));
+  expect(call).toHaveBeenLastCalledWith(
+    'runTool',
+    expect.objectContaining({ params: expect.objectContaining({ offset: 7, raw: true }) }),
+  );
   expect(w.get(panel).text()).toContain('2 lines checked · 1 accepted · 1 rejected');
   expect(w.get(panel).text()).toContain('Rejected lines: 2');
   await w.get(`${panel} button`).trigger('click');
@@ -61,7 +71,10 @@ it('opens oversized JSON Lines in sections without replacing the current input',
   reply({ ...first, next: 14 });
   await flushPromises();
   expect(worker.postMessage).toHaveBeenCalledOnce();
-  expect(call).toHaveBeenCalledTimes(3);
+  // The read that was under way is given up as well.
+  expect(call).toHaveBeenCalledTimes(4);
+  const { task } = call.mock.calls[2]![1].params;
+  expect(call).toHaveBeenLastCalledWith('runTool', { kind: 'devtools.cancel', params: { task }, handles: [] });
   expect(w.get(panel).text()).toContain('Cancelled. Counts are partial.');
   expect((input.element as HTMLTextAreaElement).value).toBe('{"keep":1}');
   w.unmount();
@@ -80,7 +93,7 @@ it('checks every row across a large UTF-8 stream and shows only the first 50 rej
   await w.get(open).trigger('click');
   await flushPromises();
   expect(call).toHaveBeenCalledTimes(53);
-  expect(worker.postMessage).toHaveBeenLastCalledWith({ section: 'null', last: true });
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ section: 'null', last: true, whole: false });
   expect(worker.terminate).toHaveBeenCalledOnce();
   const report = w.get(panel).text();
   expect(report).toContain('Inspection complete.');
@@ -136,7 +149,6 @@ it.each([
   [{ ...first, total: limit }, 'File changed'],
   [{ ...first, next: 0 }, 'Inspection stopped'],
   [{ code: 'inputChanged' }, 'File changed'],
-  [{ code: 'invalidRequest', detail: 'A log event exceeds 1 MiB.' }, 'Split long records'],
   [{ code: 'invalidRequest', detail: '/private/path' }, 'UTF-8 without NUL'],
   [{ code: 'io', detail: '/private/path' }, 'Inspection stopped'],
 ] as const)('stops safely on a bad section or native read error: %o', async (reply, message) => {
@@ -177,17 +189,43 @@ it('does not fall back to reading into the editor if the worker is unavailable o
   w.unmount();
 });
 
-it('keeps the editable path at the exact size boundary and never interprets ordinary JSON as lines', async () => {
-  for (const selected of [
-    { ...file, bytes: limit },
-    { ...file, name: 'normal.json' },
-  ]) {
-    const w = render();
-    call.mockResolvedValueOnce([selected]).mockResolvedValueOnce({ text: 'true' });
-    await w.get(open).trigger('click');
-    await flushPromises();
-    expect(call).toHaveBeenLastCalledWith('runTool', { kind: 'devtools.open', handles: [file.handle], params: {} });
-    expect(w.find(panel).exists()).toBe(false);
-    w.unmount();
-  }
+it('keeps the editable path at the exact size boundary', async () => {
+  const w = render();
+  call.mockResolvedValueOnce([{ ...file, bytes: limit }]).mockResolvedValueOnce({ text: 'true' });
+  await w.get(open).trigger('click');
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith('runTool', { kind: 'devtools.open', handles: [file.handle], params: {} });
+  expect(w.find('[aria-label$=" inspection"]').exists()).toBe(false);
+  w.unmount();
+});
+
+it('checks a large JSON file as one document and says where it breaks', async () => {
+  const worker = new Processor(documentCounter());
+  const w = render(worker);
+  call.mockResolvedValueOnce([{ ...file, name: 'normal.json' }]);
+  const text = '[{"id":1,"tags":["a"]},\n';
+  call.mockResolvedValueOnce({ text, next: sectionLimit, total: file.bytes });
+  call.mockResolvedValueOnce({ text: ' ', next: 2 * sectionLimit, total: file.bytes });
+  call.mockResolvedValueOnce({ text: '{"id":2},]', next: file.bytes, total: file.bytes });
+  await w.get(open).trigger('click');
+  await flushPromises();
+  expect(worker.postMessage).toHaveBeenCalledWith({ section: text, last: false, whole: true });
+  const report = w.get('[aria-label="JSON inspection"]').text();
+  expect(report).toContain('2 records · 2 objects · 2 lists');
+  expect(report).toContain('Line 2, column 11: Trailing comma or missing value. The rest was not checked.');
+  expect((w.get('#u01-input').element as HTMLTextAreaElement).value).toBe('');
+  w.unmount();
+});
+
+it('reads the same document whatever the place where its sections end', () => {
+  const text = '{"a":[1,-0.5e+3,true,null,"\\u00e9\\"q🌳"],\r\n"b":{},"c":[[]]}\n';
+  const read = (cut: number) => {
+    const count = documentCounter();
+    if (cut) count({ section: text.slice(0, cut), last: false });
+    return count({ section: text.slice(cut), last: true });
+  };
+  expect(read(0)).toEqual({ records: 1, values: 10, objects: 2, arrays: 3, depth: 3, line: 3, error: '' });
+  for (let cut = 1; cut < text.length; cut++) expect(read(cut), String(cut)).toEqual(read(0));
+  for (const bad of ['', '[1 2]', '{"a"}', '[1}', '01', 'tru', '"a\nb"', '[1]]', '['.repeat(257), '{,}', '["\\x"]'])
+    expect(documentCounter()({ section: bad, last: true }).error, bad).not.toBe('');
 });

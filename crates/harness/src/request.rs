@@ -84,7 +84,9 @@ pub(super) fn read(input: &mut impl BufRead, port: u16, token: Option<&str>) -> 
     let allowed = match path {
         "/call" | "/events" | "/take" => method == "POST" && (page || driver),
         // The page must never choose a native path, inject an event or read the shell log.
-        "/shell" | "/drop" | "/open" | "/quick-note" | "/clip" | "/log" => method == "POST" && driver,
+        "/shell" | "/drop" | "/open" | "/quick-note" | "/clip" | "/log" | "/copied-picture" => {
+            method == "POST" && driver
+        }
         // Media elements can omit Origin on same-origin range requests.
         p if p.starts_with("/ffmedia/") => method == "GET" && (site == Some("same-origin") || driver),
         _ => method == "GET",

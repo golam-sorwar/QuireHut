@@ -16,9 +16,13 @@ export function session(code: boolean) {
     stale = ref(false);
   let revision = 0,
     worker: Worker | undefined,
-    timer: ReturnType<typeof setTimeout> | undefined;
+    timer: ReturnType<typeof setTimeout> | undefined,
+    /** The conversion that a separate process works on. */
+    task = '';
   function cancel() {
     ++revision;
+    if (task) void invokeDevTool('devtools.cancel', { task }).catch(() => {});
+    task = '';
     worker?.terminate();
     worker = undefined;
     clearTimeout(timer);
@@ -64,12 +68,14 @@ export function session(code: boolean) {
     async function receive(r: Result) {
       if (!isCurrent()) return;
       if (!r.nativeConversion) return finish(r);
+      const own = (task = crypto.randomUUID());
       try {
         const conversion = await invokeDevTool<{ output: string; warnings: { detail: string }[] }>('devtools.convert', {
           text,
           from: o.from,
           to: o.to,
           root: o.root,
+          task: own,
         });
         if (!isCurrent()) return;
         r.output =
@@ -87,6 +93,8 @@ export function session(code: boolean) {
         r.output = '';
         r.error = e instanceof Error && !(e instanceof AppError) ? e.message : explain(asError(e)).title;
       }
+      // It has ended, so there is nothing left to stop.
+      task = '';
       finish(r);
     }
     function compute() {

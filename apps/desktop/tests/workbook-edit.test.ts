@@ -35,9 +35,38 @@ describe('Workbook changes', () => {
     const v = view(),
       e = createEditor(v);
     expect(() => e.paste('x\ty', 4, 1)).toThrow(/formula/i);
+    v.order = [1, 2, 3, 4];
     expect(() => e.paste('x\ty\tz', 2, 1)).toThrow(/fit/i);
+    expect(() => e.paste('x\ny', 4, 1)).toThrow(/fit/i);
+    v.order = null;
     expect(() => e.set(1, 2, 'X')).toThrow(/merged/i);
     expect(e.changes()).toEqual([]);
+  });
+  it('makes room for what is typed after the data, and takes it back with the change', () => {
+    const v = view(),
+      e = createEditor(v);
+    const size = () => [v.rows.length, v.columns.length];
+    const [rows, columns] = size() as [number, number];
+    expect(v.room.rows.length).toBeGreaterThanOrEqual(50);
+    expect(v.room.columns.length).toBeGreaterThanOrEqual(10);
+    e.set(rows + 1, 1, 'next');
+    expect(size()).toEqual([rows + 1, columns]);
+    e.paste('x\ty\n1\t2', rows + 3, columns + 1);
+    expect(size()).toEqual([rows + 4, columns + 2]);
+    expect(v.text(rows + 4, columns + 2)).toBe('2');
+    expect(e.changes()).toHaveLength(5);
+    e.undo();
+    expect(size()).toEqual([rows + 1, columns]);
+    e.undo();
+    expect(size()).toEqual([rows, columns]);
+    e.redo();
+    expect(size()).toEqual([rows + 1, columns]);
+    expect(v.text(rows + 1, 1)).toBe('next');
+    // A change that is refused adds nothing, and there is nothing to clear in empty cells.
+    expect(() => e.set(rows + 5, 1, 'a\u0001')).toThrow();
+    v.selection = { firstRow: rows + 3, lastRow: rows + 4, firstColumn: 1, lastColumn: 2 };
+    e.clear();
+    expect(size()).toEqual([rows + 1, columns]);
   });
   it('maps sorted row positions to their original addresses and keeps 200 undo steps', () => {
     const v = view(),

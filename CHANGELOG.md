@@ -1,8 +1,102 @@
 # Changelog
 
-## Unreleased · Work across studios
+## Unreleased
 
-- Put clips, pictures, sound and titles in order in the **Video editor**. Trim, split, add captions, choose a shape and export a new video. Transitions and captions are shown in the preview, but the exported file does not burn captions in and does not apply transitions yet.
+- Setup has a new look. On Windows, and in the setup window for Linux, the logo comes together at the start, and your files move in on the last page. It rests after two seconds and stays still if your system is set to show less motion. On a Mac, the window for dragging is a still picture, now sharp on Retina displays, and the same scene welcomes you once when you first open QuireHut.
+- The setup window for Linux shows how far the copy is.
+
+## 1.7.0 · Websites in Browser, as a Preview
+
+- When you save one letter per person on the same drive, an interruption no longer leaves an unfinished copy in the folder.
+- Open websites as they are in Browser, on Linux and on a Mac with macOS 14 or later. It is a Preview and starts off. Turn it on in **Settings → Manage Features**. On Windows and older Macs, Browser opens websites in your default browser.
+- Press Enter and the page opens. Before, each address and each link had to be confirmed first. Words that look like a password still ask before they go to a search engine.
+- Keep sign-ins in profiles, add more of them and erase one at a time. Private tabs share one session that ends with the last of them.
+- Browser remembers zoom for each site. History starts off in each profile. Record visits for this session or keep them on this device.
+- No website can reach your computer or your own network. This was checked on the finished programs for Linux and Mac with a page that tries many ways.
+- Save several files at once to your Downloads folder. A taken name gets a number.
+- On Linux, PDF links download the file and full-screen video hides the toolbar. On a Mac, right-click a link or image to download it when the page offers that choice.
+- Answer questions of a page, allow or refuse your location and notifications for each request, use sign-in windows, print, and choose files for a website. Camera and microphone stay blocked.
+- See at once why a page did not load, with the name of the site.
+- Send the text of the page you see to Markdown Studio. Nothing is loaded again for it.
+- Browser asks before it closes a page with unsaved changes or a running download, also when you quit QuireHut.
+- More shortcuts in Browser, which also work while a website has the keyboard. On a Mac, bookmarks and history moved from ⌘H to ⌘Y, and ⌘H hides the window again.
+- On a Mac, press ⌘[ to go back or ⌘] to go forward. Browser also uses the system setting for swiping between pages.
+- Bookmarks, saved tabs and drafts stay. Only tabs you choose go to sleep.
+- Not yet possible: video calls, passkeys on a Mac and films with copy protection. Signing in to a Google account was not tried.
+- On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from the system. The download does not contain them. Browser says what is missing.
+
+## 1.6.0 · Clean up with a clear way back
+
+- Send cells to a note right after opening a spreadsheet. Before, this could stop with “Processing stopped unexpectedly” while QuireHut was still looking for unsaved work.
+- Computer Care: review and confirm a cleanup on one page. It says what would move, what stays and why, what you can undo and what needs the Trash. The result shows the free space measured before and after, apart from the size of the files.
+- Computer Care: caches of a closed Firefox, and of a Chrome that crashed, are offered again. This was checked on Linux. Profiles from Snap, Flatpak and other usual places on Linux are found too.
+- Computer Care: **Documents** with hundreds of folders no longer keeps projects in other places from being found. Build folders with up to 300,000 files are checked, and a folder that stays is named with the reason.
+- Computer Care: a check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay when you look at another tab. When four checks run, the next ones wait their turn and say so. **Stop** now also ends putting back, deleting and moving to Trash before the next file.
+- Computer Care: **Auto-release held caches** covers only what you move while it is on. Groups you moved earlier wait for you.
+- Compare large libraries for copies in parts, the largest files first, and go on with **Compare the next part**. Before, the search ended at its limit.
+- See phone backups and Xcode support files by device, with older ones marked. Nothing is removed.
+- See the other files of an app before you remove it. They stay until you choose.
+- **Safety Net** is now called **Recovery**. Your held files and settings are the same.
+
+## 1.5.0 · Safer hand-offs between the studios
+
+- Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
+- Save your own templates and reusable text. Change a paragraph style once for the whole document.
+- Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
+- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. A saved copy brings the results that your change affects up to date. In Excel files above 32 MB, that covers only the sheets you changed.
+- Count with the name of the sheet when a sheet and the workbook use the same name for different cells. Before, a new formula could show the result for the wrong cells until Excel counted again.
+- Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
+- Send work between the studios with one check of its size, and take it back with **Undo sending**.
+- Turn a scan into rows and cells, correct them beside the page, and send them as text, a table or a typed sheet.
+- Keep checks with their request, keep chosen API replies, save and repeat live conversations, listen to GraphQL subscriptions, test signed webhooks and make linked samples from an API description.
+- Keep exact 64-bit integers and unusual names in code made from JSON, in every language offered. Untyped long integers get a type that loses nothing, or a message where the language can't hold them.
+- Check JSON files above 2 MB in sections, with progress and **Cancel**. Cancel also ends a running conversion.
+- See tasks change within about two seconds after another program edits a note.
+- Copy a dropped file into the notebook, make one follow-up task per table row, and save the dated tasks of a note as a calendar file.
+- Restore a notebook backup after seeing what is new, the same or different, with one **Undo**. Backups can now include attachments, API projects and reminders. Choose between two versions left by a sync program.
+- Keep the recent files list right after renaming many files at once, also when files swap their names.
+- Duplicate a sheet together with the names, print area and repeated titles that belong to it. Before, a formula of the copy could lose its name or use the wrong cells.
+- Open the tabs of your last day again from Home. Nothing opens by itself.
+- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on.
+- Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
+- The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
+- Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
+- Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
+- Save a few pages of a very long PDF as a file that stricter PDF programs open too. Before, some of them refused it as damaged.
+- PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
+- Type below and beside the data of a spreadsheet. Before, Enter on the last row went back to the same cell and the next word replaced the one before.
+- Calculate formulas that a workbook has no results for, and say which ones stay empty and why.
+- Formulas compare and round numbers more like Excel. Results that a file already has stay as they are, unless your change affects them. Hiding, showing or folding rows updates subtotals that leave hidden rows out.
+- Keep numbers, dates, currency and TRUE or FALSE as such when an edited ODS file is saved. Before, they became text.
+- Letters from a list: a file that is already in the folder or ZIP counts only when it has the words of that person’s letter. Otherwise it stays as it is, and the row says **Not saved**.
+- **Change styles** no longer writes a second style into Word files that keep their styles under other names. Those styles are greyed out.
+- A Word file with very many or very large photos shows as many as fit, and a line says why another one isn’t shown. The saved copy keeps them all.
+- **Check the saved copy** also compares order, notes, links, comments, headers and picture settings, and says what it doesn’t check.
+- Clearing personal details removes every author of a Word file, and sizes such as 10.5 points stay exact in styles and templates.
+- Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
+- One download for each system: one Windows installer with everything included, one file for Linux, and one for each kind of Mac. The other files of a release are for updates and older installations.
+- Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
+- Command line: refuse `-` as the place for results. Before, a folder with that name was made.
+- Refreshing linked rows and going back keep days as days and numbers as numbers. Going back stops when rows were moved, instead of writing into other rows.
+- Putting cells back from an earlier file marks the cells that can’t come back and brings back the rest.
+- API Studio no longer saves a sign-in token as plain text in a project, draft or kept conversation. An older project that holds one still opens; move the token into a secret before you save it.
+- SQL for MySQL writes numbers as text when they are too long for a number column.
+- Copied files with long names open and are backed up. One unusual file in the notebook no longer stops a restore.
+- Clearing the recent list in Computer Care also clears the tabs of your last day, and **Undo clear** brings back both. A file removed from History disappears from Home at once.
+
+## 1.4.0 · Screen pictures, studios and Computer Care
+
+Everything since 1.3.2. Version 1.3.3 was never published, so its changes are here too.
+
+- Take a picture of an area or a whole screen from a still picture of it on Mac. Adjust the edges, type an exact size, take the same area again or copy a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the system picker stays the usual way.
+- Say so when a Mac has not allowed QuireHut to see the screen. Before, drawing an area ended without a picture and without a word.
+- Copy, save, mark, pin, read or discard a new picture from a small card. Choose its corner and how long it stays in **Settings → Capture**.
+- Mark a capture with arrows, shapes, text, numbers and covers and change the marks later. Every copy you save or share leaves out what is covered, and open pins and cards change at once.
+- Put a frame and background around a picture and keep up to 20 pictures pinned above other windows.
+- Give captures a title, tags and a star. Search them by title, tag, kind and date, and by the words in pictures when you turn that on.
+- Bring back a discarded capture for ten seconds. Let QuireHut clean up captures after 7, 30 or 90 days, after showing what will go.
+- Choose shortcuts for capturing from any program in **Settings → Shortcuts**. They are off until you choose them.
+- Keep recording when the Capture tab is closed, stop with the same shortcut that starts, see the sound level and keep area recordings smooth in the background. Scrolling capture says when a part doesn't fit.
 - When a typed request that names several steps cannot be fully understood, the search box says so beside the closest tools instead of staying quiet.
 - Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
 - Expand nested JSON lists in a reusable recipe. Check the row count after each step.
@@ -17,7 +111,6 @@
 - Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
 - Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
 - Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
-- Keep table rows together when a longer paragraph moves content below it in Flexible layout, or show a warning when there is not enough room.
 - See which mock route replied. Check selected live messages and save a report without message text or check values.
 - Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
 - Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.
@@ -50,12 +143,14 @@
 - Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
 - Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
 - In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Browser trials warn before closing a tab or window if Markdown Studio hasn’t confirmed an article is safe to recover. With recovery off, Studio keeps received text in memory. Save it before printing or exporting.
+- In private tabs, changes to reading width, line spacing, theme and search engine last only until the last private tab closes. Memory settings stay shared. Browser blocks more searches that resemble local computer names or sign-in details and avoids offering a later site when you go back to a sign-in.
+- Keep damaged tab and site lists intact and explain why a retry failed. Search open tabs without mixing normal and private results. In the Linux preview, fix reverse tab switching and shifted zoom keys, and recheck each download’s source before saving.
+- Reader Mode keeps table captions and leaves gaps for merged cells so later values stay under the right headings. Markdown Studio marks raised and lowered text instead of joining the numbers.
 - Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
 - Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
-
-## 1.3.3 · Keep earlier files and work across retries
-
 - Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Finish a move when you try again after stopping it just before an original was removed. Before, it could say the move was complete while that original was still there.
 - Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
 - If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
 - Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.

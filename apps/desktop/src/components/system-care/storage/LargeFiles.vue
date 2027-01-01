@@ -61,7 +61,20 @@ function reset() {
   pending.value = false;
   emit('selected', 0);
 }
-watch([() => controls?.drive, () => props.context.visible, () => props.context.tabId], reset, { flush: 'sync' });
+watch(() => props.context.tabId, reset, { flush: 'sync' });
+// A new reading numbers the files again and gives them new tokens. What was chosen stays chosen if it is there.
+watch(
+  files,
+  (next, previous) => {
+    const key = (file: { folder: string; name: string; logical: number }) =>
+      JSON.stringify([file.folder, file.name, file.logical]);
+    const kept = new Set(previous.filter((file) => selected.value.includes(file.id)).map(key));
+    version++;
+    pending.value = false;
+    selected.value = next.filter((file) => kept.has(key(file))).map((file) => file.id);
+  },
+  { flush: 'sync' },
+);
 watch(selected, () => {
   message.value = '';
   transferring.value = false;
@@ -89,6 +102,11 @@ async function useChosen(shrink: boolean) {
         );
     handles = picked.map((f) => f.handle).filter(Boolean);
     if (ticket !== version || !picked.length) return;
+    // Another tab is in front now. Opening a tool would take the person away from it.
+    if (!props.context.visible) {
+      message.value = 'Your files are still chosen. Try again.';
+      return;
+    }
     const remaining = [...chosen.value];
     for (const file of picked) {
       const index = remaining.findIndex((f) => f.name === file.name && f.logical === file.bytes);

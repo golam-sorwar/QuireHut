@@ -787,6 +787,9 @@ pub struct ApiProject {
     pub checks: Option<Vec<Vec<ApiCheck>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub conversations: Option<Vec<ApiConversation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub groups: Option<Vec<ApiFolder>>,
     pub name: String,
     pub environments: Vec<ApiEnvironment>,
@@ -839,6 +842,10 @@ pub struct ApiRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub timeout: Option<u16>,
+    /// Checks that belong to this request, since format 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checks: Option<Vec<ApiCheck>>,
     pub name: String,
     pub method: String,
     pub address: String,
@@ -885,6 +892,44 @@ pub struct ApiCheck {
     pub field: String,
     pub value: String,
 }
+
+/// A live conversation that a person chose to keep. It holds no secret values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiConversation {
+    pub name: String,
+    pub kind: ApiConversationKind,
+    pub address: String,
+    pub headers: Vec<ApiField>,
+    /// The GraphQL subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub variables: Option<String>,
+    pub messages: Vec<ApiConversationMessage>,
+    pub checks: Vec<ApiCheck>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ApiConversationKind {
+    Ws,
+    Sse,
+    Graphql,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiConversationMessage {
+    pub sent: bool,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[ts(export)]

@@ -63,7 +63,7 @@ function act(action: 'ignore' | 'all' | 'replace' | 'go') {
 </script>
 <template>
   <ModalDialog title="Check spelling" @close="emit('close')">
-    <p>Checks a short list of common English typos offline. This is not a full dictionary.</p>
+    <p>Checks a short list of common English typos on this computer. This is not a full dictionary.</p>
     <div role="status" aria-atomic="true">
       <p v-if="stale">The document or writing mode changed. Close and check again.</p>
       <template v-else-if="item">

@@ -59,6 +59,7 @@ export default async function documentRandom({ home, out, post }) {
     const { wordKeys } = await vite.ssrLoadModule('/src/words/keys.ts');
     const { paragraph, parts, tableBlock } = await vite.ssrLoadModule('/src/words/layout.ts');
     const { pieces } = await vite.ssrLoadModule('/src/words/runs.ts');
+    const { copyReport } = await vite.ssrLoadModule('/src/words/copied.ts');
 
     const { place, selection } = await vite.ssrLoadModule('/src/words/selection.ts');
     // Set only now: Vue looks for a real window while it loads.
@@ -252,6 +253,9 @@ d.save(sys.argv[1])`,
       const [again] = await dialog(file, { do: 'pickFiles', many: false });
       const saved = await read(again.handle);
       assert.deepEqual(saved.blocks.map(seen), e.blocks.value.map(seen), what);
+      // A copy that is right must not be called incomplete. What the writing took out itself is named too.
+      const left = copyReport(e.blocks.value, saved, original).left.filter((line) => !line.endsWith(' of the original'));
+      assert.deepEqual(left, [], what);
       const same = e.blocks.value.map((b, i) => (b.source !== undefined && b === original.blocks[b.source] ? [b.source, i] : null));
       jobs.push([file, same.filter(Boolean), what]);
     }
@@ -275,12 +279,17 @@ d.save(sys.argv[1])`,
       '-I',
       '-c',
       `import sys, json, zipfile, xml.etree.ElementTree as E
+from functools import lru_cache
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+# The copies share large style and theme parts. Reuse a successful parse only for identical bytes.
+@lru_cache(maxsize=32)
+def valid_xml(data):
+    E.fromstring(data)
 def children(path):
     with zipfile.ZipFile(path) as z:
         assert z.testzip() is None
         for name in z.namelist():
-            if name.endswith(('.xml', '.rels')): E.fromstring(z.read(name))
+            if name != 'word/document.xml' and name.endswith(('.xml', '.rels')): valid_xml(z.read(name))
         body = E.fromstring(z.read('word/document.xml')).find(W + 'body')
     skip = {W + 'sectPr', W + 'bookmarkStart', W + 'bookmarkEnd'}
     return [E.canonicalize(E.tostring(c)) for c in body if c.tag not in skip]

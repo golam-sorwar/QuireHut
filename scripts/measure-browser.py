@@ -4,7 +4,7 @@ Run with xdotool on PATH and 100% scaling. The default opens the normal
 toolbar and tests lazy tabs without making requests. --project checks two
 synthetic roles against a local server. Add --reset-session to exercise the
 trusted session reset controls. --draft verifies native leave warnings on a
-local project. --fixtures requires browser-fixtures. --links takes the
+local project. All of these and --fixtures need browser-fixtures. --links takes the
 JSON lines log of a running browser-fixture.py --https in a disposable
 network namespace. Use the isolated setup in that script at 100% scale.
 Transition times include X11 input delivery and native window-title observation.
@@ -12,7 +12,16 @@ Neither the readiness handshake nor a title change measures time to first paint.
 Output is JSON lines. A cycle includes a full restart. Examples:
 
     python3 scripts/measure-browser.py target/debug/QuireHut --build debug --cycles 30
-    python3 scripts/measure-browser.py target/debug/QuireHut --build debug --whole-app --samples 60
+    python3 scripts/measure-browser.py target/debug/QuireHut --build debug --whole-app --settle 15 --samples 60
+    python3 scripts/measure-browser.py installed/bin/QuireHut --footprint trial.deb installed
+
+--footprint only counts logical bytes in a separate installer and a dedicated
+installation tree. It skips symbolic links, counts hard links once and does
+not launch the binary or verify that it came from the installer.
+--settle waits before each sample series. CPU is time-weighted over stable
+processes. write_bytes is Linux storage accounting over that interval, not
+application bytes or a trace. Short-lived processes may escape observation.
+Use --each to check every exit at 5, 30 and 60 seconds, not just the last.
 
 Use a matching checkout and a local browser-reader or project-preview trial.
 Public release packages keep Browser off and cannot supply these measurements.
@@ -22,9 +31,9 @@ not certify the native runtime gate. For --whole-app use a private desktop
 session with no running instance and external networking blocked. Follow the
 prompts on stderr. Each cycle uses a fresh disabled profile. Enabled samples
 require the explicit opt-in stamp written by Manage Features.
-Return to Home between changes. The helper
-subtree is included in whole-app totals, not an incremental cost. Only observed
-descendants can be attributed; detached processes can outlive their parent.
+Return to Home between changes. The helper subtree is included in whole-app
+totals. Later whole-app PSS deltas use the same cycle's enabled-but-closed
+reading, not the subtree size. Unattributed orphans invalidate cleanup.
 The app owns the readiness pipe, so its helper handshake is not timed here.
 """
 import argparse
@@ -34,6 +43,7 @@ import os
 import platform
 import select
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -71,14 +81,22 @@ def tree():
     return result
 
 
-def pss(pid):
+def counter(pid, file, label):
     try:
-        for line in Path("/proc", str(pid), "smaps_rollup").read_text().splitlines():
-            if line.startswith("Pss:"):
+        for line in Path("/proc", str(pid), file).read_text().splitlines():
+            if line.startswith(label):
                 return int(line.split()[1])
-    except (PermissionError, ProcessLookupError, FileNotFoundError):
+    except (OSError, IndexError, ValueError):
         pass
     return None
+
+
+def pss(pid):
+    return counter(pid, "smaps_rollup", "Pss:")
+
+
+def write_bytes(pid):
+    return counter(pid, "io", "write_bytes:")
 
 
 def descendants(snapshot, tracked):
@@ -90,6 +108,14 @@ def descendants(snapshot, tracked):
             tracked.add(key)
         if key in tracked:
             parents.add(key[0])
+
+
+def outside_desktop(snapshot, app_pid):
+    desktop = {key for key in snapshot if key[0] == app_pid}
+    if not desktop:
+        raise RuntimeError("Desktop exited during measurement")
+    descendants(snapshot, desktop)
+    return snapshot.keys() - desktop
 
 
 def helper_tree(snapshot, app_pid):
@@ -106,54 +132,107 @@ def helper_tree(snapshot, app_pid):
     return helpers
 
 
-def measure(cycle, stage, samples, app_pid=None):
+def check_feature(registry, stage):
+    expected = "disabled" if stage in ("never-enabled", "disabled-after-use") else "ready"
+    with registry.open("rb") as file:
+        choices = json.loads(file.read(512))
+    if (not isinstance(choices, dict) or choices.get("schema") != 1
+            or not isinstance(choices.get("version"), str) or not choices["version"]
+            or choices.get("browser") not in ("ready", "disabled")):
+        raise RuntimeError(f"Expected Browser to be {expected} for {stage}: invalid feature settings")
+    state = choices["browser"]
+    if state != expected:
+        raise RuntimeError(f"Expected Browser to be {expected} for {stage}")
+
+
+def measure(cycle, stage, samples, app_pid=None, *, settle=0, baseline=None, helper_pid=None, registry=None):
+    active_root = None
+
+    def snapshot():
+        # A lifecycle violation is not ordinary churn: a retry could hide a
+        # Browser that appeared briefly while it was supposed to be closed.
+        nonlocal active_root
+        if registry is not None:
+            check_feature(registry, stage)
+        observed = tree()
+        if helper_pid is not None and not any(pid == helper_pid for pid, _ in observed):
+            raise RuntimeError(f"Browser exited while measuring {stage}")
+        helpers = helper_tree(observed, app_pid) if app_pid else set()
+        if app_pid and (outside_desktop(observed, app_pid) or bool(helpers) != (stage == "active")):
+            raise RuntimeError(f"Unexpected desktop or Browser process state for {stage}")
+        if helpers:
+            roots = [key for key in helpers if observed[key][2] == app_pid]
+            if len(roots) != 1 or (active_root is not None and roots[0] != active_root):
+                raise RuntimeError("Expected the same Browser throughout the active sample")
+            active_root = roots[0]
+        return observed, helpers
+
     # Reject samples spanning process churn instead of silently counting only
     # the processes that survived the sampling interval.
+    if settle:
+        snapshot()
+        sleep(settle)
     cpu = []
-    before = tree()
+    intervals = []
+    before, _ = snapshot()
     start = monotonic()
-    for _ in range(samples + 4):
+    for attempt in range(samples + 4):
+        if not cpu:
+            initial = {key: (pss(key[0]), write_bytes(key[0])) for key in before}
         sleep(1)
-        after = tree()
+        after, helpers = snapshot()
         end = monotonic()
         if before and before.keys() == after.keys() and all(before[p][2] == after[p][2] for p in after):
             scale = 100 / os.sysconf("SC_CLK_TCK") / (end - start)
+            intervals.append(end - start)
             cpu.append({p: scale * (after[p][1] - before[p][1]) for p in after})
             if len(cpu) == samples:
                 break
         else:
             cpu.clear()
+            intervals.clear()
         before, start = after, end
     else:
         raise RuntimeError(f"No stable process tree for {stage}")
-    processes = {key: {"pid": key[0], "name": name, "pss_kib": pss(key[0]),
-                       "cpu_percent_one_core": [round(row[key], 3) for row in cpu]}
-                 for key, (name, _, _) in after.items()}
-    helpers = helper_tree(after, app_pid) if app_pid else set()
-    final = tree()
-    if final.keys() != after.keys() or any(final[p][2] != after[p][2] for p in after):
+    processes = {}
+    for key, (name, _, _) in after.items():
+        size, previous = initial[key]
+        current = write_bytes(key[0])
+        written = None if previous is None or current is None or current < previous else current - previous
+        processes[key] = dict(pid=key[0], name=name, start_pss_kib=size, pss_kib=pss(key[0]), write_bytes=written,
+                              cpu_percent_one_core=[round(row[key], 3) for row in cpu])
+    final, final_helpers = snapshot()
+    if final_helpers != helpers or final.keys() != after.keys() or any(final[p][2] != after[p][2] for p in after):
         raise RuntimeError(f"Process tree changed while measuring {stage}")
 
     def totals(keys):
-        sizes = [processes[key]["pss_kib"] for key in keys]
-        return dict(cpu_percent_one_core=[round(sum(row[k] for k in keys), 3) for row in cpu],
-                    total_pss_kib=None if None in sizes else sum(sizes))
+        def total(field):
+            values = [processes[key][field] for key in keys]
+            return None if None in values else sum(values)
+
+        first, last = total("start_pss_kib"), total("pss_kib")
+        rates = [sum(row[k] for k in keys) for row in cpu]
+        mean = sum(rate * seconds for rate, seconds in zip(rates, intervals)) / sum(intervals)
+        return dict(cpu_percent_one_core=[round(rate, 3) for rate in rates], mean_cpu_percent_one_core=round(mean, 3),
+                    start_pss_kib=first, total_pss_kib=last, write_bytes=total("write_bytes"),
+                    pss_change_kib=None if first is None or last is None else last - first)
 
     details = {}
+    total = totals(processes)
     if app_pid:
-        if not any(pid == app_pid for pid, _ in after) or bool(helpers) != (stage == "active"):
-            raise RuntimeError(f"Unexpected desktop or Browser process state for {stage}")
-        if helpers:
-            roots = [key[0] for key in helpers if after[key][2] == app_pid]
-            if len(roots) != 1 or not visible_window(roots[0], "QuireHut Browser · New tab · 0 loaded · 0 unloaded"):
-                raise RuntimeError("Expected one visible Browser with a blank tab")
+        if active_root and not visible_window(active_root[0], BLANK):
+            raise RuntimeError("Expected one visible Browser with a blank tab")
+        if not active_root and not visible_window(app_pid, "QuireHut"):
+            raise RuntimeError("Expected a visible desktop while Browser is closed")
         details = dict(scope="whole-app", helper_pids=sorted(pid for pid, _ in helpers),
                        helper_subtree=totals(helpers) if helpers else None)
-    total = totals(processes)
-    report(cycle=cycle, stage=stage, processes=list(processes.values()), **details, **total)
-    if total["total_pss_kib"] is None:
+        if baseline is not None and total["total_pss_kib"] is not None:
+            details["pss_vs_enabled_closed_kib"] = total["total_pss_kib"] - baseline
+    report(cycle=cycle, stage=stage, processes=list(processes.values()), settle_seconds=settle,
+           sample_seconds=[round(t, 6) for t in intervals], discarded_samples=attempt + 1 - samples, **details, **total)
+    if total["pss_change_kib"] is None:
         raise RuntimeError("Incomplete PSS. Check access to /proc/*/smaps_rollup.")
-    return helpers
+    return helpers, total["total_pss_kib"]
 
 
 def x(*args, search=False):
@@ -168,8 +247,13 @@ def visible_window(pid, title):
     return window if window.isdigit() else None
 
 
+# Only browser-fixtures builds count the pages in the title.
+BLANK = "(QuireHut Browser · New tab · 0 loaded · 0 unloaded|New tab · QuireHut Browser)"
+
+
 def check_window(process, page, count, unloaded=0):
-    title = f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
+    title = BLANK if (page, count, unloaded) == ("New tab", 0, 0) else \
+        f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
     deadline = monotonic() + 10
     while monotonic() < deadline:
         if process.poll() is not None:
@@ -181,7 +265,7 @@ def check_window(process, page, count, unloaded=0):
     raise RuntimeError(f"Did not observe {page}, {count} loaded, {unloaded} unloaded")
 
 
-def check_exit(cycle, delays, scope="standalone-helper", tracked=None):
+def check_exit(cycle, delays, scope="standalone-helper", tracked=None, app_pid=None):
     start = monotonic()
     survivors = False
     for delay in delays:
@@ -194,16 +278,25 @@ def check_exit(cycle, delays, scope="standalone-helper", tracked=None):
                         break
                 except ChildProcessError:
                     break
-        left = [{"pid": key[0], "name": name} for key, (name, _, _) in tree().items()
+        snapshot = tree()
+        unknown = set()
+        if tracked is not None:
+            # A new Browser or a child adopted between polls need not share
+            # any PID with the last observed Browser tree.
+            tracked.update(helper_tree(snapshot, app_pid))
+            descendants(snapshot, tracked)
+            unknown = outside_desktop(snapshot, app_pid) - tracked
+        left = [{"pid": key[0], "name": name} for key, (name, _, _) in snapshot.items()
                 if tracked is None or key in tracked]
         report(scope=scope, cycle=cycle, stage="closed" if tracked is None else "helper-cleanup",
-               seconds=round(monotonic() - start, 3), remaining=left)
-        survivors |= bool(left)
+               requested_seconds=delay, seconds=round(monotonic() - start, 3), remaining=left,
+               unattributed=[{"pid": key[0], "name": snapshot[key][0]} for key in sorted(unknown)])
+        survivors |= bool(left or unknown)
     if survivors:
         raise RuntimeError("Descendants survived shutdown at a cleanup check")
 
 
-def production_check(process, window, cycle, samples):
+def production_check(process, window, cycle, sample):
     """Prove the toolbar handles input, including a return to the correct neighbour."""
     def transition(key, page):
         begin = monotonic()
@@ -218,12 +311,11 @@ def production_check(process, window, cycle, samples):
     private = transition("ctrl+2", "Private tab")
     report(cycle=cycle, stage="switch", open_private_ms=opened,
            to_regular_ms=regular, to_private_ms=private)
-    measure(cycle, "two-blank-tabs", samples)
+    sample("two-blank-tabs")
     transition("ctrl+t", "New tab")
     recovered = transition("ctrl+w", "Private tab")
     transition("ctrl+w", "New tab")
-    x("mousemove", "--window", window, "950", "84", "click", "1")
-    check_window(process, "Resources", 0)
+    transition("ctrl+shift+a", "Resources")
     transition("Escape", "New tab")
     report(cycle=cycle, stage="return-to-neighbour", recovered_ms=recovered)
     # A full-height new tab must not turn its previous height into a minimum.
@@ -533,22 +625,15 @@ def whole_app(options, cycle, env, delays):
     registry = trial_profile(env["HOME"])
     start = monotonic()
     process = subprocess.Popen([options.executable], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env=env)
+    baseline = None
 
-    def sample(stage, instruction, expected):
+    def sample(stage, instruction):
         print(f"{instruction} Press Enter here when ready.", file=sys.stderr, flush=True)
         input()
-        with registry.open("rb") as file:
-            choices = json.loads(file.read(512))
-        if (not isinstance(choices, dict) or choices.get("schema") != 1
-                or not isinstance(choices.get("version"), str) or not choices["version"]
-                or choices.get("browser") not in ("ready", "disabled")):
-            raise RuntimeError(f"Expected Browser to be {expected} for {stage}: invalid feature settings")
-        state = choices["browser"] if choices["version"].endswith("+browser-opt-in") else "disabled"
-        if state != expected:
-            raise RuntimeError(f"Expected Browser to be {expected} for {stage}")
         if process.poll() is not None:
             raise RuntimeError("Desktop exited before sampling")
-        return measure(cycle, stage, options.samples, process.pid)
+        return measure(cycle, stage, options.samples, process.pid, settle=options.settle,
+                       baseline=baseline, registry=registry)
 
     try:
         while not visible_window(process.pid, "QuireHut"):
@@ -558,9 +643,9 @@ def whole_app(options, cycle, env, delays):
         report(scope="whole-app", cycle=cycle, stage="desktop-window", controls_ready_ms=None,
                visible_title_ms=round((monotonic() - start) * 1000), first_paint_ms=None,
                profile="seeded-disabled")
-        sample("never-enabled", "Wait for Home. Leave Browser disabled.", "disabled")
-        sample("enabled-but-closed", "Enable Browser in Manage Features. Return to Home without opening it.", "ready")
-        tracked = sample("active", "Open Browser and leave the new tab blank.", "ready")
+        sample("never-enabled", "Wait for Home. Leave Browser disabled.")
+        _, baseline = sample("enabled-but-closed", "Enable Browser in Manage Features. Return to Home without opening it.")
+        tracked, _ = sample("active", "Open Browser and leave the new tab blank.")
         print("Close only Browser now. Waiting for its process to exit.", file=sys.stderr, flush=True)
         deadline = monotonic() + 120
         while True:
@@ -573,9 +658,9 @@ def whole_app(options, cycle, env, delays):
             if monotonic() > deadline:
                 raise RuntimeError("Browser did not exit")
             sleep(0.05)
-        check_exit(cycle, delays, "whole-app", tracked)
-        sample("closed-again", "Return to Home. Leave Browser enabled.", "ready")
-        sample("disabled-after-use", "Disable Browser in Manage Features and return to Home.", "disabled")
+        check_exit(cycle, delays, "whole-app", tracked, process.pid)
+        sample("closed-again", "Return to Home. Leave Browser enabled.")
+        sample("disabled-after-use", "Disable Browser in Manage Features and return to Home.")
         print("Quit QuireHut now.", file=sys.stderr, flush=True)
         if process.wait(timeout=120):
             raise RuntimeError(f"Desktop exited with {process.returncode}")
@@ -608,6 +693,10 @@ def run(options, cycle, home):
     start = monotonic()
     process = subprocess.Popen([options.executable, "--offline-browser"], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, env=env)
+
+    def sample(stage):
+        measure(cycle, stage, options.samples, settle=options.settle, helper_pid=process.pid)
+
     try:
         process.stdin.write(b"quirehut-browser-v1\n")
         process.stdin.flush()
@@ -619,14 +708,14 @@ def run(options, cycle, home):
         report(cycle=cycle, stage="controls", startup_ms=controls, controls_ready_ms=controls, first_paint_ms=None,
                visible_title_ms=round((monotonic() - start) * 1000))
         x("windowfocus", "--sync", window)
-        measure(cycle, "blank", options.samples)
+        sample("blank")
 
         if options.links:
             link_check(process, window, cycle, options.links)
-            measure(cycle, "four-web-sessions", options.samples)
+            sample("four-web-sessions")
         elif options.project or options.draft:
             project_check(process, window, cycle, options.reset_session, options.draft)
-            measure(cycle, "after-draft" if options.draft else "two-project-sessions", options.samples)
+            sample("after-draft" if options.draft else "two-project-sessions")
         elif options.fixtures:
             def open_tab(page, count):
                 x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+a")
@@ -640,18 +729,18 @@ def run(options, cycle, home):
             open_tab("Student", 2)
             open_tab("Guide", 3)
             open_tab("Admin", 3)
-            measure(cycle, "two-roles-and-guide", options.samples)
-            x("mousemove", "--window", window, "950", "84", "click", "1")
+            sample("two-roles-and-guide")
+            x("key", "ctrl+shift+a")
             check_window(process, "Resources", 3)
             x("key", "alt+u")
             check_window(process, "Resources", 2, 1)
             x("key", "Escape")
             check_window(process, "Admin", 2, 1)
-            measure(cycle, "guide-unloaded", options.samples)
+            sample("guide-unloaded")
             report(cycle=cycle, stage="restore", view_created_ms=open_tab("Guide", 3))
-            measure(cycle, "guide-restored", options.samples)
+            sample("guide-restored")
 
-            # A blank reader has no selected page. Panel commands must not
+            # A blank tab has no selected page. Panel commands must not
             # implicitly select a page, dismiss the panel or reopen it on Escape.
             x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+t")
             check_window(process, "New tab", 3)
@@ -659,7 +748,7 @@ def run(options, cycle, home):
             check_window(process, "Library", 3)
             x("key", "Escape")
             check_window(process, "New tab", 3)
-            x("mousemove", "--window", window, "950", "84", "click", "1")
+            x("key", "ctrl+shift+a")
             check_window(process, "Resources", 3)
             x("key", "alt+u")
             check_window(process, "Resources", 2, 1)
@@ -667,7 +756,7 @@ def run(options, cycle, home):
             check_window(process, "New tab", 2, 1)
             report(cycle=cycle, stage="blank-tab-panels")
         else:
-            production_check(process, window, cycle, options.samples)
+            production_check(process, window, cycle, sample)
 
         def reply(deadline):
             # Read exactly one short frame. A buffered readline can hide the
@@ -735,9 +824,34 @@ def browser_build_info(options):
         raise RuntimeError("A local Browser trial is not release or packaged evidence. Public packages keep Browser off.")
     if (options.project or options.draft or options.links) and info["mode"] != "live":
         raise RuntimeError("This workflow needs a local project-preview trial.")
-    if options.fixtures and not features["browser-fixtures"]:
-        raise RuntimeError("--fixtures needs a local browser-fixtures trial.")
+    if (options.fixtures or options.project or options.draft or options.links) and not features["browser-fixtures"]:
+        raise RuntimeError("This workflow reads the number of pages in the window title. Build with browser-fixtures too.")
     return info
+
+
+def footprint(executable, installer, root):
+    root = root.resolve(strict=True)
+    installer = installer.resolve(strict=True)
+    if not executable.is_file() or root not in executable.parents:
+        raise ValueError("Expected the installed executable inside the installation directory.")
+    if not installer.is_file() or root in installer.parents:
+        raise ValueError("Expected a separate installer file outside the installation directory.")
+    seen = set()
+    size = 0
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            entry = path.lstat()
+            key = entry.st_dev, entry.st_ino
+            if key in seen:
+                continue
+            seen.add(key)
+            if stat.S_ISDIR(entry.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(entry.st_mode):
+                size += entry.st_size
+    report(scope="files", stage="footprint", package_evidence=False, executable_bytes=executable.stat().st_size,
+           installer_bytes=installer.stat().st_size, installed_bytes=size)
 
 
 def main():
@@ -746,6 +860,8 @@ def main():
     parser.add_argument("--build", choices=("debug", "release", "packaged"),
                         help="Operator label only, not proof. Public release/packaged Browser measurements are unavailable.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--footprint", type=Path, nargs=2, metavar=("INSTALLER", "INSTALLED_ROOT"),
+                      help="Measure files only, without launching the installed executable")
     mode.add_argument("--whole-app", action="store_true", help="Guide an operator through five desktop Browser states")
     mode.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
     mode.add_argument("--links", type=Path, help="Read the isolated HTTPS fixture log during native link tests")
@@ -753,13 +869,21 @@ def main():
     mode.add_argument("--fixtures", action="store_true", help="Exercise the browser-fixtures build's practice tabs")
     parser.add_argument("--reset-session", action="store_true", help="Test cancellation and reset in --project")
     parser.add_argument("--cycles", type=int, default=1)
+    parser.add_argument("--settle", type=int, default=0, help="Seconds to wait before sampling each stage (default: 0)")
     parser.add_argument("--samples", type=int, default=1, help="One-second CPU samples per stage")
     parser.add_argument("--after", nargs="+", type=int, default=[5, 30, 60], help="Seconds after helper and app exit")
     parser.add_argument("--each", action="store_true", help="Use full cooldown after every cycle")
     args = parser.parse_args()
     if args.reset_session and not args.project:
         parser.error("--reset-session needs --project")
-    args.executable = args.executable.resolve(strict=True)
+    try:
+        args.executable = args.executable.resolve(strict=True)
+        if args.footprint:
+            return footprint(args.executable, *args.footprint)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if args.settle < 0:
+        parser.error("Settling time cannot be negative.")
     if args.cycles < 1 or args.samples < 1 or args.after != sorted(set(args.after)) or args.after[0] < 1:
         parser.error("Use positive counts and increasing cooldown times.")
     if platform.system() != "Linux" or not shutil.which("xdotool") or not os.environ.get("DISPLAY"):
@@ -778,7 +902,7 @@ def main():
            measured_build="local-trial", package_evidence=False, browser_build_info=info,
            executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
            fixtures=args.fixtures, draft=args.draft, links=bool(args.links), reset=args.reset_session,
-           samples=args.samples, after=args.after, each=args.each)
+           samples=args.samples, settle_seconds=args.settle, after=args.after, each=args.each)
     with TemporaryDirectory(prefix="qh-benchmark-") as home:
         for cycle in range(1, args.cycles + 1):
             try:

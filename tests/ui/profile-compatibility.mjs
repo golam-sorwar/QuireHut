@@ -135,7 +135,8 @@ export async function checkProfiles(app) {
     await crash();
     await visit();
     await past.getByRole('button', { name: /^Visits\.csv/ }).click();
-    await pane.locator('[role="grid"][aria-rowcount="5"]').waitFor();
+    // Without a filter 50 empty rows follow the data.
+    await pane.locator('[role="grid"][aria-rowcount="55"]').waitFor();
     await menu(name);
     await pane.locator('[role="grid"][aria-rowcount="4"]').waitFor();
     const cells = pane.getByRole('gridcell');
@@ -143,7 +144,8 @@ export async function checkProfiles(app) {
       .filter({ hasText: /^Rome$/ })
       .nth(1)
       .waitFor();
-    assert.deepEqual(await cells.allTextContents(), ['City', 'Guests', 'Rome', '4', 'Rome', '1']);
+    // The empty columns after the data say nothing.
+    assert.deepEqual((await cells.allTextContents()).filter(Boolean), ['City', 'Guests', 'Rome', '4', 'Rome', '1']);
     await pane.getByText('1.234,56 · 15.03.2024', { exact: true }).waitFor();
   };
   const rename = async (name) => {
@@ -153,9 +155,10 @@ export async function checkProfiles(app) {
   };
   restore();
   await reopen('Only Rome');
-  const expectedHistory = { enabled: true, saved: true, entries: [{ ...reply, outcome: 'answered' }] };
+  const expectedHistory = { enabled: true, saved: true, answers: false, entries: [{ ...reply, outcome: 'answered' }] };
   assert.deepEqual(await history(), expectedHistory);
-  assert.deepEqual(await post('/call', { do: 'apiStudio', ask: { act: 'recover' } }), project);
+  // Work of an earlier version gets the new format when it is read. Everything in it stays.
+  assert.deepEqual(await post('/call', { do: 'apiStudio', ask: { act: 'recover' } }), { ...project, format: 3 });
   const { notes } = await post('/call', { do: 'notebook', ask: { act: 'list' } });
   assert.deepEqual(
     notes.map((n) => n.id),
@@ -188,7 +191,7 @@ export async function checkProfiles(app) {
   const unknown = JSON.stringify([{ ...reply, extension: ['unrecognised'] }]);
   writeFileSync(legacy, unknown);
   await crash();
-  assert.deepEqual(await history(), { enabled: true, saved: false, entries: [] });
+  assert.deepEqual(await history(), { enabled: true, saved: false, answers: false, entries: [] });
   assert.equal(readFileSync(legacy, 'utf8'), unknown);
   assert.equal(readFileSync(kept, 'utf8'), ambiguous);
 
@@ -213,7 +216,7 @@ export async function checkProfiles(app) {
   await past.getByText('Nothing here yet').waitFor();
   await crash();
   assert.deepEqual(await post('/call', { do: 'history' }), []);
-  assert.deepEqual(await history(), { enabled: true, saved: true, entries: [] });
+  assert.deepEqual(await history(), { enabled: true, saved: true, answers: false, entries: [] });
   assert.ok(!existsSync(kept) && !existsSync(legacy));
   unchanged();
 }

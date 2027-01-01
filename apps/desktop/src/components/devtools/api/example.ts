@@ -1,6 +1,8 @@
+import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { MockRoute } from '@/bindings/MockRoute';
+import { projectFormat } from './request';
 
 const products = [
   { id: 1, name: 'Notebook', price: 4.5, stock: 120 },
@@ -12,7 +14,15 @@ const text = (value: unknown) => JSON.stringify(value, null, 2);
 
 /** A small shop that answers on this computer, so that a first request works without anything else. */
 export function exampleProject(): ApiProject {
-  const request = (name: string, method: string, path: string, description: string, body = ''): ApiRequest => ({
+  const request = (
+    name: string,
+    method: string,
+    path: string,
+    description: string,
+    checks: ApiCheck[],
+    body = '',
+  ): ApiRequest => ({
+    checks,
     name,
     method,
     address: '{{base}}' + path,
@@ -32,32 +42,30 @@ export function exampleProject(): ApiProject {
     table: null,
   });
   return {
-    format: 2,
+    format: projectFormat,
     name: 'Example shop',
     environments: [{ name: 'Local', variables: [{ kind: 'plain', name: 'base', value: '' }] }],
     requests: [
-      request('List products', 'GET', '/products', 'Every product in the shop.'),
+      request('List products', 'GET', '/products', 'Every product in the shop.', [
+        { kind: 'status', field: '', value: '200' },
+        { kind: 'equals', field: '0.name', value: 'Notebook' },
+      ]),
       request(
         'Add a product',
         'POST',
         '/products',
         'Keeps the number of the new product for the next request.',
+        [
+          { kind: 'status', field: '', value: '201' },
+          { kind: 'capture', field: 'id', value: 'product' },
+        ],
         text({ name: added.name, price: added.price, stock: added.stock }),
       ),
-      request('Look up the new product', 'GET', '/products/{{product}}', 'Send “Add a product” first.'),
+      request('Look up the new product', 'GET', '/products/{{product}}', 'Send “Add a product” first.', [
+        { kind: 'equals', field: 'name', value: 'Ruler' },
+      ]),
     ],
     folders: [['Products'], ['Products'], ['Products']],
-    checks: [
-      [
-        { kind: 'status', field: '', value: '200' },
-        { kind: 'equals', field: '0.name', value: 'Notebook' },
-      ],
-      [
-        { kind: 'status', field: '', value: '201' },
-        { kind: 'capture', field: 'id', value: 'product' },
-      ],
-      [{ kind: 'equals', field: 'name', value: 'Ruler' }],
-    ],
     samples: { seed: 1, tables: [] },
     routes: [
       route('GET', '/products', 200, products),

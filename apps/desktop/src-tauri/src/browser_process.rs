@@ -176,7 +176,7 @@ pub fn dispatch() -> bool {
     if std::env::args_os().skip(1).ne([std::ffi::OsStr::new(SWITCH)]) {
         return false;
     }
-    if !crate::browser::reader_available() {
+    if !crate::browser::available() {
         return true;
     }
     let Some(root) = std::env::var_os("QUIREHUT_BROWSER_HOME").map(std::path::PathBuf::from) else {
@@ -225,6 +225,33 @@ fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
     }
 }
 
+/// Where this computer keeps its own WebKitGTK. The copy inside an AppImage cannot start the sandbox for websites,
+/// because it looks for the helpers and its own programs at relative paths.
+#[cfg(target_os = "linux")]
+fn system_engine() -> Option<&'static str> {
+    let folders = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"];
+    folders.into_iter().find(|folder| {
+        cfg!(feature = "project-preview") && std::path::Path::new(folder).join("libwebkit2gtk-4.1.so.0").exists()
+    })
+}
+
+/// The folders of this computer without those inside the AppImage. Browsers from Flatpak and Snap register in some
+/// of them, and "Open in default browser" has to find those.
+#[cfg(target_os = "linux")]
+fn system_data() -> std::ffi::OsString {
+    let inside = std::env::var_os("APPDIR").filter(|folder| !folder.is_empty());
+    let given = std::env::var_os("XDG_DATA_DIRS").unwrap_or_default();
+    let mut folders: Vec<_> = std::env::split_paths(&given)
+        .filter(|folder| folder.is_absolute() && !inside.as_ref().is_some_and(|inside| folder.starts_with(inside)))
+        .collect();
+    for usual in ["/usr/local/share", "/usr/share"] {
+        if !folders.iter().any(|folder| folder == std::path::Path::new(usual)) {
+            folders.push(usual.into());
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| "/usr/local/share:/usr/share".into())
+}
+
 struct Session {
     input: ChildStdin,
     child: Arc<Mutex<std::process::Child>>,
@@ -263,7 +290,6 @@ impl Session {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "XDG_DATA_DIRS",
-            "WEBKIT_DISABLE_DMABUF_RENDERER",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
@@ -273,21 +299,34 @@ impl Session {
         cmd.env("PATH", "/usr/bin:/bin");
         #[cfg(target_os = "linux")]
         if std::env::var_os("APPIMAGE").is_some() {
-            for key in [
-                "LD_LIBRARY_PATH",
-                "WEBKIT_EXEC_PATH",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-            ] {
-                if let Some(value) = std::env::var_os(key) {
-                    cmd.env(key, value);
+            if let Some(folder) = system_engine() {
+                cmd.env("LD_LIBRARY_PATH", folder)
+                    .env("XDG_DATA_DIRS", system_data())
+                    .current_dir("/");
+            } else {
+                for key in [
+                    "LD_LIBRARY_PATH",
+                    "WEBKIT_EXEC_PATH",
+                    "GIO_MODULE_DIR",
+                    "GSETTINGS_SCHEMA_DIR",
+                ] {
+                    if let Some(value) = std::env::var_os(key) {
+                        cmd.env(key, value);
+                    }
                 }
             }
         }
         if let Ok(parent) = root.canonicalize() {
             cmd.env("QUIREHUT_BROWSER_HOME", parent.join("browser"));
         }
-        let mut child = cmd.spawn().map_err(|_| START_ERROR)?;
+        Self::connect(cmd.spawn().map_err(|_| START_ERROR)?, writing, app)
+    }
+
+    fn connect(
+        mut child: std::process::Child,
+        writing: bool,
+        app: Option<tauri::AppHandle>,
+    ) -> Result<(Self, mpsc::Receiver<()>), &'static str> {
         let mut input = child.stdin.take().ok_or(START_ERROR)?;
         let output = child.stdout.take().ok_or(START_ERROR)?;
         let child = Arc::new(Mutex::new(child));
@@ -304,6 +343,9 @@ impl Session {
             .spawn(move || {
                 frames(BufReader::new(output), |line| {
                     if line == "ready\n" {
+                        // A slow launch can recover while the force question is open.
+                        // This invalidates force but never counts as a close approval.
+                        let _ = reply.try_send("ready".into());
                         let _ = start.try_send(());
                     } else if line == "return-to-app\n" {
                         if let Some(handle) = &app {
@@ -846,7 +888,13 @@ mod tests {
                 keep_unsaved,
                 ..Settings::default()
             };
-            restarted.settings(&broker, ff_broker::Command::SetSettings { settings, review: None })
+            restarted.settings(
+                &broker,
+                ff_broker::Command::SetSettings {
+                    settings: Box::new(settings),
+                    review: None,
+                },
+            )
         };
         if cfg!(feature = "browser-reader") {
             let helper = lifetime(root.path()).unwrap();
@@ -872,7 +920,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
         state.manage(None, None).unwrap();
-        if crate::browser::reader_available() {
+        if crate::browser::available() {
             state.manage(Some("browser"), Some("enable")).unwrap();
         }
         let file = root.path().join("features/registry");
@@ -1026,6 +1074,47 @@ mod tests {
             String::from_utf8(output.stdout).unwrap(),
             "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nclosed:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nrefused:cccccccccccccccccccccccccccccccc:10\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readiness_during_the_force_question_cancels_close_and_spares_the_launch() {
+        use std::os::fd::AsFd;
+        // Hold readiness until the question opens. Do not answer the first prepare:
+        // only the startup frame can invalidate the stale force decision.
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                r#"
+                expect() { read -r line && [ "$line" = "$1" ] || exit 1; }
+                expect quirehut-browser-v1
+                expect prepare:1
+                expect release
+                echo ready
+                expect cancel:1
+                expect prepare:2
+                echo close:2:clear
+                expect commit:2
+                echo close:2:leaving
+            "#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut live, ready) = Session::connect(child, false, None).unwrap();
+        let mut gate = std::fs::File::from(live.input.as_fd().try_clone_to_owned().unwrap());
+        live.ask = Box::new(move || {
+            writeln!(gate, "release").unwrap();
+            ready.recv_timeout(SILENCE).unwrap();
+            MessageDialogResult::Custom(FORCE.into())
+        });
+        let state = DesktopFeatures::new(Default::default());
+        *state.session.lock().unwrap() = Some(live);
+        assert_eq!(state.close(), Err(STAY));
+        assert_eq!(state.recovery_generation(), 1);
+        state.close().unwrap();
+        assert!(state.session.lock().unwrap().is_none());
     }
 
     #[cfg(unix)]

@@ -170,3 +170,14 @@ it('keeps the UID through a move, preserves date-only starts and exports a timed
   expect(writeCalendar(tasks(line.replace(' 09:00', '')))).toContain('DTSTART;VALUE=DATE:20260328');
   expect(() => writeCalendar(tasks(line + '\n' + line))).toThrow(/copy|same/i);
 });
+
+it('exports an action that was carried into another note once, and refuses one that says something else there', () => {
+  const line = '- [ ] Visit 2026-03-28 09:00 @id:40000000-1111-4499-8511-000000000002';
+  const next = (text: string) => tasks(text).map((t) => ({ ...t, note: 'next' }));
+  const events = (text: string) => text.match(/BEGIN:VEVENT/g)?.length;
+  expect(events(writeCalendar([...tasks(line), ...next(line)]))).toBe(1);
+  expect(() => writeCalendar([...tasks(line), ...next(line + '\n' + line)])).toThrow(/copies/);
+  expect(() => writeCalendar([...tasks(line), ...next(line.replace('09:00', '10:00'))])).toThrow(/copies/);
+  const zone = (t: { note: string }) => (t.note === 'next' ? 'UTC' : 'Europe/Dublin');
+  expect(() => writeCalendar([...tasks(line), ...next(line)], zone)).toThrow(/copies/);
+});

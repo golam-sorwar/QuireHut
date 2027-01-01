@@ -8,7 +8,18 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
-import { clearedHistory, history, pickAndOpen, refreshHistory, reopen, report, saveSettings, settings } from '@/lib/store';
+import {
+  clearedHistory,
+  earlierTabs,
+  history,
+  offerEarlierTabs,
+  pickAndOpen,
+  refreshHistory,
+  reopen,
+  report,
+  saveSettings,
+  settings,
+} from '@/lib/store';
 import { byDay } from '@/lib/history';
 const query = ref(''),
   only = ref<'all' | 'opened' | 'saved'>('all'),
@@ -29,15 +40,17 @@ const time = (h: HistoryItem) =>
   h.at ? new Date(h.at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
 async function forget(h: HistoryItem) {
   await call('forgetHistory', { id: h.id }).catch(report);
-  await refreshHistory();
+  await Promise.all([refreshHistory(), offerEarlierTabs(true)]);
 }
 async function clear() {
   asking.value = false;
   try {
     await call('clearHistory');
-    clearedHistory.value++;
   } catch (e) {
     report(e);
+  } finally {
+    // One list that can’t be removed doesn’t keep the others, so nothing on the screen may write them again.
+    clearedHistory.value++;
   }
   await refreshHistory();
 }
@@ -56,7 +69,7 @@ onMounted(refreshHistory);
           <p class="muted">Files you opened and saved. The list stays on this computer.</p>
         </div>
       </div>
-      <button v-if="history.length" type="button" class="btn" @click="asking = true">
+      <button v-if="history.length || earlierTabs.length" type="button" class="btn" @click="asking = true">
         <AppIcon name="trash" :size="17" />Clear history
       </button>
     </header>
@@ -136,7 +149,8 @@ onMounted(refreshHistory);
       <p>{{ plural(history.length, 'entry', 'entries') }} will be removed from this list. Your files aren’t touched.</p>
       <p>
         Spreadsheet views saved only on this computer will also be deleted, along with the form of numbers you chose for a file,
-        the request history of API Studio and the position of the note you opened last.
+        the request history and the kept replies of API Studio, the earlier values of refreshed rows, the position of the note you
+        opened last and the list of tabs from your last day.
       </p>
       <p>Word tables lose their links to spreadsheets but keep their values. You can’t undo this.</p>
       <div class="actions">

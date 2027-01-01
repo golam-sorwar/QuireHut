@@ -28,6 +28,9 @@ export interface Studio {
   templates: () => { id: string; title: string }[];
   share: (pages: boolean) => void;
   backup: () => void;
+  restore: (undo?: boolean) => void;
+  undoRestore: () => boolean;
+  calendar: () => void;
   daily: () => void;
   meeting: () => void;
   dailyTemplate: () => void;
@@ -58,7 +61,10 @@ export function noteMenus(
       ...(s.undoImport() ? [{ label: 'Undo import', run: () => s.importNotes(true) }] : []),
       { label: 'Print or save as PDF…', icon: 'print', divide: true, run: () => s.share(true), disabled: !note.value },
       { label: 'Save as Word, web page or other…', icon: 'export', run: () => s.share(false), disabled: !note.value },
-      { label: 'Back up notebook…', icon: 'export', run: s.backup },
+      { label: 'Save tasks as calendar…', icon: 'calendar', run: s.calendar, disabled: !note.value?.id },
+      { label: 'Back up notebook…', icon: 'export', divide: true, run: s.backup },
+      { label: 'Restore a backup…', icon: 'import', run: () => s.restore() },
+      ...(s.undoRestore() ? [{ label: 'Undo restore', run: () => s.restore(true) }] : []),
       { label: 'Save note', icon: 'save', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [

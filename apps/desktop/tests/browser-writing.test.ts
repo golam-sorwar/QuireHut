@@ -9,7 +9,7 @@ import {
   type HTMLTextAreaElement,
 } from 'happy-dom';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
 const selection = 'can you please check this payment before friday';
@@ -35,7 +35,7 @@ function setup(writingEnabled = true, local = true) {
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
     draftRecovery(enabled: boolean, saved: { revision: number; text: string; transferId: string } | null, notice: string): void;
-    draftCheckpoint(attemptedVersion: number, savedRevision: number): void;
+    draftCheckpoint(attemptedVersion: number, savedRevision: number, deferred?: boolean): void;
     draftReceipt(revision: number, durable: boolean, message: string, opened: boolean, closed?: boolean): void;
     cancelDraftClose(prompt: string): void;
     ownerDisconnected(): void;
@@ -47,7 +47,6 @@ function setup(writingEnabled = true, local = true) {
         | 'reload'
         | 'project'
         | 'projects'
-        | 'site'
         | 'sites'
         | 'reload-site'
         | 'download'
@@ -701,6 +700,65 @@ describe('Browser Writing Assistant', () => {
     expect(draft.value).toBe(original);
   });
 
+  it('resumes a queued checkpoint skipped in Private only when Writing is available again', () => {
+    const { dom, edit, render, sent, el, click } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: 'saved', transferId }, '');
+    click('writingButton');
+    edit(original);
+    vi.advanceTimersByTime(750);
+    const queued = `save-draft:9:${original}`;
+    expect(sent).toEqual(['ready', `match-draft:8:${transferId}`, queued]);
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    dom.draftCheckpoint(9, 8, true);
+    expect(el('scratch').hidden).toBe(true);
+    expect(el('draftPanel').hidden).toBe(true);
+    vi.advanceTimersByTime(6000);
+    render(false, false);
+    vi.advanceTimersByTime(6000);
+    expect(el('scratch').hidden).toBe(true);
+    render(true, true);
+    vi.advanceTimersByTime(749);
+    expect(sent).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(sent.slice(3)).toEqual([queued]);
+    dom.draftRecovery(true, null, 'Saving failed.');
+    dom.draftCheckpoint(9, 8, false);
+    render(false, false);
+    render(true, true);
+    vi.advanceTimersByTime(6000);
+    expect(el('retryDraft').hidden).toBe(false);
+    expect(sent).toHaveLength(4);
+  });
+
+  it('resumes a late deferral after Writing is enabled and never replays an older edit', () => {
+    const { dom, edit, render, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('first');
+    vi.advanceTimersByTime(750);
+    render(false, false);
+    render(true, true);
+    dom.draftCheckpoint(1, 0, true);
+    vi.advanceTimersByTime(750);
+    expect(sent).toEqual(['ready', 'save-draft:1:first', 'save-draft:1:first']);
+    edit('latest');
+    vi.advanceTimersByTime(750);
+    dom.draftCheckpoint(1, 0, true);
+    dom.draftCheckpoint(2, 2);
+    vi.advanceTimersByTime(6000);
+    expect(sent.slice(3)).toEqual(['save-draft:2:latest']);
+  });
+
+  it('does not requeue a deferred checkpoint after Studio confirms the same revision is durable', () => {
+    const { dom, edit, sent, click } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('sent');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, true, 'Saved.', true);
+    dom.draftCheckpoint(1, 0, true);
+    vi.advanceTimersByTime(6000);
+    expect(sent).toEqual(['ready', 'save-draft:1:sent', 'send-draft-studio:1:sent', 'ack-draft:1']);
+  });
+
   it.each(['window', 'all', 'projects', 'sites', 'downloads'] as const)(
     'flushes before %s and keeps Browser open before sending an exact draft without copying it',
     (mode) => {
@@ -1267,7 +1325,7 @@ describe('Browser Writing Assistant', () => {
     expect(sent.at(-1)).toBe('replace:' + suggestion);
   });
 
-  it.each(['site', 'sites', 'reload-site'] as const)('protects interactive sessions on %s', async (mode) => {
+  it.each(['sites', 'reload-site'] as const)('protects interactive sessions on %s', async (mode) => {
     const { dom, el, click, sent } = setup();
     dom.checkDraft(mode);
     expect(el('closeDraft').hasAttribute('open')).toBe(true);

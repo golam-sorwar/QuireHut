@@ -419,6 +419,12 @@ fn pipeline_open(i: &Input, b: &[u8]) -> Result<Doc> {
     Doc::open(b, (!i.password.0.is_empty()).then_some(i.password.0.as_str()))
 }
 
+struct PreviewState {
+    k: f32,
+    full: (u32, u32),
+    moved: bool,
+}
+
 impl ImageDoc {
     fn full(&mut self) -> Result<&DynamicImage> {
         if self.full.is_none() {
@@ -488,9 +494,13 @@ impl ImageDoc {
                 full = c.full;
                 moved = c.moved;
             } else {
+                let mut st = PreviewState { k, full, moved };
                 for s in &steps[..ai] {
-                    self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
+                    self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
                 }
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
                 self.cache.before = Some(CachedStep {
                     key: pre_key.clone(),
                     picture: p.clone(),
@@ -538,12 +548,18 @@ impl ImageDoc {
                 }
                 moved = true;
             } else {
-                self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, &steps[ai], extras, max)?;
+                let mut st = PreviewState { k, full, moved };
+                self.apply_preview_step(&mut p, &mut st, &steps[ai], extras, max)?;
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
             }
 
+            let mut st = PreviewState { k, full, moved };
             for s in &steps[ai + 1..] {
-                self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
+                self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
             }
+            full = st.full;
         } else {
             let flat_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), steps, &extras_key));
             if self.cache.before.as_ref().is_some_and(|c| c.key == flat_key) {
@@ -551,9 +567,13 @@ impl ImageDoc {
                 p = c.picture.clone();
                 full = c.full;
             } else {
+                let mut st = PreviewState { k, full, moved };
                 for s in steps {
-                    self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
+                    self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
                 }
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
                 self.cache.before = Some(CachedStep {
                     key: flat_key,
                     picture: p.clone(),
@@ -574,13 +594,12 @@ impl ImageDoc {
     fn apply_preview_step(
         &mut self,
         p: &mut Picture,
-        k: &mut f32,
-        full: &mut (u32, u32),
-        moved: &mut bool,
+        st: &mut PreviewState,
         step: &Operation,
         extras: &[Input],
         max: u32,
     ) -> Result<()> {
+        let PreviewState { k, full, moved } = st;
         let mut s = crate::ready::exact(step, *full)?;
         match &mut s {
             Operation::Encode { .. }
@@ -775,10 +794,22 @@ impl Viewer {
         }
         Ok(MdTold::Drawing(Some(Box::new(shelf.show(fence.block, &ask).into()))))
     }
-    fn markdown(&mut self, id: String, ask: MdAsk) -> Result<(Answer, Vec<u8>)> {
+    fn markdown(&mut self, id: String, ask: MdAsk, bytes: &[u8]) -> Result<(Answer, Vec<u8>)> {
         let told = |t| Ok((Answer::Markdown(t), vec![]));
         let answer = |a| told(MdTold::Answer(Box::new(a), vec![]));
         match ask {
+            MdAsk::Digest => {
+                use ff_convert::devtools::utilities::{checksum_bytes, ChecksumAlgorithm};
+                if bytes.len() > desk::LARGEST {
+                    return Err(FfError::invalid("documents up to 32 MB can be written here"));
+                }
+                return told(MdTold::Digest(checksum_bytes(bytes, ChecksumAlgorithm::Sha256)));
+            }
+            MdAsk::OpenMemory { steps, agreed } => {
+                let d = Desk::open(bytes, &steps, agreed)?;
+                self.desks.insert(id, d);
+                return told(MdTold::Done);
+            }
             MdAsk::Open { path, steps, agreed } => {
                 let d = Desk::open(&std::fs::read(path)?, &steps, agreed)?;
                 self.desks.insert(id, d);
@@ -812,6 +843,7 @@ impl Viewer {
                 d.agree(utf8);
                 answer(MdAnswer::Frame(Box::new(d.frame())))
             }
+            MdAsk::Bytes => Ok((Answer::Markdown(MdTold::Done), d.doc().source().save()?)),
             MdAsk::Save(to) => {
                 std::fs::write(to, d.doc().source().save()?)?;
                 told(MdTold::Done)
@@ -824,6 +856,13 @@ impl Viewer {
             MdAsk::Compare { theirs, base } => {
                 let c = d.compare(&std::fs::read(theirs)?, &std::fs::read(base)?)?;
                 answer(MdAnswer::Compared(Box::new(c)))
+            }
+            MdAsk::CompareMemory { split } => {
+                let (theirs, base) = bytes.split_at_checked(split).ok_or(FfError::InputChanged)?;
+                if theirs.len() > desk::LARGEST || base.len() > desk::LARGEST {
+                    return Err(FfError::invalid("documents up to 32 MB can be written here"));
+                }
+                answer(MdAnswer::Compared(Box::new(d.compare(theirs, base)?)))
             }
             MdAsk::Wish(w) => match w {
                 MdWish::Frame => answer(MdAnswer::Frame(Box::new(d.frame()))),
@@ -845,8 +884,12 @@ impl Viewer {
         }
     }
 
-    pub fn answer(&mut self, ask: Ask) -> (Answer, Vec<u8>) {
-        self.go(ask).unwrap_or_else(|e| (Answer::Failed(e), vec![]))
+    pub fn answer(&mut self, ask: Ask, bytes: &[u8]) -> (Answer, Vec<u8>) {
+        let result = match ask {
+            Ask::Markdown { id, request } => self.markdown(id, request, bytes),
+            other => self.go(other),
+        };
+        result.unwrap_or_else(|e| (Answer::Failed(e), vec![]))
     }
 
     fn go(&mut self, ask: Ask) -> Result<(Answer, Vec<u8>)> {
@@ -903,6 +946,25 @@ impl Viewer {
                 }
                 small(b, max)
             }
+            Ask::TakePreview { input, kind, to } => {
+                crate::media::take_preview(&input.path, &kind, &to)?;
+                just(Answer::Done)
+            }
+            Ask::RenderMarks { input, operations, to } => {
+                let raw = pipeline::read(&input)?;
+                let mut pic = ff_imaging::decode::decode(&raw, None)?;
+                for op in &operations {
+                    op.check()?;
+                    ff_imaging::apply(&mut pic, op)?;
+                }
+                let mut out = std::io::Cursor::new(Vec::new());
+                pic.image()
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .map_err(|_| FfError::invalid("could not encode marked picture"))?;
+                let clean = ff_imaging::metadata::bare(out.get_ref())?;
+                std::fs::write(&to, clean)?;
+                just(Answer::Done)
+            }
             Ask::Open { id, input, edits, at } => {
                 let b = pipeline::read(&input)?;
                 if pipeline::is_pdf(&b) {
@@ -930,7 +992,7 @@ impl Viewer {
                     })
                 }
             }
-            Ask::Markdown { id, request } => self.markdown(id, request),
+            Ask::Markdown { id, request } => self.markdown(id, request, &[]),
             Ask::Close { id } => {
                 self.docs.remove(&id);
                 just(Answer::Done)

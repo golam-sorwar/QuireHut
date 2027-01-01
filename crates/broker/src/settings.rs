@@ -1,6 +1,7 @@
 //! Settings, recipes and folder rules as small private JSON files.
 use crate::{command::Sides, print::PrintOptions};
 use ff_core::{
+    capture::CaptureSettings,
     recipe::{Conflict, Recipe},
     Anchor, FfError, OcrProfile, PrintSetup, ResizeMode, Resource, Result,
 };
@@ -194,10 +195,23 @@ fn source_label(label: &str) -> bool {
         return matches!(profile, "normal" | "large" | "x-large" | "xx-large");
     }
     matches!(app, "Chrome" | "Chromium" | "Brave" | "Edge" | "Vivaldi")
-        && (profile == "Default"
-            || profile
-                .strip_prefix("Profile ")
-                .is_some_and(|id| id.parse::<u16>().is_ok()))
+        // A profile can have any name. It is shown, never used as a place.
+        && !profile.is_empty()
+        && !profile.contains(['/', '\\'])
+        && !profile.chars().any(char::is_control)
+}
+
+/// Versions up to 1.5 know only these browser profiles and count bytes. They drop every setting when they meet
+/// another label.
+fn later_label(label: &str) -> bool {
+    label.len() > 100
+        || label.split_once(" · ").is_some_and(|(app, profile)| {
+            matches!(app, "Chrome" | "Chromium" | "Brave" | "Edge" | "Vivaldi")
+                && profile != "Default"
+                && profile
+                    .strip_prefix("Profile ")
+                    .is_none_or(|id| id.parse::<u16>().is_err())
+        })
 }
 
 /// Only explicitly saved totals. No names, folder identifiers or paths.
@@ -263,6 +277,7 @@ pub struct Settings {
     pub clip_email: ClipLimit,
     pub clip_messaging: ClipLimit,
     pub markdown: MarkdownView,
+    pub capture: CaptureSettings,
     /// Sidebar shortcuts. Nothing is pinned unless the person chooses it.
     #[serde(default)]
     pub pins: Vec<String>,
@@ -274,6 +289,9 @@ pub struct Settings {
     /// Shows a short suggestion after several files of one kind are opened.
     #[serde(default = "default_true")]
     pub suggest_open_actions: bool,
+    /// Only a new profile has not seen the welcome. A file without this entry comes from an earlier version.
+    #[serde(default = "seen")]
+    pub welcome_seen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_warning_choice: Option<bool>,
@@ -345,14 +363,19 @@ impl Default for Settings {
                 height: 720,
             },
             markdown: MarkdownView::default(),
+            capture: CaptureSettings::default(),
             pins: Vec::new(),
             home_set: "fresh".into(),
             spreadsheet_name_seen: true,
             suggest_open_actions: true,
+            welcome_seen: false,
         }
     }
 }
 
+fn seen() -> bool {
+    true
+}
 fn kept_home() -> String {
     "kept".into()
 }
@@ -415,8 +438,14 @@ impl ClipLimit {
 
 impl Settings {
     pub fn check(&self) -> Result<()> {
-        let ok = self.care_ignored.len() <= 100
-            && self.care_ignored.iter().all(|s| s.len() <= 100 && source_label(s))
+        // Each list has room of its own, so one can't push out what the other holds.
+        let later = self.care_ignored.iter().filter(|s| later_label(s)).count();
+        let ok = later <= 100
+            && self.care_ignored.len() - later <= 100
+            && self
+                .care_ignored
+                .iter()
+                .all(|s| s.chars().count() <= 100 && source_label(s))
             && self.care_auto_release_days.is_none_or(|d| matches!(d, 7 | 30))
             && self.care_totals.len() <= 24
             && self.care_totals.iter().all(CareTotals::fits)
@@ -446,6 +475,7 @@ impl Settings {
                 .iter()
                 .all(|l| l.len() <= 400 && l.iter().all(|i| ff_core::languages::valid_id(i)));
         if ok {
+            self.capture.check()?;
             Ok(())
         } else {
             Err(FfError::invalid("a setting is out of range"))
@@ -478,26 +508,58 @@ pub struct WatchRule {
 }
 
 /// Newer versions may know other preferences. Keep those on disk and out of the page.
-pub(crate) fn save_preferences(path: &Path, settings: &Settings) -> Result<()> {
-    #[derive(Deserialize, Serialize)]
-    struct Preferences {
-        #[serde(flatten)]
-        known: Settings,
-        #[serde(flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+#[derive(Deserialize, Serialize)]
+struct Preferences {
+    #[serde(flatten)]
+    known: Settings,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Holds the exceptions that earlier versions refuse. 1.4 and 1.5 keep a name they do not know, older ones drop it.
+const LATER: &str = "careIgnoredLater";
+
+/// The saved choices, or nothing when the file is missing or damaged.
+pub(crate) fn preferences(path: &Path) -> Option<Settings> {
+    let Preferences { mut known, mut extra } = read(path)?;
+    let later = extra
+        .remove(LATER)
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok());
+    for label in later.unwrap_or_default().into_iter().take(100) {
+        // One bad entry must not cost every other setting.
+        let fits = later_label(&label) && label.chars().count() <= 100 && source_label(&label);
+        if fits && !known.care_ignored.contains(&label) {
+            known.care_ignored.push(label);
+        }
     }
-    let extra = if path.try_exists()? {
+    known.check().ok()?;
+    Some(known)
+}
+
+/// The choices a start begins with. A damaged file still shows that the application is not new here.
+pub(crate) fn at_start(path: &Path) -> Settings {
+    preferences(path).unwrap_or_else(|| Settings {
+        welcome_seen: path.exists(),
+        ..Settings::default()
+    })
+}
+
+pub(crate) fn save_preferences(path: &Path, settings: &Settings) -> Result<()> {
+    let mut extra = if path.try_exists()? {
         let old: Preferences = read(path).ok_or_else(|| FfError::damaged("settings"))?;
         old.known.check()?;
         old.extra
     } else {
         BTreeMap::new()
     };
-    let bytes = serde_json::to_vec_pretty(&Preferences {
-        known: settings.clone(),
-        extra,
-    })
-    .map_err(|_| FfError::invalid("settings"))?;
+    let mut known = settings.clone();
+    let (later, earlier): (Vec<_>, _) = known.care_ignored.into_iter().partition(|label| later_label(label));
+    known.care_ignored = earlier;
+    extra.remove(LATER);
+    if !later.is_empty() {
+        extra.insert(LATER.into(), later.into());
+    }
+    let bytes = serde_json::to_vec_pretty(&Preferences { known, extra }).map_err(|_| FfError::invalid("settings"))?;
     if bytes.len() > 4 << 20 {
         return Err(FfError::invalid("settings too large"));
     }
@@ -641,6 +703,44 @@ mod tests {
     }
 
     #[test]
+    fn an_exception_for_any_profile_name_leaves_settings_that_an_earlier_version_accepts() {
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("settings.json");
+        let long = format!("Chrome · {}", "家".repeat(40));
+        let project = format!("Project builds · {}", "家".repeat(40));
+        let earlier = ["Firefox", "Chrome · Default", "Edge · Profile 12"];
+        let settings = Settings {
+            care_ignored: earlier
+                .iter()
+                .map(|s| s.to_string())
+                .chain(["Chromium · Work · Snap".into(), long, project])
+                .collect(),
+            keep_recents: false,
+            ..Default::default()
+        };
+        settings.check().unwrap();
+        save_preferences(&path, &settings).unwrap();
+        // Version 1.5 refuses the whole file for a profile that is neither Default nor numbered, or above 100 bytes.
+        let raw: serde_json::Value = read(&path).unwrap();
+        assert_eq!(raw["careIgnored"], serde_json::json!(earlier));
+        assert_eq!(preferences(&path).unwrap(), settings);
+        save_preferences(&path, &settings).unwrap();
+        assert_eq!(preferences(&path).unwrap(), settings);
+        save_preferences(&path, &Settings::default()).unwrap();
+        assert_eq!(preferences(&path).unwrap(), Settings::default());
+        // A full list from an earlier version does not push out the others.
+        let full = |from: usize| (from..from + 100).map(|n| format!("Chrome · Profile {n}"));
+        let mut both = Settings {
+            care_ignored: full(1).chain(["Chrome · Work".into()]).collect(),
+            ..Default::default()
+        };
+        save_preferences(&path, &both).unwrap();
+        assert_eq!(preferences(&path).unwrap(), both);
+        both.care_ignored.push("Chrome · Profile 101".into());
+        assert!(both.check().is_err());
+    }
+
+    #[test]
     fn care_preferences_do_not_accept_paths_or_unbounded_history() {
         let mut s = Settings::default();
         assert!(s.care_warning_choice.is_none());
@@ -654,7 +754,12 @@ mod tests {
         assert_eq!(reopened.care_login_reminder, Some(true));
         assert_eq!(reopened.care_folder_choice, Some(false));
         assert!(!s.keep_care_totals && s.care_totals.is_empty() && s.care_ignored.is_empty());
-        s.care_ignored = vec!["Firefox".into(), "Edge · Profile 1".into(), "Cargo downloads".into()];
+        s.care_ignored = vec![
+            "Firefox".into(),
+            "Edge · Profile 1".into(),
+            "Chromium · Work · Snap".into(),
+            "Cargo downloads".into(),
+        ];
         s.care_totals = vec![
             CareTotals {
                 at: 50,
@@ -712,9 +817,32 @@ mod tests {
         assert_eq!(s.home_set, "kept");
         assert!(!s.spreadsheet_name_seen);
         assert!(Settings::default().spreadsheet_name_seen);
+        assert!(s.welcome_seen && !Settings::default().welcome_seen);
         assert!(s.pins.is_empty());
         assert_eq!(Settings::default().home_set, "fresh");
         assert!(Settings::default().pins.is_empty());
+    }
+    #[test]
+    fn only_a_profile_without_a_settings_file_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!at_start(&path).welcome_seen);
+        fs::write(&path, "{").unwrap();
+        assert!(at_start(&path).welcome_seen);
+    }
+    #[test]
+    fn an_old_settings_file_opens_with_default_capture_settings() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","markdown":{"mode":"source"}}"#).unwrap();
+        assert_eq!(old.capture, ff_core::capture::CaptureSettings::default());
+        assert!(old.check().is_ok());
+        let mut changed = old.clone();
+        changed.capture.native = ff_core::capture::NativeCapture::Off;
+        changed.capture.card_seconds = 9;
+        let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_eq!(reopened, changed);
+        assert!(reopened.check().is_ok());
+        changed.capture.card_corner = "\n".into();
+        assert!(changed.check().is_err());
     }
     #[test]
     fn a_way_of_printing_is_kept_whole() {

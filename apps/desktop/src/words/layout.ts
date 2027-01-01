@@ -60,6 +60,13 @@ export interface Picture {
   data: string;
   description: string;
   width: number;
+  /** How the words go around it. Without it the picture stands in the line. `kept` is a setting of the file. */
+  wrap?: string;
+  align?: string;
+  /** At the top or bottom of the text on the page, or else beside its paragraph. */
+  vertical?: string;
+  /** A picture of the file. Its bytes stay there, and `data` is only a small copy to look at. */
+  original?: boolean;
 }
 // Undo restores the grid object itself. Its source stays out of the document and its saved drafts.
 const sources = new WeakMap<Grid, Place | 'copy'>();

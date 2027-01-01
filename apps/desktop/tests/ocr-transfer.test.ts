@@ -4,8 +4,9 @@ import type { OcrPage } from '@/bindings/OcrPage';
 import * as bridge from '@/lib/bridge';
 import * as tiles from '@/lib/tiles';
 import { languages } from '@/lib/languages';
-import { checked, reviewTable, settle, unsure } from '@/lib/review';
+import { checked, settle, unsure } from '@/lib/review';
 import { goBack, returns } from '@/lib/sendTo/route';
+import { lineText, scanLines, scanTable, tableRange } from '@/lib/sendTo/scanTable';
 import { activeId, running, tabs, unsaved } from '@/lib/store';
 import { starting } from '@/spreadsheet/starting';
 import { incoming } from '@/words/inbox';
@@ -42,25 +43,104 @@ it('keeps the original engine mark separate from a human correction', () => {
   expect(checked([corrected])[0]!.words).toEqual([{ ...original.words[0], text: '00123' }]);
 });
 
-it('keeps emptied cells in place and refuses an uneven or oversized table rather than dropping rows', () => {
+/** Words at given places: [text, x, line, block]. Each letter is 6 points wide and each line 20 points high. */
+function placed(...words: [text: string, x: number, line: number, block?: number][]): OcrPage {
+  const blank = page([]);
+  blank.words = words.map(([text, x, line, block = 0]) => ({
+    text,
+    line,
+    block,
+    space: true,
+    confidence: 100,
+    area: { x, y: 20 + line * 20, w: text.length * 6, h: 10 },
+  }));
+  return blank;
+}
+const table = (p: OcrPage) => scanTable(scanLines(p) ?? []);
+
+it('keeps the words of a cell together and parts columns only where a gap goes through all lines', () => {
+  // The reader saw the prices as a block of their own, as it does with wide gaps.
+  const scan = placed(
+    ['Order', 20, 0],
+    ['list', 56, 0],
+    ['Item', 20, 1],
+    ['name', 50, 1],
+    ['Sold', 200, 1],
+    ['by', 230, 1],
+    ['Red', 20, 2],
+    ['tea', 44, 2],
+    ['cup', 68, 2],
+    ['North', 200, 2],
+    ['Shop', 236, 2],
+    ['Lamp', 20, 3],
+    ['Page', 180, 5],
+    ['1', 210, 5],
+    ['Unit', 320, 1, 1],
+    ['price', 350, 1, 1],
+    ['1', 326, 2, 1],
+    ['200.50', 338, 2, 1],
+    ['0042', 320, 3, 1],
+  );
+  const lines = scanLines(scan)!;
+  const { first, last } = tableRange(lines);
+  expect(lines.filter((_, i) => i < first || i > last).map(lineText)).toEqual(['Order list', 'Page 1']);
+  expect(scanTable(lines.slice(first, last + 1))).toEqual([
+    ['Item name', 'Sold by', 'Unit price'],
+    ['Red tea cup', 'North Shop', '1 200.50'],
+    ['Lamp', '', '0042'],
+  ]);
+});
+
+it('reads the same cells from a page that was scanned leaning or turned', () => {
+  const rows = [
+    ['Item name', 'Unit price'],
+    ['Red tea', '12.50'],
+    ['Blue lamp', '7.00'],
+  ];
+  const words = rows.flatMap((row, line) =>
+    row.flatMap((cell, c) => {
+      let x = 20 + c * 250;
+      return cell.split(' ').map((text): [string, number, number, number] => {
+        const word: [string, number, number, number] = [text, x, line, c];
+        x += text.length * 6 + 4;
+        return word;
+      });
+    }),
+  );
+  const straight = placed(...words);
+  expect(table(straight)).toEqual(rows);
+  const leaning = structuredClone(straight);
+  for (const w of leaning.words) w.area.y += w.area.x * 0.02;
+  expect(table(leaning)).toEqual(rows);
+  const turned: OcrPage = { ...structuredClone(straight), turn: 90 };
+  for (const w of turned.words) {
+    const { x, y, w: wide, h } = w.area;
+    // The place on the page as it lies, which is upright again after a quarter turn to the right.
+    w.area = { x: y, y: turned.height - x - wide, w: h, h: wide };
+  }
+  expect(table(turned)).toEqual(rows);
+});
+
+it('keeps emptied cells in place and refuses an oversized table rather than dropping rows', () => {
   const rows = [
     ['A', 'B'],
     ['1', '2'],
     ['3', '4'],
   ];
-  expect(reviewTable(settle(page(rows), 2, ''))).toEqual([rows[0], ['', '2'], rows[2]]);
-  expect(reviewTable(page([...rows, ['5']]))).toBeUndefined();
-  expect(reviewTable(page(Array.from({ length: 101 }, () => ['A', 'B'])))).toBeUndefined();
-  expect(reviewTable(page(Array.from({ length: 100 }, () => Array(11).fill('A'))))).toBeUndefined();
-  expect(reviewTable(page([Array(17).fill('A'), Array(17).fill('B')]))).toBeUndefined();
+  expect(table(settle(page(rows), 2, ''))).toEqual([rows[0], ['', '2'], rows[2]]);
+  expect(table(page([...rows, ['5']]))).toEqual([...rows, ['5', '']]);
+  expect(table(page(Array.from({ length: 101 }, () => ['A', 'B'])))).toBeUndefined();
+  expect(table(page(Array.from({ length: 100 }, () => Array(11).fill('A'))))).toBeUndefined();
+  expect(table(page([Array(17).fill('A'), Array(17).fill('B')]))).toBeUndefined();
   expect(
-    reviewTable(
+    table(
       page([
         ['A', 'B'],
         ['1', 'x'.repeat(32768)],
       ]),
     ),
   ).toBeUndefined();
+  expect(table({ ...page(rows), vertical: true })).toBeUndefined();
 });
 
 afterEach(() => {
@@ -181,10 +261,10 @@ it('opens the whole reviewed table in either studio and uses only explicitly cho
 });
 
 it('explains when the full page does not fit a table and leaves text review available', async () => {
-  const view = await openReview(page([['Name', 'Value'], ['one']]));
+  const view = await openReview(page([['Name']]));
   await view.get(approval).setValue(true);
   await view.get('[aria-label="Copy this page as"]').setValue('table');
-  expect(view.text()).toContain('same number of cells');
+  expect(view.text()).toContain('Choose the lines of the table');
   expect(view.find(send).exists()).toBe(false);
   await view.get('[aria-label="Copy this page as"]').setValue('text');
   expect(view.find(send).exists()).toBe(false);

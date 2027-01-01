@@ -101,6 +101,10 @@ impl Fill {
             doubtful: false,
         })
     }
+    /// The rows and the column that were filled.
+    pub(super) fn place(&self) -> (std::ops::Range<usize>, usize) {
+        (self.start + 1..self.end + 1, self.col)
+    }
     pub fn matches(&self, s: &Store) -> bool {
         s.changed(self.start, self.col)
             .is_some_and(|c| c.formula.as_ref() == Some(&self.expression))

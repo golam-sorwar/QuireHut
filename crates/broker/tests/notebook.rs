@@ -148,7 +148,12 @@ fn quick_note_opt_out_clears_the_copy_and_stops_late_writes_across_restarts() {
         keep_unsaved: false,
         ..Default::default()
     };
-    app.broker.run(Command::SetSettings { settings, review: None }).unwrap();
+    app.broker
+        .run(Command::SetSettings {
+            settings: Box::new(settings),
+            review: None,
+        })
+        .unwrap();
     assert!(!dir.path().join("cache/unsaved/quick-note.json").exists());
     assert!(app
         .broker
@@ -369,8 +374,11 @@ fn a_backup_reopens_in_a_clean_profile_with_only_saved_notes_and_their_pictures(
     let report =
         ff_export::archive::extract_archive(&dir.path().join("Notes.zip"), &fresh.folder, None, &Default::default())
             .unwrap();
-    assert_eq!(report.extracted_files, 3);
-    assert_eq!(preview["bytes"], report.bytes_written);
+    // Two notes, one picture and the list of contents.
+    assert_eq!(report.extracted_files, 4);
+    let list = fs::read(fresh.folder.join("contents.json")).unwrap();
+    assert_eq!(preview["bytes"], report.bytes_written - list.len() as u64);
+    assert!(!String::from_utf8(list).unwrap().to_lowercase().contains("quirehut"));
     assert_eq!(fresh.choose()["notes"].as_array().unwrap().len(), 2);
     assert_eq!(fresh.read(&saved).unwrap()["text"], saved["text"]);
     assert_eq!(fs::read_to_string(fresh.folder.join("Read me.md")).unwrap(), foreign);
@@ -1395,4 +1403,393 @@ fn explicit_searches_survive_history_clear_but_last_note_does_not() {
     app.broker.run(Command::ClearHistory).unwrap();
     assert_eq!(read()["lastNote"], Value::Null);
     assert_eq!(read()["searches"], json!(["follow up"]));
+}
+
+impl Book {
+    fn open(&self, path: &Path) -> String {
+        self.broker.add(vec![path.to_owned()]).pop().unwrap().handle
+    }
+    fn review(&self, zip: &Path) -> Result<Value> {
+        let key = &self.ask(json!({"act":"preferences"})).unwrap()["book"];
+        self.ask(json!({"act":"previewRestore","book":key,"handle":self.open(zip)}))
+    }
+    fn restore(&self, review: &Value, choices: Value) -> Result<Value> {
+        self.ask(json!({"act":"restoreBackup","token":review["token"],"choices":choices}))
+    }
+    fn list(&self) -> Value {
+        self.ask(json!({"act":"list"})).unwrap()
+    }
+    fn reminders(&self, ask: Value) -> Value {
+        let command = serde_json::from_value(json!({"do":"reminders","ask":ask})).unwrap();
+        match self.broker.run(command).unwrap() {
+            Reply::Json(v) => v,
+            _ => unreachable!(),
+        }
+    }
+    fn remind(&self, id: &str, note: &Value) {
+        self.reminders(
+            json!({"act":"save","reminder":{"id":id,"note":note,"title":"Call","date":"2099-04-04","time":null,
+            "zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]}}),
+        );
+    }
+}
+fn states(review: &Value) -> Vec<(String, String)> {
+    let entries = review["entries"].as_array().unwrap().iter();
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    entries.map(|e| (text(&e["name"]), text(&e["state"]))).collect()
+}
+fn state<'a>(all: &'a [(String, String)], name: &str) -> &'a str {
+    &all.iter().find(|(n, _)| n == name).unwrap().1
+}
+/// Every file of a notebook with its bytes. Earlier versions and deleted notes are looked at on their own.
+fn tree(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all = vec![];
+    for dir in ["", "assets", "attachments", "projects"] {
+        for item in fs::read_dir(folder.join(dir)).into_iter().flatten().flatten() {
+            if item.path().is_file() {
+                let name = format!("{dir}/{}", item.file_name().to_string_lossy());
+                all.push((name, fs::read(item.path()).unwrap()));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+fn place(copy: &Value) -> String {
+    json!({"version":1,"key":"47d57217-d353-46c8-a66c-ad48a85185cb","id":"0".repeat(32),"name":"Plan.txt","copy":copy})
+        .to_string()
+}
+
+#[test]
+fn a_copied_file_still_opens_after_the_notebook_was_moved_and_the_original_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(&dir.path().join("one"));
+    app.choose();
+    let original = dir.path().join("Plan.txt");
+    fs::write(&original, "Seats").unwrap();
+    let handle = app.open(&original);
+    let copy = app.ask(json!({"act":"keepAttachment","handle":handle})).unwrap();
+    assert_eq!(copy, "attachments/Plan.txt");
+    fs::remove_file(&original).unwrap();
+    let other = Book::new(&dir.path().join("two"));
+    fs::remove_dir(&other.folder).unwrap();
+    fs::rename(&app.folder, &other.folder).unwrap();
+    other.choose();
+    let opened = other.ask(json!({"act":"openAttachment","reference":copy})).unwrap();
+    assert_eq!(opened["name"], "Plan.txt");
+    assert_eq!(opened["bytes"], 5);
+    assert!(!opened.to_string().contains(dir.path().to_str().unwrap()));
+    for bad in ["attachments/../Plans.md", "attachments/Gone.txt", "/etc/hosts"] {
+        assert!(other.ask(json!({"act":"openAttachment","reference":bad})).is_err());
+    }
+}
+
+#[test]
+fn a_backup_comes_back_in_another_notebook_with_all_that_belongs_to_it_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(&dir.path().join("one"));
+    app.choose();
+    let pixel = "data:image/png;base64,iVBORw0KGgo=";
+    let picture = app.ask(json!({"act":"asset","data":pixel})).unwrap();
+    let file = dir.path().join("Plan.txt");
+    fs::write(&file, "Seats").unwrap();
+    let copy = app
+        .ask(json!({"act":"keepAttachment","handle":app.open(&file)}))
+        .unwrap();
+    let mut note = draft("Plans");
+    note["text"] = json!(format!("![one]({})", picture.as_str().unwrap()));
+    // The second copy of a long name gets a number that no longer fits in the length of a new name.
+    let long = dir.path().join(format!("{}.txt", "é".repeat(100)));
+    fs::write(&long, "Long").unwrap();
+    let again = || {
+        app.ask(json!({"act":"keepAttachment","handle":app.open(&long)}))
+            .unwrap()
+    };
+    note["links"] = json!([place(&copy), place(&again()), place(&again())]);
+    let saved = app.save(&note).unwrap();
+    fs::write(app.folder.join("Loose.md"), "Loose words").unwrap();
+    let listed = app.list();
+    let loose = listed["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Loose");
+    app.remind("a", &saved["id"]);
+    app.remind("b", &loose.unwrap()["id"]);
+    app.remind("elsewhere", &json!("f".repeat(32)));
+    let preview = app.preview_backup();
+    assert_eq!(
+        [
+            &preview["notes"],
+            &preview["pictures"],
+            &preview["attachments"],
+            &preview["reminders"]
+        ],
+        [2, 1, 3, 2]
+    );
+    assert_eq!(preview["missing"], 0);
+    app.backup(&preview, "Notes.zip").unwrap();
+    let zip = dir.path().join("one/Notes.zip");
+
+    let fresh = Book::new(&dir.path().join("two"));
+    fresh.choose();
+    let review = fresh.review(&zip).unwrap();
+    assert_eq!(review["entries"].as_array().unwrap().len(), 7);
+    assert!(states(&review).iter().all(|(_, s)| s == "new"));
+    assert!(!review.to_string().contains(dir.path().to_str().unwrap()));
+    assert!(tree(&fresh.folder).is_empty(), "a preview writes nothing");
+    let done = fresh.restore(&review, json!({})).unwrap();
+    assert_eq!(done["count"], json!({"notes":2,"files":4,"both":0,"reminders":2}));
+    assert_eq!(tree(&fresh.folder), tree(&app.folder));
+    assert_eq!(fresh.read(&saved).unwrap()["links"], saved["links"]);
+    assert_eq!(
+        fresh.ask(json!({"act":"openAttachment","reference":copy})).unwrap()["name"],
+        "Plan.txt"
+    );
+    let list = fresh.list();
+    let ids: Vec<&Value> = list["notes"].as_array().unwrap().iter().map(|n| &n["id"]).collect();
+    let kept = fresh.reminders(json!({"act":"list"}));
+    // The reminder of a note without an id of its own follows it to its place on this drive.
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert!(kept.as_array().unwrap().iter().all(|r| ids.contains(&&r["note"])));
+    // The plan is used up, and the same backup has nothing more to add.
+    assert_eq!(fresh.restore(&review, json!({})), Err(FfError::InputChanged));
+    assert!(states(&fresh.review(&zip).unwrap()).iter().all(|(_, s)| s == "same"));
+    fresh.ask(json!({"act":"undoRestore","token":done["token"]})).unwrap();
+    let list = fresh.list();
+    assert_eq!(list["notes"], json!([]));
+    assert_eq!(list["deleted"].as_array().unwrap().len(), 2);
+    assert_eq!(fresh.reminders(json!({"act":"list"})), json!([]));
+    assert!(fresh.ask(json!({"act":"undoRestore","token":done["token"]})).is_err());
+    // What waits among the deleted notes comes back from there instead of beside it.
+    let review = fresh.review(&zip).unwrap();
+    assert_eq!(state(&states(&review), "Plans.md"), "new");
+    fresh.restore(&review, json!({})).unwrap();
+    assert_eq!(fresh.read(&saved).unwrap()["text"], saved["text"]);
+    let left = fresh.list();
+    assert!(left["deleted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|n| n["title"] != "Plans"));
+}
+
+#[test]
+fn a_restore_keeps_both_versions_until_a_person_chooses_and_its_undo_brings_the_words_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let file = dir.path().join("Plan.txt");
+    fs::write(&file, "Old seats").unwrap();
+    let copy = app
+        .ask(json!({"act":"keepAttachment","handle":app.open(&file)}))
+        .unwrap();
+    let save = |title: &str, text: &str| {
+        let mut note = draft(title);
+        note["text"] = json!(text);
+        note["links"] = json!([place(&copy)]);
+        app.save(&note).unwrap()
+    };
+    let (one, two, three) = (
+        save("One", "Old one"),
+        save("Two", "Old two"),
+        save("Three", "Old three"),
+    );
+    fs::write(app.folder.join("Loose.md"), "Old loose").unwrap();
+    app.backup(&app.preview_backup(), "Notes.zip").unwrap();
+    for (note, text) in [(&one, "New one"), (&two, "New two"), (&three, "New three")] {
+        let mut note = note.clone();
+        note["text"] = json!(text);
+        app.save(&note).unwrap();
+    }
+    fs::write(app.folder.join("Loose.md"), "New loose").unwrap();
+    fs::write(app.folder.join("attachments/Plan.txt"), "New seats").unwrap();
+    let before = tree(&app.folder);
+    let zip = dir.path().join("Notes.zip");
+    let review = app.review(&zip).unwrap();
+    assert!(states(&review).iter().all(|(_, s)| s == "conflict"));
+
+    // A choice for something that is not in question, and a notebook that changed, end the restore before it begins.
+    assert!(app.restore(&review, json!({"Other.md":"useBackup"})).is_err());
+    let review = app.review(&zip).unwrap();
+    fs::write(app.folder.join("Loose.md"), "Newer").unwrap();
+    assert_eq!(app.restore(&review, json!({})), Err(FfError::InputChanged));
+    fs::write(app.folder.join("Loose.md"), "New loose").unwrap();
+    assert_eq!(tree(&app.folder), before);
+
+    let review = app.review(&zip).unwrap();
+    let choices = json!({"One.md":"useBackup","Two.md":"keepCurrent","Loose.md":"useBackup"});
+    let done = app.restore(&review, choices).unwrap();
+    assert_eq!(done["count"], json!({"notes":3,"files":1,"both":2,"reminders":0}));
+    let words = |note: &Value| app.read(note).unwrap()["text"].clone();
+    assert_eq!(
+        [words(&one), words(&two), words(&three)],
+        ["Old one", "New two", "New three"]
+    );
+    let list = app.list();
+    let titled = |title: &str| {
+        let found = list["notes"].as_array().unwrap().iter().find(|n| n["title"] == title);
+        app.read(found.unwrap()).unwrap()
+    };
+    let second = titled("Three (backup)");
+    assert_eq!(second["text"], "Old three");
+    assert_ne!(second["id"], three["id"]);
+    // The second note leads to the file as it was, and the first one still to the newer file.
+    assert!(second["links"].to_string().contains("attachments/Plan (2).txt"));
+    assert_eq!(
+        fs::read(app.folder.join("attachments/Plan (2).txt")).unwrap(),
+        b"Old seats"
+    );
+    assert_eq!(fs::read(app.folder.join("attachments/Plan.txt")).unwrap(), b"New seats");
+    assert_eq!(titled("Loose")["text"], "Old loose");
+    // The words that were replaced are in the history of the note.
+    let versions = app.ask(json!({"act":"versions","id":one["id"]})).unwrap();
+    let key = &versions[0]["key"];
+    let old = app.ask(json!({"act":"readVersion","id":one["id"],"key":key})).unwrap();
+    assert_eq!(old["text"], "New one");
+
+    // A note that was changed since stops the whole undo.
+    let mut changed = second.clone();
+    changed["text"] = json!("Mine now");
+    let changed = app.save(&changed).unwrap();
+    let undo = json!({"act":"undoRestore","token":done["token"]});
+    assert!(app.ask(undo.clone()).is_err());
+    assert_eq!(words(&one), "Old one");
+    app.ask(json!({"act":"delete","id":changed["id"],"revision":changed["revision"]}))
+        .unwrap();
+    assert!(app.ask(undo).is_err());
+
+    let review = app.review(&zip).unwrap();
+    let done = app
+        .restore(
+            &review,
+            json!({"Two.md":"useBackup","attachments/Plan.txt":"useBackup","Three.md":"keepCurrent"}),
+        )
+        .unwrap();
+    assert_eq!(words(&two), "Old two");
+    assert_eq!(fs::read(app.folder.join("attachments/Plan.txt")).unwrap(), b"Old seats");
+    app.ask(json!({"act":"undoRestore","token":done["token"]})).unwrap();
+    assert_eq!(words(&two), "New two");
+    assert_eq!(fs::read(app.folder.join("attachments/Plan.txt")).unwrap(), b"New seats");
+}
+
+#[test]
+fn a_restore_refuses_a_zip_that_is_hostile_changed_or_from_a_newer_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    app.save(&draft("Plans")).unwrap();
+    app.backup(&app.preview_backup(), "Good.zip").unwrap();
+    let before = tree(&app.folder);
+    let parts = dir.path().join("parts");
+    fs::create_dir(&parts).unwrap();
+    let mut n = 0;
+    let mut zip = |files: &[(&str, &[u8])]| {
+        n += 1;
+        let list: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (name, bytes))| {
+                let path = parts.join(format!("{n}-{i}"));
+                fs::write(&path, bytes).unwrap();
+                (path, name.to_string())
+            })
+            .collect();
+        let to = dir.path().join(format!("{n}.zip"));
+        ff_export::pack::pack(&list, &to).unwrap();
+        to
+    };
+    let entry = |digest: &str| {
+        let entry = json!({"name":"A.md","kind":"note","bytes":5,"digest":digest});
+        json!({"format":1,"entries":[entry],"unread":0,"missing":0}).to_string()
+    };
+    let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let good = zip(&[("A.md", b"hello"), ("contents.json", entry(hello).as_bytes())]);
+    assert_eq!(states(&app.review(&good).unwrap()), [("A.md".into(), "new".into())]);
+    // Files that no notebook has are named as left out, with a list of contents and without one.
+    let extra = zip(&[
+        ("A.md", b"hello"),
+        ("B.md", b"not on the list"),
+        ("run.exe", b"MZ"),
+        ("contents.json", entry(hello).as_bytes()),
+    ]);
+    let review = app.review(&extra).unwrap();
+    assert_eq!((states(&review).len(), &review["leftOut"]), (1, &json!(2)));
+    let bare = zip(&[
+        ("A.md", b"hello"),
+        ("assets/0123456789abcdef0123456789abcdef.png", b"no picture"),
+        ("attachments/.hidden", b"x"),
+        ("projects/a.api.json", b"{}"),
+        ("Deleted/Old.md", b"old"),
+    ]);
+    let review = app.review(&bare).unwrap();
+    assert_eq!((states(&review).len(), &review["leftOut"]), (1, &json!(4)));
+
+    let wrong = entry(&"0".repeat(64));
+    let newer = entry(hello).replace("\"format\":1", "\"format\":2");
+    let linked = zip(&[("A.md", b"/etc/passwd")]);
+    let mut bytes = fs::read(&linked).unwrap();
+    let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    bytes[central + 5] = 3;
+    bytes[central + 38..central + 42].copy_from_slice(&(0o120777u32 << 16).to_le_bytes());
+    fs::write(&linked, bytes).unwrap();
+    let text = dir.path().join("Notes.txt");
+    fs::write(&text, "words").unwrap();
+    for bad in [
+        zip(&[("A.md", b"hello"), ("contents.json", wrong.as_bytes())]),
+        zip(&[("B.md", b"hello"), ("contents.json", entry(hello).as_bytes())]),
+        zip(&[("A.md", b"hello"), ("contents.json", newer.as_bytes())]),
+        zip(&[("A.md", b"hello"), ("contents.json", b"{")]),
+        zip(&[("A.md", b"hello"), ("../B.md", b"out")]),
+        zip(&[("A.md", b"hello"), ("/B.md", b"out")]),
+        zip(&[("run.exe", b"MZ")]),
+        linked,
+        text,
+    ] {
+        assert!(app.review(&bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(tree(&app.folder), before);
+    assert!(!dir.path().join("B.md").exists());
+    // Nothing that was unpacked for a look stays behind.
+    app.ask(json!({"act":"closeRestore"})).unwrap();
+    let scratch = dir.path().join("cache");
+    let left = walk(&scratch);
+    assert!(left.iter().all(|p| !p.ends_with("A.md")), "{left:?}");
+}
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut all = vec![];
+    for item in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if item.path().is_dir() {
+            all.extend(walk(&item.path()));
+        }
+        all.push(item.path());
+    }
+    all
+}
+
+#[test]
+fn a_second_file_that_a_synced_folder_leaves_is_named_until_a_person_chooses() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let saved = app.save(&draft("Plans")).unwrap();
+    let raw = fs::read_to_string(app.folder.join("Plans.md")).unwrap();
+    let conflict = app.folder.join("Plans.sync-conflict-20261230-101112-ABCDEFG.md");
+    // The same words in a second file are no question.
+    fs::write(&conflict, &raw).unwrap();
+    assert!(app.list().get("doubles").is_none());
+    fs::write(&conflict, raw.replace("A mug", "Two mugs")).unwrap();
+    let list = app.list();
+    let doubles = list["doubles"].as_object().unwrap();
+    let (second, first) = doubles.iter().next().unwrap();
+    assert_eq!((doubles.len(), first), (1, &saved["id"]));
+    let mut other = app.read(&json!({"id":second})).unwrap();
+    assert!(other["text"].as_str().unwrap().contains("Two mugs"));
+    // Kept as a note of its own, it is no longer a version of the first one.
+    other["title"] = json!("Plans (other version)");
+    let own = app.save(&other).unwrap();
+    assert_ne!(own["id"], saved["id"]);
+    assert!(app.list().get("doubles").is_none());
+    assert_eq!(app.read(&saved).unwrap()["text"], saved["text"]);
+    assert_eq!(app.list()["notes"].as_array().unwrap().len(), 2);
 }

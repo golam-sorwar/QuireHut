@@ -4,8 +4,11 @@ mod capture;
 mod command;
 mod film;
 mod history;
+mod last_tabs;
+mod linked_data;
 mod local;
 mod markdown;
+mod notebook_watch;
 mod places;
 mod print;
 mod publish;
@@ -21,10 +24,15 @@ pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchP
 pub use ff_export::files::natural;
 pub use film::OpenedFilmProject;
 pub use history::{HistoryItem, Visit};
+pub use last_tabs::{EarlierTab, LastTabsAsk, OpenTab};
+pub use linked_data::LinkedDataAsk;
 pub use markdown::{MarkdownAsk, MarkdownChange, MarkdownFile, MarkdownOpened, MarkdownReply, MarkdownSaved};
 pub use places::{FilePlaces, FileRefStatus, PlaceReview, ReadingPlace};
 pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
-pub use recovery::Unsaved;
+pub use recovery::{
+    work::{PageWork, WorkKept, WorkKind},
+    Unsaved,
+};
 pub use settings::{Motion, SavedRecipe, Settings, Theme, WatchRule};
 pub use store::{Broker, Work};
 #[doc(hidden)]

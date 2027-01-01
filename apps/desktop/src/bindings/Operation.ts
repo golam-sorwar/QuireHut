@@ -19,6 +19,7 @@ import type { FieldValue } from "./FieldValue";
 import type { Film } from "./Film";
 import type { Filter } from "./Filter";
 import type { FormDataFormat } from "./FormDataFormat";
+import type { FrameBackground } from "./FrameBackground";
 import type { ImageFormat } from "./ImageFormat";
 import type { MarkdownOptions } from "./MarkdownOptions";
 import type { MaskEdge } from "./MaskEdge";
@@ -74,7 +75,11 @@ longest?: number, shortest?: number, mode?: ResizeMode, anchor?: Anchor,
 /**
  * Focal point as 0..1 fractions; overrides the anchor for cover.
  */
-focus?: Point, background?: string, filter?: Filter, neverUpscale?: boolean, autoSwap?: boolean, } | { "op": "canvas", width: number, height: number, anchor?: Anchor, background?: string, } | { "op": "rotate", degrees: number, background?: string, } | { "op": "flip", axis: Axis, } | { "op": "adjust", settings: Adjust, } | { "op": "adjust-part", adjust: Adjust, mask: PartMask, } | { "op": "obscure", areas: Array<Area>, mode: ObscureMode, colour?: string, } | { "op": "text-overlay", text: string, x: number, y: number, size: number, colour: string, opacity?: number, angle?: number, tile?: boolean, bold?: boolean, } | { "op": "shape-overlay", kind: ShapeKind, points: Array<Point>, colour: string, width: number, fill?: string, opacity?: number, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
+focus?: Point, background?: string, filter?: Filter, neverUpscale?: boolean, autoSwap?: boolean, } | { "op": "canvas", width: number, height: number, anchor?: Anchor, background?: string, } | { "op": "rotate", degrees: number, background?: string, } | { "op": "flip", axis: Axis, } | { "op": "adjust", settings: Adjust, } | { "op": "adjust-part", adjust: Adjust, mask: PartMask, } | { "op": "obscure", areas: Array<Area>, mode: ObscureMode, colour?: string, } | { "op": "text-overlay", text: string, x: number, y: number, size: number, colour: string, opacity?: number, angle?: number, tile?: boolean, bold?: boolean, } | { "op": "shape-overlay", kind: ShapeKind, points: Array<Point>, colour: string, width: number, fill?: string, opacity?: number, 
+/**
+ * Words shown with a step or callout.
+ */
+text?: string, } | { "op": "frame", background?: FrameBackground, padding?: number, corner?: number, shadow?: boolean, shape?: ShapeKind, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
 /**
  * Turns a page that lies sideways or upside down, by its letters.
  */

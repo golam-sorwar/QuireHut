@@ -1,99 +1,66 @@
 <script setup lang="ts">
-import AppIcon from '@/components/AppIcon.vue';
-/**
- * Capture & Record workspace:
- * 1. Screenshot (Area, Window, Display, live desktop snip where supported, guided scrolling capture)
- * 2. Record video (presets, audio/framing controls, floating controller sync, bookmarks, recovery)
- * 3. Inspect & annotate (colour picker, pixel ruler, area crop/copy, OCR, Picture Studio handoff)
- */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
-import type { Area } from '@/bindings/Area';
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
-import type { Operation } from '@/bindings/Operation';
-import type { Point } from '@/bindings/Point';
-import AreaDraw from '@/components/AreaDraw.vue';
-import LanguageField from '@/components/LanguageField.vue';
+import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
-import ToggleSwitch from '@/components/ToggleSwitch.vue';
-import ToolShell from '@/components/ToolShell.vue';
+import type { MenuEntry } from '@/components/work/action';
+import NoticeLine from '@/components/work/NoticeLine.vue';
+import SidePanel from '@/components/work/SidePanel.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
+import StudioHeader from '@/components/work/StudioHeader.vue';
+import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
+import InspectOptions from '@/capture/inspect/InspectOptions.vue';
+import InspectStage from '@/capture/inspect/InspectStage.vue';
+import CapturePlaces from '@/capture/library/CapturePlaces.vue';
+import RecentTray from '@/capture/library/RecentTray.vue';
+import { detailsOf, tagCounts } from '@/capture/library/meta';
+import RecordOptions from '@/capture/record/RecordOptions.vue';
+import RecordStage from '@/capture/record/RecordStage.vue';
+import ShotOptions from '@/capture/shot/ShotOptions.vue';
+import ShotStage, { type ShotSource } from '@/capture/shot/ShotStage.vue';
+import { useCaptureSession } from '@/capture/session';
+import { useTakes } from '@/capture/takes';
+import { useTakeWords } from '@/capture/words';
+import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
+import RecordingTime from '@/capture/ui/RecordingTime.vue';
+import FramePanel from '@/capture/frame/FramePanel.vue';
+import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, toFrameOperation, type FrameConfig } from '@/capture/frame/frame';
+import MarkView from '@/capture/marks/MarkView.vue';
+import RedactPanel from '@/capture/redact/RedactPanel.vue';
+import { coveredAreas, type CoveredArea } from '@/capture/redact/redact';
+import { mediaUrl } from '@/lib/clip';
 import {
-  call,
-  draw,
   native,
   nativeCaptureCapabilities,
-  nativeCaptureController,
   nativeCaptureMonitors,
-  nativeCaptureShot,
-  nativeCaptureSync,
-  nativeCaptureVisibility,
+  nativeOverlayOpen,
+  nativePinOpen,
+  onCaptureLibrary,
   type NativeCaptureCapabilities,
   type NativeMonitor,
 } from '@/lib/bridge';
 import {
   application,
-  colourAt,
-  createRecorder,
   describeCapabilities,
-  distance,
-  duration,
   estimatedMbPerMinute,
-  mediaProblem,
-  presetById,
-  wholeMilliseconds,
-  RECORDING_PRESETS,
+  overlayProblem,
   registerCaptureOwner,
   support,
-  takePicture,
-  textOf,
   webview,
-  type CaptureStorageStatus,
-  type Colour,
+  type CaptureCleanupItem,
   type Host,
-  type RecordingPresetId,
-  type Screen,
   type Sink,
-  type TakeEntry,
-  type TakeStatus,
 } from '@/lib/capture';
-import { exportOnce } from '@/lib/candidate';
-import { mediaUrl } from '@/lib/clip';
-import { bytes, explain } from '@/lib/format';
-import { unsure } from '@/lib/review';
-import { createStitchStream, type StitchResult, type StitchStream } from '@/lib/stitch';
-import {
-  dropJob,
-  finished,
-  identify,
-  notify,
-  openFiles,
-  openTool,
-  rememberLanguages,
-  report,
-  settings,
-  activeId,
-  tabs,
-  track,
-  unsaved,
-} from '@/lib/store';
+import { bytes, plural } from '@/lib/format';
+import { combo, label } from '@/lib/shortcuts';
+import { activeId, notify, report, saveSettings, settings, unsaved } from '@/lib/store';
+import type { IconName } from '@/lib/icons';
 
 type Mode = 'screenshot' | 'record' | 'inspect';
-type ShotSource = 'area' | 'window' | 'display';
-
-interface SessionTake {
-  take: string;
-  kind: 'screenshot' | 'recording';
-  file: OpenedFile;
-  status: TakeStatus;
-  createdAt: number;
-  width?: number;
-  height?: number;
-  durationMs?: number;
-  bytes?: number;
-  label: string;
-  bookmarks?: number[];
-  copied?: boolean;
-}
+type Tool = 'area' | 'window' | 'screen' | 'scrolling' | 'text' | 'colour' | 'record';
 
 const props = defineProps<{
   id: string;
@@ -114,225 +81,14 @@ const initialMode = (): Mode => {
   return 'screenshot';
 };
 const mode = ref<Mode>(initialMode());
+const tool = ref<Tool>(mode.value === 'record' ? 'record' : mode.value === 'inspect' ? 'text' : 'area');
 
 const nativeCaps = ref<NativeCaptureCapabilities | null>(null);
 const monitors = ref<NativeMonitor[]>([]);
-const storageStatus = ref<CaptureStorageStatus | null>(null);
 const capabilityNotes = computed(() => describeCapabilities(host, nativeCaps.value));
 const unavailableNotes = computed(() => capabilityNotes.value.filter((n) => n.status !== 'available'));
 
-let gone = false;
-let stopActionListen: (() => void) | undefined;
-/** Files handed to another tool remain alive until QuireHut closes. */
-const handed = new Set<string>();
-
-/* ── Independent multi-take tray & recovery ── */
-
-const recentOpen = ref(false);
-const sessionTakes = ref<SessionTake[]>([]);
-const diskTakes = ref<TakeEntry[]>([]);
-
-const unsavedCount = computed(
-  () =>
-    sessionTakes.value.filter((t) => t.status !== 'saved').length +
-    diskTakes.value.filter((d) => d.status !== 'saved' && !sessionTakes.value.some((s) => s.take === d.take)).length,
-);
-
-async function refreshStorage() {
-  try {
-    if (sink.list) diskTakes.value = await sink.list();
-    if (sink.status) storageStatus.value = await sink.status();
-  } catch {
-    // Storage listing is advisory; never block capture.
-  }
-}
-
-function registerTake(entry: SessionTake) {
-  const idx = sessionTakes.value.findIndex((t) => t.take === entry.take);
-  if (idx >= 0) sessionTakes.value[idx] = entry;
-  else sessionTakes.value.unshift(entry);
-  void refreshStorage();
-}
-
-const savedNotice = (file: OpenedFile) =>
-  notify('Saved', file.name, 'info', {
-    label: 'Show in folder',
-    run: () => void call('revealFile', { handle: file.handle }).catch(report),
-  });
-
-const savingTakes = ref(new Set<string>());
-async function saveTake(take: string | undefined, customName?: string) {
-  if (!take || savingTakes.value.has(take)) return;
-  savingTakes.value.add(take);
-  try {
-    const file = await sink.save(take, customName);
-    if (!file) return;
-    const item = sessionTakes.value.find((t) => t.take === take);
-    // Keep partial takes marked partial so unmount never drops preserved recovery segments.
-    if (item && item.status !== 'partial') item.status = 'saved';
-    if (rec.result?.take === take) recordingSaved.value = true;
-    if (picture.value?.take === take) pictureSaved.value = true;
-    savedNotice(file);
-    void refreshStorage();
-  } catch (e) {
-    report(e);
-  } finally {
-    savingTakes.value.delete(take);
-  }
-}
-
-async function copyTake(take: string | undefined, asFile = false) {
-  if (!take) return;
-  if (sink.copy) {
-    try {
-      await sink.copy(take, asFile);
-      const item = sessionTakes.value.find((t) => t.take === take);
-      if (item) item.copied = true;
-      notify('Copied', asFile ? 'File copied to the clipboard.' : 'Picture copied to the clipboard.');
-      return;
-    } catch {
-      // Fall through to browser clipboard fallback below for PNGs when available.
-    }
-  }
-  if (!asFile && picture.value?.take === take && canvas.value) {
-    try {
-      const blob = await new Promise<Blob | null>((ok) => canvas.value!.toBlob(ok, 'image/png'));
-      if (blob && 'ClipboardItem' in window && navigator.clipboard?.write) {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        notify('Copied', 'Picture copied to the clipboard.');
-        return;
-      }
-    } catch {
-      // Handled below.
-    }
-  }
-  notify('Not copied', 'Clipboard access was unavailable. Use Save as… instead.', 'error');
-}
-
-const discardTarget = ref<string | null>(null);
-
-function askDiscard(take: string) {
-  if (!take) return;
-  if (running.value && rec.take === take) {
-    dropping.value = true;
-    return;
-  }
-  discardTarget.value = take;
-}
-
-async function discardTake(take: string) {
-  if (running.value && rec.take === take) return;
-  const idx = sessionTakes.value.findIndex((t) => t.take === take);
-  if (idx >= 0) sessionTakes.value.splice(idx, 1);
-  if (picture.value?.take === take) forgetPicture(false);
-  // Only the recorder that owns this id may be reset. Another take is removed by itself.
-  if (!running.value && rec.take === take && rec.result?.take === take) {
-    if (handed.has(take)) recorder.reset();
-    else await recorder.cancel();
-    void refreshStorage();
-    return;
-  }
-  if (rec.result?.take === take && rec.take !== take) rec.result = null;
-  if (!handed.has(take)) {
-    await sink.drop(take).catch(() => undefined);
-  }
-  void refreshStorage();
-}
-
-async function confirmDiscardTarget() {
-  const take = discardTarget.value;
-  discardTarget.value = null;
-  if (!take || (running.value && rec.take === take)) return;
-  await discardTake(take);
-}
-
-function showRecording(
-  take: string,
-  file: OpenedFile,
-  saved: boolean,
-  details?: { bookmarks?: number[]; durationMs?: number; width?: number; height?: number; label?: string },
-) {
-  if (running.value) {
-    notify('Still recording', 'Stop the current recording before opening another. This one stays in Recent captures.');
-    return;
-  }
-  // The recorder's own result already holds its marks. A different take must not inherit them.
-  viewed.value =
-    rec.take === take
-      ? null
-      : {
-          take,
-          bookmarks: details?.bookmarks ?? [],
-          durationMs: details?.durationMs ?? 0,
-          width: details?.width ?? 0,
-          height: details?.height ?? 0,
-          label: details?.label ?? 'Recording',
-        };
-  rec.result = { take, file };
-  rec.phase = 'done';
-  recordingSaved.value = saved;
-  mode.value = 'record';
-}
-
-async function openRecoveredTake(entry: TakeEntry) {
-  if (!sink.recover) return;
-  if (entry.active || (running.value && rec.take === entry.take)) {
-    notify('Still recording', 'This recording is still in progress.');
-    return;
-  }
-  try {
-    const res = await sink.recover(entry.take);
-    if (!res.file) return;
-    registerTake({
-      take: entry.take,
-      kind: entry.kind,
-      file: res.file,
-      status: entry.status,
-      createdAt: entry.createdAt * 1000,
-      width: entry.width || undefined,
-      height: entry.height || undefined,
-      durationMs: entry.durationMs || undefined,
-      bytes: entry.bytes || undefined,
-      label: entry.label || (entry.kind === 'screenshot' ? 'Recovered screenshot' : 'Recovered recording'),
-      bookmarks: entry.bookmarks ? [...entry.bookmarks] : undefined,
-    });
-    if (entry.kind === 'screenshot') {
-      await show(res.file, entry.take, entry.status === 'saved');
-      mode.value = 'inspect';
-    } else {
-      showRecording(entry.take, res.file, entry.status === 'saved', entry);
-    }
-    recentOpen.value = false;
-  } catch (e) {
-    report(e);
-  }
-}
-
-async function saveAllUnsaved() {
-  const live = running.value ? rec.take : '';
-  const seen = new Set<string>();
-  const ready: string[] = [];
-  let skipped = 0;
-  const consider = (take: string, status: string, active?: boolean, lost = 0) => {
-    if (!take || take === live || active || status === 'saved' || seen.has(take)) return;
-    seen.add(take);
-    if (status === 'partial' || status === 'incomplete' || lost > 0) skipped += 1;
-    else ready.push(take);
-  };
-  for (const item of sessionTakes.value) consider(item.take, item.status);
-  for (const disk of diskTakes.value) consider(disk.take, disk.status, disk.active, disk.lostSegments?.length ?? 0);
-  if (skipped) {
-    notify(
-      'Some captures need a choice',
-      skipped === 1
-        ? 'One incomplete capture stays unsaved until you recover it.'
-        : `${skipped} incomplete captures stay unsaved until you recover each one.`,
-    );
-  }
-  for (const take of ready) await saveTake(take);
-}
-
-/* ── Screenshot mode ── */
+/* ── Screenshot options ── */
 
 const shotSource = ref<ShotSource>('area');
 const selectedDisplay = ref(1);
@@ -343,267 +99,12 @@ const hideWindowOnShot = ref(true);
 const autoCopyShot = ref(false);
 const exportFormat = ref<'png' | 'jpeg' | 'webp'>('png');
 const exportQuality = ref(90);
-const shooting = ref(false);
-const countdown = ref(0);
-const shotProblem = ref('');
-let abandon = false;
-
 const canTakeShot = computed(() => !can.picture || !!nativeCaps.value?.nativeScreenshot);
 
-async function shoot() {
-  if (shooting.value) return;
-  shooting.value = true;
-  abandon = false;
-  shotProblem.value = '';
-  try {
-    if (nativeCaps.value?.nativeScreenshot && native) {
-      if (delay.value > 0 && shotSource.value !== 'display') {
-        for (let left = delay.value; left > 0 && !abandon && !gone; left--) {
-          countdown.value = left;
-          await new Promise((ok) => setTimeout(ok, 1000));
-        }
-        countdown.value = 0;
-        if (abandon || gone) return;
-      }
-      const res = await nativeCaptureShot({
-        mode: shotSource.value,
-        display: shotSource.value === 'display' ? selectedDisplay.value : undefined,
-        includePointer: includePointer.value,
-        includeShadow: includeShadow.value,
-        hideWindow: hideWindowOnShot.value,
-        delaySeconds: shotSource.value === 'display' ? delay.value : 0,
-        label: `Screenshot (${shotSource.value})`,
-      });
-      if (!res || gone) return;
-      registerTake({
-        take: res.take,
-        kind: 'screenshot',
-        file: res.file,
-        status: 'unsaved',
-        createdAt: Date.now(),
-        width: res.width,
-        height: res.height,
-        bytes: res.bytes,
-        label: `Screenshot (${shotSource.value})`,
-      });
-      await show(res.file, res.take, false);
-      mode.value = 'inspect';
-      if (autoCopyShot.value) void copyTake(res.take, false);
-      return;
-    }
+/* ── Recording and takes ── */
 
-    const shot = await takePicture(
-      host,
-      sink,
-      delay.value,
-      (left) => (countdown.value = left),
-      () => abandon || gone,
-    );
-    if (!shot) return;
-    if (gone) return void sink.drop(shot.take);
-    registerTake({
-      take: shot.take,
-      kind: 'screenshot',
-      file: shot.file,
-      status: 'unsaved',
-      createdAt: Date.now(),
-      label: `Screenshot (${shotSource.value})`,
-    });
-    await show(shot.file, shot.take, false);
-    mode.value = 'inspect';
-    if (autoCopyShot.value) void copyTake(shot.take, false);
-  } catch (e) {
-    const ours = typeof e === 'object' && e !== null && 'info' in e;
-    if (ours) report(e);
-    else shotProblem.value = mediaProblem(e, 'screen');
-  } finally {
-    countdown.value = 0;
-    shooting.value = false;
-  }
-}
-
-/* ── Guided scrolling screenshot (reuses one permitted stream, supports split export) ── */
-
-const scrollActive = ref(false);
-const scrollCount = ref(0);
-const scrollPreview = ref<StitchResult | null>(null);
-const scrollWorking = ref(false);
-const scrollNote = ref('');
-let scrollStream: MediaStream | null = null;
-let scrollScreen: Screen | null = null;
-let scrollStitch: StitchStream | null = null;
-
-function releaseScrollStream() {
-  scrollScreen?.close();
-  scrollStream?.getTracks().forEach((t) => t.stop());
-  scrollScreen = null;
-  scrollStream = null;
-}
-
-function startScrolling() {
-  releaseScrollStream();
-  scrollStitch?.release();
-  scrollStitch = createStitchStream();
-  scrollActive.value = true;
-  scrollCount.value = 0;
-  scrollPreview.value = null;
-  scrollNote.value =
-    'Capture the first view of the page, then scroll down and add each next frame without re-picking the window.';
-}
-
-async function addScrollFrame() {
-  if (scrollWorking.value || !canTakeShot.value) return;
-  scrollWorking.value = true;
-  shotProblem.value = '';
-  try {
-    if (!scrollScreen || !scrollStream || scrollStream.getTracks().some((t) => t.readyState === 'ended')) {
-      releaseScrollStream();
-      scrollStream = await host.devices!.getDisplayMedia!({ video: true, audio: false });
-      scrollScreen = await host.see(scrollStream);
-    }
-    const pngBytes = await scrollScreen.png();
-    const bitmap = await createImageBitmap(new Blob([new Uint8Array(pngBytes)], { type: 'image/png' }));
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx || !scrollStitch) return;
-      ctx.drawImage(bitmap, 0, 0);
-      const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      scrollStitch.add({ width: bitmap.width, height: bitmap.height, data: new Uint8ClampedArray(pixels.data) });
-      scrollCount.value = scrollStitch.count();
-      scrollPreview.value = scrollStitch.preview();
-      scrollNote.value = scrollPreview.value.truncated
-        ? 'Single-image height limit reached. Finish to export ordered split parts without losing rows.'
-        : `${scrollCount.value} frame${scrollCount.value === 1 ? '' : 's'} · ${scrollPreview.value.height} px tall`;
-    } finally {
-      bitmap.close();
-    }
-  } catch (e) {
-    releaseScrollStream();
-    const ours = typeof e === 'object' && e !== null && 'info' in e;
-    if (ours) report(e);
-    else shotProblem.value = mediaProblem(e, 'screen');
-  } finally {
-    scrollWorking.value = false;
-  }
-}
-
-function undoScrollFrame() {
-  if (!scrollStitch?.undo()) return;
-  scrollCount.value = scrollStitch.count();
-  scrollPreview.value = scrollCount.value ? scrollStitch.preview() : null;
-}
-
-function cancelScrolling() {
-  releaseScrollStream();
-  scrollStitch?.release();
-  scrollStitch = null;
-  scrollActive.value = false;
-  scrollCount.value = 0;
-  scrollPreview.value = null;
-  scrollNote.value = '';
-}
-
-async function saveStitchedPart(part: StitchResult, label: string): Promise<{ take: string; file: OpenedFile } | null> {
-  const c = document.createElement('canvas');
-  c.width = part.width;
-  c.height = part.height;
-  const ctx = c.getContext('2d');
-  if (!ctx) return null;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(part.data), part.width, part.height), 0, 0);
-  const blob = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/png'));
-  if (!blob) return null;
-  const bytesData = new Uint8Array(await blob.arrayBuffer());
-  const { take: id } = await sink.start('png', label);
-  const CHUNK = 4 << 20;
-  for (let at = 0; at < bytesData.length; at += CHUNK) {
-    await sink.piece(id, at, bytesData.subarray(at, at + CHUNK));
-  }
-  const file = await sink.keep(id);
-  registerTake({
-    take: id,
-    kind: 'screenshot',
-    file,
-    status: 'unsaved',
-    createdAt: Date.now(),
-    width: part.width,
-    height: part.height,
-    bytes: bytesData.length,
-    label,
-  });
-  return { take: id, file };
-}
-
-async function finishScrolling() {
-  if (!scrollStitch || !scrollPreview.value?.width) return;
-  scrollWorking.value = true;
-  try {
-    const parts: StitchResult[] = [];
-    let next = scrollStitch.takeNext();
-    while (next) {
-      parts.push(next);
-      next = scrollStitch.takeNext();
-    }
-    let firstResult: { take: string; file: OpenedFile } | null = null;
-    for (let i = 0; i < parts.length; i++) {
-      const label = parts.length > 1 ? `Scrolling screenshot (part ${i + 1} of ${parts.length})` : 'Scrolling screenshot';
-      const savedPart = await saveStitchedPart(parts[i]!, label);
-      if (i === 0) firstResult = savedPart;
-    }
-    cancelScrolling();
-    if (firstResult) {
-      await show(firstResult.file, firstResult.take, false);
-      mode.value = 'inspect';
-      if (parts.length > 1) {
-        notify('Split into parts', `Created ${parts.length} ordered parts in Recent captures without dropping rows.`);
-      }
-    }
-  } catch (e) {
-    report(e);
-  } finally {
-    scrollWorking.value = false;
-  }
-}
-
-/* ── Recording mode ── */
-
-const recorder = createRecorder(host, sink);
-const rec = recorder.state;
-const presetId = ref<RecordingPresetId>('everyday');
-const activePreset = computed(() => presetById(presetId.value));
-const recordFit = ref<'fit' | 'fill'>('fit');
-const playbackVideo = useTemplateRef<HTMLVideoElement>('playbackVideo');
-const microphone = ref(false);
-const computer = ref(false);
-const onlyArea = ref(false);
-const recordCountdown = ref(0);
-const timedStopSeconds = ref(0);
-const useFloatingController = ref(true);
-const minimizeOnRecord = ref(false);
-const moreRecordSettings = ref(false);
-const videoArea = ref<Area | null>(null);
-const recordingSaved = ref(false);
-const unplayable = ref(false);
-/** Marks and size of a reopened take. Absent while the result is the recording that just finished. */
-const viewed = ref<{
-  take: string;
-  bookmarks: number[];
-  durationMs: number;
-  width: number;
-  height: number;
-  label: string;
-} | null>(null);
-/** Marks shown with the recording on screen. A reopened take keeps the marks it was saved with. */
-const shownMarks = computed(() =>
-  viewed.value && rec.result && viewed.value.take === rec.result.take ? viewed.value.bookmarks : rec.bookmarks,
-);
-
-const running = computed(() =>
-  ['asking', 'choosing', 'countdown', 'starting', 'recording', 'paused', 'saving'].includes(rec.phase),
-);
-
+const session = useCaptureSession(props.host, props.sink);
+const { rec, activePreset, microphone, computer, onlyArea, running, dropping, recordingSaved, dropRecording } = session;
 const estMbMin = computed(() =>
   estimatedMbPerMinute(
     activePreset.value.videoBitsPerSecond,
@@ -611,561 +112,684 @@ const estMbMin = computed(() =>
   ),
 );
 
-const sound = computed(() => {
-  if (rec.phase === 'idle' || rec.phase === 'asking') return null;
-  const over = rec.phase === 'saving' || rec.phase === 'done';
-  const data = rec.phase === 'recording' || rec.phase === 'paused';
-  const computerSound = {
-    off: 'off',
-    on: over ? 'recorded' : data ? 'being recorded' : 'shared',
-    missing: over
-      ? 'not recorded'
-      : 'not being recorded. The choice came without sound: share a whole screen and turn on its sound option',
-  }[rec.computer];
-  const micLabel = !rec.microphone ? 'off' : rec.micMuted ? 'muted' : 'on';
-  return { computerSound, microphone: micLabel, missing: rec.computer === 'missing' };
-});
+const recentOpen = ref(true);
+const panelOpen = ref(true);
+const loadingTakes = ref(true);
+const query = ref('');
+const place = ref('all');
+const placeTag = ref('');
+const selectedTake = ref('');
+const searchBox = useTemplateRef<HTMLInputElement>('searchBox');
+const shotStage = useTemplateRef<InstanceType<typeof ShotStage>>('shotStage');
+const recordStage = useTemplateRef<InstanceType<typeof RecordStage>>('recordStage');
+const inspectStage = useTemplateRef<InstanceType<typeof InspectStage>>('inspectStage');
+const markViewRef = useTemplateRef<InstanceType<typeof MarkView>>('markView');
 
-const says = computed(
-  () =>
-    ({
-      idle: 'Nothing is being recorded.',
-      asking: 'Waiting for you to choose what to share…',
-      choosing: 'Choose the area to record.',
-      countdown: `Starting in ${rec.countdown} s…`,
-      starting: 'Starting…',
-      recording: 'Recording',
-      paused: 'Paused',
-      saving: 'Finishing the recording…',
-      done: 'Recorded',
-      recoverable: 'The recording needs attention',
-    })[rec.phase],
-);
-
-let timer = 0;
-const dropping = ref(false);
-function cancelRecording() {
-  if (rec.phase === 'recording' || rec.phase === 'paused') dropping.value = true;
-  else void recorder.cancel();
-}
-function dropRecording() {
-  dropping.value = false;
-  void recorder.cancel();
-}
-
-let syncBroken = false;
-async function pushControllerSync() {
-  if (!native) return;
-  const ok = await nativeCaptureSync({
-    sessionId: rec.sessionId,
-    phase: rec.phase,
-    elapsedMs: wholeMilliseconds(rec.elapsed),
-    bytes: rec.bytes,
-    micOn: rec.microphone,
-    micMuted: rec.micMuted,
-    computerAudio: rec.computer,
-    cameraOn: false,
-    drawMode: false,
-    sourceLabel: onlyArea.value ? 'Selected area' : 'Screen or window',
-    controllerOpen: useFloatingController.value,
-    excludedFromCapture: false,
-  });
-  if (!ok && !syncBroken && (rec.phase === 'recording' || rec.phase === 'paused')) {
-    syncBroken = true;
-    await nativeCaptureVisibility(true);
-    notify('Recording controls', 'The recording bar could not be updated. Use this window to stop.');
-  } else if (ok) {
-    syncBroken = false;
-  }
-}
-
-function seekBookmark(ms: number) {
-  if (playbackVideo.value) {
-    playbackVideo.value.currentTime = Math.max(0, ms / 1000);
-  }
-}
-
-watch(
-  () => rec.phase,
-  (phase, prev) => {
-    clearInterval(timer);
-    if (phase !== 'recording' && phase !== 'paused') dropping.value = false;
-    if (phase === 'recording') {
-      timer = window.setInterval(() => {
-        recorder.tick();
-        pushControllerSync();
-      }, 250);
-      if (useFloatingController.value && native) {
-        void nativeCaptureController(true).then((opened) => {
-          // Only minimize after the floating controller is confirmed open so a stop control stays reachable.
-          if (opened && minimizeOnRecord.value && prev === 'starting') {
-            void nativeCaptureVisibility(false);
-          }
-        });
-      }
-    }
-    if (phase === 'recoverable' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-      void refreshStorage();
-    }
-    if (phase === 'done' && prev === 'saving' && rec.result && rec.take === rec.result.take) {
-      viewed.value = null;
-      if (native) {
-        void nativeCaptureController(false);
-        if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-      }
-      registerTake({
-        take: rec.result.take,
-        kind: 'recording',
-        file: rec.result.file,
-        status: recordingSaved.value ? 'saved' : 'unsaved',
-        createdAt: Date.now(),
-        width: rec.actual?.width,
-        height: rec.actual?.height,
-        durationMs: Math.round(rec.elapsed),
-        bytes: rec.bytes,
-        label: `${activePreset.value.name} recording`,
-        bookmarks: [...rec.bookmarks],
-      });
-      if (sink.meta) {
-        const savedTake = rec.result.take;
-        void sink
-          .meta(savedTake, {
-            durationMs: Math.round(rec.elapsed),
-            width: rec.actual?.width,
-            height: rec.actual?.height,
-            bookmarks: [...rec.bookmarks],
-            label: `${activePreset.value.name} recording`,
-          })
-          .catch(() => notify('Recording details', 'The recording is kept. Its marks could not be saved.'));
-      }
-    } else if (phase === 'done' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-    }
-    if (phase === 'idle' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-    }
-    pushControllerSync();
-    const tab = tabs.find((t) => t.id === props.id);
-    if (tab) {
-      tab.title = phase === 'recording' ? '● Recording' : phase === 'paused' ? 'Recording paused' : 'Capture & Record';
-    }
+const takes = useTakes(sink, session, {
+  openInspect: (file, take, alreadySaved) => {
+    panelOpen.value = true;
+    return inspectStage.value?.show(file, take, alreadySaved);
   },
-);
-
-function record() {
-  const last = rec.result?.take;
-  const lastWasSaved = recordingSaved.value;
-  recordingSaved.value = false;
-  unplayable.value = false;
-  videoArea.value = null;
-  void recorder.start({
-    microphone: microphone.value && !can.microphone,
-    computer: computer.value && !can.sound,
-    area: onlyArea.value && !can.area,
-    countdownSeconds: recordCountdown.value,
-    videoBitsPerSecond: activePreset.value.videoBitsPerSecond,
-    maxDurationSeconds: timedStopSeconds.value,
-    preset: activePreset.value,
-    fit: recordFit.value,
-    label: `${activePreset.value.name} recording`,
-  });
-  // Only drop a previous take automatically if it was already saved and not handed to another tool.
-  if (last && lastWasSaved && !handed.has(last)) {
-    const idx = sessionTakes.value.findIndex((t) => t.take === last);
-    if (idx >= 0) sessionTakes.value.splice(idx, 1);
-    void sink.drop(last).catch(() => undefined);
-  }
-}
-
-function handOn(tool: 'convert-video' | 'repair-media', values: Record<string, string> = {}) {
-  if (!rec.result) return;
-  handed.add(rec.result.take);
-  openTool(tool, [rec.result.file], values);
-}
-
-const middle = ([w, h]: [number, number]): Area => ({
-  x: Math.round(w / 4),
-  y: Math.round(h / 4),
-  w: Math.max(1, Math.round(w / 2)),
-  h: Math.max(1, Math.round(h / 2)),
+  openRecording: (take, file, saved, details) => recordStage.value?.showRecording(take, file, saved, details),
+  setInspectMode: () => {
+    mode.value = 'inspect';
+  },
+  closeTray: () => {
+    // The library stays in the middle; opening a take only brings its panel forward.
+    panelOpen.value = true;
+  },
+  forgetPicture: (take) => inspectStage.value?.forgetTake(take),
+  replacePicture: (take, file) => inspectStage.value?.replaceFile(take, file),
+  markPictureSaved: (take) => inspectStage.value?.markSaved(take),
+  pictureCanvas: (take) => inspectStage.value?.canvasFor(take) ?? null,
 });
 
-function discardRecording() {
-  const take = rec.result?.take;
-  if (take) {
-    const idx = sessionTakes.value.findIndex((t) => t.take === take);
-    if (idx >= 0) sessionTakes.value.splice(idx, 1);
-  }
-  if (rec.result && handed.has(rec.result.take)) recorder.reset();
-  else void recorder.cancel();
-  void refreshStorage();
+const words = useTakeWords(sink, takes);
+const searchWords = computed(() => (settings.capture.searchText ? words.words.value : {}));
+const deleteWordsOpen = ref(false);
+
+function setCaptureSetting<K extends keyof typeof settings.capture>(key: K, value: (typeof settings.capture)[K]) {
+  void saveSettings({ capture: { ...settings.capture, [key]: value } });
 }
-
-/* ── Inspect & annotate mode ── */
-
-interface Shown {
-  file: OpenedFile;
-  session: string;
-  full: [number, number];
-  width: number;
-  data: Uint8ClampedArray;
-  take?: string;
+function toggleSearchText() {
+  const next = !settings.capture.searchText;
+  setCaptureSetting('searchText', next);
+  if (!next && (takes.hasWords() || Object.keys(words.words.value).length > 0)) deleteWordsOpen.value = true;
 }
-const picture = shallowRef<Shown | null>(null);
-const pictureSaved = ref(false);
-const opening = ref(false);
-const problem = ref('');
-const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
-const closeSession = (session: string) => void call('close', { session }).catch(() => undefined);
-
-function forgetPicture(dropTake = true) {
-  const p = picture.value;
-  if (!p) return;
-  closeSession(p.session);
-  if (dropTake && p.take && !handed.has(p.take)) {
-    const idx = sessionTakes.value.findIndex((t) => t.take === p.take);
-    if (idx >= 0) sessionTakes.value.splice(idx, 1);
-    void sink.drop(p.take).catch(() => undefined);
-  }
-  picture.value = null;
-  problem.value = '';
-  clearTools();
+function toggleStoreTitles() {
+  setCaptureSetting('storeTitles', !settings.capture.storeTitles);
 }
-
-async function show(file: OpenedFile, take?: string, alreadySaved = false) {
-  opening.value = true;
-  problem.value = '';
-  try {
-    const known = await identify(file);
-    if (known.error) {
-      const x = explain(known.error);
-      problem.value = `${known.name}: ${x.title}. ${x.next}`;
-      return;
-    }
-    if (known.info?.type !== 'image') {
-      problem.value = `${known.name} is not a picture.`;
-      return;
-    }
-    const { session } = await call('open', { handle: known.handle });
-    let pixels;
-    try {
-      pixels = await draw('preview', { session, steps: [], max: 4096, extras: [] });
-    } catch (e) {
-      closeSession(session);
-      throw e;
-    }
-    if (gone) return closeSession(session);
-    // Switching preview keeps previous unsaved takes alive in the Recent captures tray!
-    forgetPicture(false);
-    pictureSaved.value = alreadySaved;
-    picture.value = { file: known, session, full: pixels.full, width: pixels.width, data: pixels.data, take };
-    if (take) {
-      const item = sessionTakes.value.find((t) => t.take === take);
-      if (item) {
-        item.width = pixels.full[0];
-        item.height = pixels.full[1];
-      }
-    }
-    await nextTick();
-    const c = canvas.value;
-    if (c) {
-      c.width = pixels.width;
-      c.height = pixels.height;
-      c.getContext('2d')?.putImageData(new ImageData(pixels.data, pixels.width, pixels.height), 0, 0);
-    }
-  } catch (e) {
-    report(e);
-  } finally {
-    opening.value = false;
-  }
+interface CleanPlan {
+  days: number;
+  items: CaptureCleanupItem[];
+  count: number;
+  bytes: number;
 }
-
-async function pick() {
-  try {
-    const file = (await call('pickFiles', { many: false, kinds: ['image'] }))[0];
-    if (file) {
-      await show(file);
-      mode.value = 'inspect';
-    }
-  } catch (e) {
-    report(e);
-  }
-}
-
-async function pasteFromClipboard() {
-  try {
-    const files = await call('pasteImage');
-    if (files[0]) {
-      await show(files[0]);
-      mode.value = 'inspect';
-    } else {
-      notify('No picture on clipboard', 'Copy a picture first, then paste it here.');
-    }
-  } catch (e) {
-    report(e);
-  }
-}
-
-async function edit(targetMode: 'mark' | 'crop') {
-  const p = picture.value;
-  if (!p) return;
-  if (p.take) handed.add(p.take);
-  await openFiles([p.file], targetMode);
-}
-
-async function savePictureFormatted() {
-  const p = picture.value;
-  if (!p) return;
-  if (exportFormat.value === 'png' && p.take) {
-    await saveTake(p.take);
+const cleanPlan = ref<CleanPlan | null>(null);
+async function chooseCleanAge(days: number) {
+  if (!days) {
+    cleanPlan.value = null;
+    setCaptureSetting('cleanAfterDays', 0);
     return;
   }
-  const stem = p.file.name.replace(/(.)\.[^.]{1,8}$/, '$1');
-  const ext = exportFormat.value === 'jpeg' ? 'jpg' : exportFormat.value;
-  const encode: Operation =
-    exportFormat.value === 'png'
-      ? { op: 'encode', format: 'png' }
-      : { op: 'encode', format: exportFormat.value, quality: exportQuality.value };
-  const saved = await exportOnce(
-    p.file.handle,
-    [{ op: 'orient', mode: 'auto' }, { op: 'metadata', policy: 'remove-personal' }, encode],
-    `${stem}.${ext}`,
-  );
-  if (saved && p.take) {
-    pictureSaved.value = true;
-    const item = sessionTakes.value.find((t) => t.take === p.take);
-    if (item && item.status !== 'partial') item.status = 'saved';
-  }
-}
-
-/* ── Area crop / copy / annotate ── */
-
-const area = ref<Area | null>(null);
-const cutting = ref(false);
-const areaSteps = (a: Area): Operation[] => [
-  { op: 'orient', mode: 'auto' },
-  { op: 'crop', x: a.x, y: a.y, width: a.w, height: a.h },
-  { op: 'metadata', policy: 'remove-personal' },
-  { op: 'encode', format: 'png' },
-];
-const areaName = (name: string) => `${name.replace(/(.)\.[^.]{1,8}$/, '$1')}-area.png`;
-
-async function saveArea() {
-  const p = picture.value;
-  if (!p || !area.value || cutting.value) return;
-  cutting.value = true;
-  await exportOnce(p.file.handle, areaSteps(area.value), areaName(p.file.name));
-  cutting.value = false;
-}
-
-async function copyArea() {
-  const p = picture.value;
-  if (!p || !area.value || cutting.value) return;
-  cutting.value = true;
-  let job = '';
-  try {
-    job = await call('start', {
-      request: {
-        schema: 1,
-        inputs: [{ handle: p.file.handle, revision: '' }],
-        steps: areaSteps(area.value),
-        pattern: areaName(p.file.name).replace(/[{}]/g, ''),
-        resource: settings.resource,
-      },
-    });
-    await track(job);
-    const item = (await finished(job)).items[0];
-    const output = item?.outputs[0];
-    if (output) {
-      await call('copyOutput', { handle: output.handle, file: false });
-      notify('Copied', 'Selected area copied to the clipboard.');
-    } else if (item?.error) {
-      report(item.error);
-    }
-  } catch (e) {
-    report(e);
-  } finally {
-    if (job) void dropJob(job);
-    cutting.value = false;
-  }
-}
-
-async function annotateArea() {
-  const p = picture.value;
-  if (!p || !area.value || cutting.value) return;
-  cutting.value = true;
-  let job = '';
-  try {
-    job = await call('start', {
-      request: {
-        schema: 1,
-        inputs: [{ handle: p.file.handle, revision: '' }],
-        steps: areaSteps(area.value),
-        pattern: areaName(p.file.name).replace(/[{}]/g, ''),
-        resource: settings.resource,
-      },
-    });
-    await track(job);
-    const item = (await finished(job)).items[0];
-    const output = item?.outputs[0];
-    if (output) await openFiles([await call('useOutput', { handle: output.handle, keep: true })], 'mark');
-    else if (item?.error) report(item.error);
-  } catch (e) {
-    report(e);
-  } finally {
-    if (job) void dropJob(job);
-    cutting.value = false;
-  }
-}
-
-/* ── Colour and distance ── */
-
-const tool = ref<'colour' | 'measure' | 'area'>('colour');
-const pointer = ref<Point | null>(null);
-const picked = ref<Colour | null>(null);
-const marks = ref<Point[]>([]);
-const measured = computed(() => (marks.value.length === 2 ? distance(marks.value[0]!, marks.value[1]!) : null));
-
-function place(at: Point) {
-  const p = picture.value;
-  if (!p || tool.value === 'area') return;
-  pointer.value = at;
-  if (tool.value === 'measure') {
-    marks.value = marks.value.length === 1 ? [marks.value[0]!, at] : [at];
+  if (!sink.cleanPreview) {
+    setCaptureSetting('cleanAfterDays', days);
     return;
   }
-  const k = p.width / p.full[0];
-  picked.value = colourAt(p.data, p.width, Math.floor(at.x * k), Math.floor(at.y * k));
-}
-
-function clicked(e: MouseEvent) {
-  const p = picture.value;
-  const r = canvas.value?.getBoundingClientRect();
-  if (!p || !r?.width || !r.height) return;
-  const clamp = (v: number, size: number) => Math.min(size - 1, Math.max(0, Math.floor(v * size)));
-  place({ x: clamp((e.clientX - r.left) / r.width, p.full[0]), y: clamp((e.clientY - r.top) / r.height, p.full[1]) });
-}
-
-function key(e: KeyboardEvent) {
-  const p = picture.value;
-  if (!p) return;
-  const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-  const at = pointer.value ?? { x: Math.floor(p.full[0] / 2), y: Math.floor(p.full[1] / 2) };
-  if (by) {
-    const n = e.shiftKey ? 10 : 1;
-    pointer.value = {
-      x: Math.min(p.full[0] - 1, Math.max(0, at.x + by[0]! * n)),
-      y: Math.min(p.full[1] - 1, Math.max(0, at.y + by[1]! * n)),
+  try {
+    const plan = await sink.cleanPreview(days);
+    const items = plan.items ?? [];
+    cleanPlan.value = {
+      days,
+      items,
+      count: plan.count ?? items.length,
+      bytes: plan.bytes ?? items.reduce((sum, item) => sum + (item.bytes ?? 0), 0),
     };
-  } else if (e.key === 'Enter' || e.key === ' ') place(at);
-  else return;
-  e.preventDefault();
-}
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    notify('Copied', text.length > 80 ? `${text.slice(0, 80)}…` : text);
-  } catch {
-    notify('Not copied', 'The system did not allow it. Select the text and copy it.', 'error');
-  }
-}
-
-/* ── OCR ── */
-
-const languages = ref([...settings.ocrLanguages]);
-const reading = ref(false);
-const words = ref<string | null>(null);
-const doubtful = ref(0);
-let turn = 0;
-
-async function read() {
-  const p = picture.value;
-  if (!p || reading.value || !languages.value.length) return;
-  const mine = ++turn;
-  reading.value = true;
-  words.value = null;
-  try {
-    const page = await call('recognise', {
-      handle: p.file.handle,
-      page: 0,
-      languages: languages.value,
-      profile: settings.ocrProfile,
-      detect: true,
-    });
-    void rememberLanguages({ languages: languages.value, profile: settings.ocrProfile });
-    if (mine !== turn) return;
-    words.value = textOf(page);
-    doubtful.value = page.words.filter(unsure).length;
   } catch (e) {
-    if (mine === turn) report(e);
-  } finally {
-    if (mine === turn) reading.value = false;
+    report(e);
   }
 }
-
-function clearTools() {
-  turn++;
-  reading.value = false;
-  words.value = null;
-  pointer.value = null;
-  picked.value = null;
-  marks.value = [];
-  area.value = null;
+async function confirmCleanAge() {
+  const plan = cleanPlan.value;
+  if (!plan) return;
+  cleanPlan.value = null;
+  setCaptureSetting('cleanAfterDays', plan.days);
+  if (sink.clean && plan.items.length) {
+    try {
+      await sink.clean(plan.days);
+    } catch (e) {
+      report(e);
+    }
+  }
+  await takes.refreshStorage();
+}
+async function deleteStoredWords() {
+  deleteWordsOpen.value = false;
+  if (await words.forgetAll()) notify('Deleted', 'Stored picture words were removed.');
 }
 
-watch(tool, () => {
-  marks.value = [];
-  if (tool.value === 'area') pointer.value = null;
+const showPicture = (file: OpenedFile, take?: string, alreadySaved = false) => inspectStage.value?.show(file, take, alreadySaved);
+
+/* ── Library places, counts and chosen capture ── */
+
+interface TakeSummary {
+  take: string;
+  kind: 'screenshot' | 'recording';
+  status: string;
+  label: string;
+  bytes: number;
+  title: string;
+  tags: string[];
+  favourite: boolean;
+}
+const allTakes = computed<TakeSummary[]>(() => {
+  const map = new Map<string, TakeSummary>();
+  for (const disk of takes.diskTakes)
+    map.set(disk.take, {
+      take: disk.take,
+      kind: disk.kind,
+      status: disk.status,
+      label: disk.label || (disk.kind === 'screenshot' ? 'Screenshot' : 'Recording'),
+      bytes: disk.bytes ?? 0,
+      ...detailsOf(disk),
+    });
+  for (const item of takes.sessionTakes)
+    map.set(item.take, {
+      take: item.take,
+      kind: item.kind,
+      status: item.status,
+      label: item.label,
+      bytes: item.bytes ?? 0,
+      ...detailsOf(item),
+    });
+  return [...map.values()];
+});
+const countLabel = computed(() => (allTakes.value.length === 1 ? '1 capture' : `${allTakes.value.length} captures`));
+const totalBytes = computed(() => allTakes.value.reduce((sum, item) => sum + (item.bytes || 0), 0));
+const spaceUsed = computed(() => takes.storageStatus?.usedBytes ?? totalBytes.value);
+const counts = computed<Record<string, number>>(() => {
+  const list = allTakes.value;
+  return {
+    all: list.length,
+    pictures: list.filter((item) => item.kind === 'screenshot').length,
+    videos: list.filter((item) => item.kind === 'recording').length,
+    scrolling: list.filter((item) => /scroll/i.test(item.label)).length,
+    favourites: list.filter((item) => item.favourite).length,
+    unsaved: list.filter((item) => item.status !== 'saved').length,
+  };
+});
+const tags = computed(() => tagCounts(allTakes.value));
+const chosen = computed(() => allTakes.value.find((item) => item.take === selectedTake.value));
+const hasChosen = computed(() => !!chosen.value);
+
+function pickPlace(of: string, tag = ''): void {
+  if (tag && placeTag.value === tag) {
+    placeTag.value = '';
+    return;
+  }
+  place.value = of;
+  placeTag.value = tag;
+}
+function selectTake(take: string): void {
+  selectedTake.value = take;
+  panelOpen.value = true;
+}
+function focusSearch(): void {
+  searchBox.value?.focus();
+}
+
+/* ── Available tools ── */
+
+const areaOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeAreaScreenshot : !can.picture));
+const windowOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeWindowScreenshot : !can.picture));
+const screenOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeDisplayScreenshot : !can.picture));
+
+const tools = computed<{ id: Tool; label: string; icon: IconName; hint: string; combo?: string }[]>(() => {
+  const list: { id: Tool; label: string; icon: IconName; hint: string; combo?: string; available: boolean }[] = [
+    {
+      id: 'area',
+      label: 'Area',
+      icon: 'crop',
+      hint: 'Take a picture of an area',
+      combo: 'capture-area',
+      available: areaOk.value,
+    },
+    { id: 'window', label: 'Window', icon: 'browser', hint: 'Take a picture of a window', available: windowOk.value },
+    { id: 'screen', label: 'Screen', icon: 'desktop', hint: 'Take a picture of the screen', available: screenOk.value },
+    { id: 'scrolling', label: 'Scrolling', icon: 'layers', hint: 'Stitch a scrolling page', available: !can.picture },
+    { id: 'text', label: 'Text', icon: 'scan-text', hint: 'Read text from a picture', available: true },
+    { id: 'colour', label: 'Colour', icon: 'text-colour', hint: 'Pick a colour from a picture', available: true },
+    { id: 'record', label: 'Record', icon: 'video', hint: 'Record your screen', combo: 'capture-record', available: !can.record },
+  ];
+  return list.filter((item) => item.available);
 });
 
-/* ── Lifecycle & authoritative session action routing ── */
+function chooseTool(id: Tool): void {
+  panelOpen.value = true;
+  selectedTake.value = '';
+  tool.value = id;
+  if (id === 'record') {
+    mode.value = 'record';
+  } else if (id === 'text' || id === 'colour') {
+    mode.value = 'inspect';
+    if (id === 'colour' && inspectStage.value) inspectStage.value.inspect.tool = 'colour';
+  } else if (id === 'scrolling') {
+    mode.value = 'screenshot';
+    void shotStage.value?.startScrolling();
+  } else {
+    shotSource.value = id === 'screen' ? 'display' : id;
+    mode.value = 'screenshot';
+  }
+}
+
+watch(mode, (next) => {
+  panelOpen.value = true;
+  if (next === 'record') {
+    tool.value = 'record';
+    selectedTake.value = '';
+  } else if (next === 'screenshot') {
+    if (tool.value !== 'scrolling') tool.value = shotSource.value === 'display' ? 'screen' : shotSource.value;
+    selectedTake.value = '';
+  } else if (next === 'inspect') {
+    if (tool.value !== 'text' && tool.value !== 'colour') tool.value = 'text';
+  }
+});
+
+/* ── Actions ── */
+
+function newCapture(): void {
+  panelOpen.value = true;
+  selectedTake.value = '';
+  if (mode.value === 'record') {
+    if (!can.record && !running.value) recordStage.value?.record();
+    return;
+  }
+  if (mode.value === 'inspect') {
+    if (!inspectStage.value?.picture) void inspectStage.value?.inspect.pick();
+    return;
+  }
+  if (tool.value === 'scrolling') {
+    void (shotStage.value?.scrollActive ? shotStage.value.addScrollFrame() : shotStage.value?.startScrolling());
+    return;
+  }
+  if (canTakeShot.value) void shotStage.value?.shoot();
+}
+const newCaptureDisabled = computed(() => {
+  if (mode.value === 'record') return !!can.record || running.value;
+  if (mode.value === 'screenshot') return !canTakeShot.value;
+  return false;
+});
+
+const readAfterShot = ref(false);
+const activePanel = ref<'none' | 'mark' | 'frame' | 'redact'>('none');
+const activeTakeId = ref('');
+const activeInitialMarks = ref<string | null>(null);
+const frameConfig = ref<FrameConfig>(cloneFrameConfig(DEFAULT_FRAME_CONFIG));
+const frameBusy = ref(false);
+const redactAreas = ref<CoveredArea[]>([]);
+const redactDismissed = ref(false);
+const redactBusy = ref(false);
+
+const framePreviewStyle = computed(() => {
+  const cfg = frameConfig.value;
+  const bg = cfg.bgKind === 'gradient' ? `linear-gradient(90deg, ${cfg.gradient[0]}, ${cfg.gradient[1]})` : cfg.colour;
+  const pad = Math.round(cfg.padding * 120);
+  const rad = Math.round(cfg.corner * 80);
+  return {
+    background: bg,
+    padding: `${pad}px`,
+    borderRadius: '10px',
+    innerRadius: cfg.shape === 'ellipse' ? '50%' : `${rad}px`,
+    shadow: cfg.shadow ? '0 10px 28px rgba(0,0,0,0.28)' : 'none',
+  };
+});
+
+async function openMark(take: string) {
+  activeTakeId.value = take;
+  activeInitialMarks.value = null;
+  if (sink.notes) {
+    try {
+      const saved = await sink.notes(take, 'marks');
+      activeInitialMarks.value = saved ? JSON.stringify(saved) : null;
+    } catch {
+      activeInitialMarks.value = null;
+    }
+  }
+  activePanel.value = 'mark';
+}
+function openFrame(take: string) {
+  activeTakeId.value = take;
+  activePanel.value = 'frame';
+}
+async function openRedact(take: string) {
+  activeTakeId.value = take;
+  redactAreas.value = [];
+  if (sink.notes) {
+    try {
+      redactAreas.value = coveredAreas(await sink.notes(take, 'marks'));
+    } catch (e) {
+      report(e);
+    }
+  }
+  activePanel.value = 'redact';
+}
+async function saveOrCopyFramed(copy: boolean) {
+  const take = activeTakeId.value;
+  if (!take || frameBusy.value) return;
+  frameBusy.value = true;
+  try {
+    const { take: sendTake } = await import('@/lib/bridge');
+    await sendTake({
+      step: 'frame',
+      take,
+      operation: toFrameOperation(frameConfig.value),
+      copy,
+    });
+    notify(copy ? 'Framed picture copied' : 'Framed picture saved', 'The original capture stays unchanged.', 'info');
+  } catch (err) {
+    report(err);
+  } finally {
+    frameBusy.value = false;
+  }
+}
+const activeMarksVersion = computed(() => (activeTakeId.value ? (takes.takeItem(activeTakeId.value)?.marksVersion ?? 0) : 0));
+const framePreviewUrl = computed(() => {
+  if (!activeTakeId.value) return '';
+  const base = mediaUrl(`take/${activeTakeId.value}/picture`);
+  return activeMarksVersion.value > 0 ? `${base}?v=${activeMarksVersion.value}` : base;
+});
+
+async function flattenHiddenParts() {
+  const take = activeTakeId.value;
+  if (!take || redactBusy.value) return;
+  redactBusy.value = true;
+  try {
+    const { take: sendTake } = await import('@/lib/bridge');
+    const res = (await sendTake({ step: 'flatten', take })) as { marksVersion?: number } | null;
+    await takes.refreshMarkedPicture(take, res?.marksVersion);
+    words.clearWords(take);
+    void takes.refreshStorage();
+    redactAreas.value = [];
+    activePanel.value = 'none';
+    notify('Hidden parts removed', 'The kept capture, preview and words were replaced without the hidden pixels.', 'info');
+  } catch (err) {
+    report(err);
+  } finally {
+    redactBusy.value = false;
+  }
+}
+async function pinTake(take: string) {
+  if (!native) return;
+  const ok = await nativePinOpen({ take });
+  if (!ok) {
+    notify('Could not pin capture', 'At most 20 pictures can be pinned at once.', 'error');
+  }
+}
+async function saveTakeMarks(take: string, json: string) {
+  if (!sink.note) return;
+  try {
+    const parsed = JSON.parse(json) as { version: number; width: number; height: number; operations: unknown[] };
+    const res = (await sink.note(take, 'marks', parsed)) as { marksVersion?: number } | null;
+    await takes.refreshMarkedPicture(take, res?.marksVersion);
+    words.clearWords(take);
+    void takes.refreshStorage();
+    notify('Marks saved', 'Your marks were saved beside this capture.', 'info');
+  } catch (err) {
+    report(err);
+    throw err;
+  }
+}
+/** The screen overlay takes areas and screens. The system's own picker takes the rest and whatever the overlay cannot. */
+async function captureSource(source: ShotSource, how: 'overlay' | 'picker' | 'read' = 'overlay'): Promise<void> {
+  readAfterShot.value = how === 'read';
+  shotSource.value = source;
+  tool.value = source === 'display' ? 'screen' : source;
+  mode.value = 'screenshot';
+  selectedTake.value = '';
+  panelOpen.value = true;
+  if (native && how === 'overlay' && source !== 'window') {
+    const why = await nativeOverlayOpen(source === 'display' ? 'screen' : 'area');
+    if (!why) return;
+    const said = overlayProblem(why);
+    // The stage says it itself when the system refuses its own tool for the same reason.
+    if (said && !(why === 'permission' && nativeCaps.value?.nativeScreenshot)) notify('Using the system picker', said);
+  }
+  if (canTakeShot.value) void shotStage.value?.shoot();
+}
+function startScrollingCapture(): void {
+  mode.value = 'screenshot';
+  tool.value = 'scrolling';
+  selectedTake.value = '';
+  panelOpen.value = true;
+  void shotStage.value?.startScrolling();
+}
+function openPicture(): void {
+  mode.value = 'inspect';
+  panelOpen.value = true;
+  void inspectStage.value?.inspect.pick();
+}
+function chosenId(): string {
+  return inspectStage.value?.picture?.take || selectedTake.value || rec.result?.take || '';
+}
+function saveChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p) {
+    void inspectStage.value?.inspect.savePictureFormatted();
+    return;
+  }
+  const id = chosenId();
+  if (id) void takes.saveTake(id);
+}
+function copyChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p?.take) {
+    void takes.copyTake(p.take, false);
+    return;
+  }
+  const id = chosenId();
+  if (id) void takes.copyTake(id, chosen.value?.kind === 'recording');
+}
+function discardChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p) {
+    inspectStage.value?.inspect.forgetPicture(true);
+    return;
+  }
+  const id = chosenId();
+  if (id) takes.askDiscard(id);
+}
+
+function startRecording(): void {
+  mode.value = 'record';
+  panelOpen.value = true;
+  if (!running.value && !can.record) recordStage.value?.record();
+}
+function stopRecording(): void {
+  void session.handleAction('stop');
+}
+function togglePause(): void {
+  void session.handleAction('toggle-pause');
+}
+
+const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
+  const id = chosenId();
+  const recording = rec.phase === 'recording' || rec.phase === 'paused';
+  const picture = inspectStage.value?.picture;
+  return {
+    File: [
+      { label: 'New capture', icon: 'plus', run: newCapture, disabled: newCaptureDisabled.value },
+      { label: 'Open a picture…', icon: 'image', run: openPicture },
+      { label: 'Save chosen capture…', icon: 'save', run: saveChosen, disabled: !id && !picture, divide: true },
+      { label: 'Copy chosen capture', icon: 'copy', run: copyChosen, disabled: !id && !picture },
+      { label: 'Discard chosen capture', icon: 'trash', run: discardChosen, disabled: !id && !picture },
+    ],
+    Edit: [
+      {
+        label: 'Annotate or redact',
+        icon: 'pen',
+        run: () => {
+          if (picture) void inspectStage.value?.inspect.edit('mark');
+        },
+        disabled: !picture,
+      },
+      {
+        label: 'Crop',
+        icon: 'crop',
+        run: () => {
+          if (picture) void inspectStage.value?.inspect.edit('crop');
+        },
+        disabled: !picture,
+      },
+      {
+        label: 'Read text',
+        icon: 'scan-text',
+        run: () => inspectStage.value?.inspect.read(),
+        disabled: !picture || inspectStage.value?.inspect.reading,
+      },
+      {
+        label: takes.metaOf(selectedTake.value).favourite ? 'Remove from favourites' : 'Add to favourites',
+        icon: 'star',
+        checked: takes.metaOf(selectedTake.value).favourite,
+        run: () => takes.toggleFavourite(selectedTake.value),
+        disabled: !hasChosen.value,
+      },
+    ],
+    Capture: [
+      {
+        label: 'Take a screen picture',
+        icon: 'crop',
+        keys: label(combo('capture-shot')),
+        run: () => void captureSource(shotSource.value, 'picker'),
+        disabled: !canTakeShot.value,
+      },
+      {
+        label: 'Capture area',
+        icon: 'crop',
+        keys: label(combo('capture-area')),
+        run: () => void captureSource('area'),
+        disabled: !canTakeShot.value,
+      },
+      { label: 'Capture window', icon: 'browser', run: () => void captureSource('window'), disabled: !canTakeShot.value },
+      { label: 'Capture screen', icon: 'desktop', run: () => void captureSource('display'), disabled: !canTakeShot.value },
+      { label: 'Scrolling capture', icon: 'layers', run: startScrollingCapture, disabled: !canTakeShot.value, divide: true },
+      { label: 'Inspect a picture…', icon: 'search', run: openPicture },
+    ],
+    Record: [
+      {
+        label: recording ? 'Stop recording' : 'Start recording',
+        icon: recording ? 'stop' : 'video',
+        keys: label(combo('capture-record')),
+        run: recording ? stopRecording : startRecording,
+        disabled: !recording && !!can.record,
+      },
+      {
+        label: rec.phase === 'paused' ? 'Resume recording' : 'Pause recording',
+        icon: rec.phase === 'paused' ? 'play' : 'pause',
+        keys: label(combo('capture-pause')),
+        run: togglePause,
+        disabled: !recording,
+      },
+      {
+        label: 'Record only an area',
+        icon: 'crop',
+        checked: onlyArea.value,
+        run: () => (onlyArea.value = !onlyArea.value),
+        disabled: !!can.area || recording || running.value,
+      },
+      {
+        label: 'Record computer sound',
+        icon: 'speaker',
+        checked: computer.value,
+        run: () => (computer.value = !computer.value),
+        disabled: !!can.sound || recording || running.value,
+      },
+      {
+        label: 'Record the microphone',
+        icon: 'mic',
+        checked: microphone.value,
+        run: () => (microphone.value = !microphone.value),
+        disabled: !!can.microphone || recording || running.value,
+      },
+      {
+        label: 'Mute microphone',
+        icon: 'mic-off',
+        keys: label(combo('capture-mute')),
+        run: () => void session.handleAction('toggle-mic'),
+        disabled: !recording || !rec.microphone,
+      },
+    ],
+    View: [
+      { label: 'Captures side panel', checked: panelOpen.value, run: () => (panelOpen.value = !panelOpen.value) },
+      { label: 'Capture library', checked: recentOpen.value, run: () => (recentOpen.value = !recentOpen.value) },
+      { label: 'Search captures', icon: 'search', run: focusSearch },
+      { label: 'Search text in pictures', checked: settings.capture.searchText, run: toggleSearchText },
+      { label: 'Store window titles', checked: settings.capture.storeTitles, run: toggleStoreTitles },
+      {
+        label: 'Clean up captures after',
+        divide: true,
+        items: [
+          { label: 'Never', checked: settings.capture.cleanAfterDays === 0, run: () => void chooseCleanAge(0) },
+          { label: '7 days', checked: settings.capture.cleanAfterDays === 7, run: () => void chooseCleanAge(7) },
+          { label: '30 days', checked: settings.capture.cleanAfterDays === 30, run: () => void chooseCleanAge(30) },
+          { label: '90 days', checked: settings.capture.cleanAfterDays === 90, run: () => void chooseCleanAge(90) },
+        ],
+      },
+      { label: 'All captures', checked: !placeTag.value && place.value === 'all', run: () => pickPlace('all'), divide: true },
+      { label: 'Unsaved captures', checked: place.value === 'unsaved', run: () => pickPlace('unsaved') },
+      { label: 'Favourites', checked: place.value === 'favourites', run: () => pickPlace('favourites') },
+    ],
+  };
+});
+
+const panelTitle = computed(() => {
+  if (mode.value === 'inspect') return inspectStage.value?.picture ? 'Chosen picture' : 'Inspect & annotate';
+  if (mode.value === 'record') return running.value ? 'Recording' : rec.result ? 'Recorded take' : 'Record video';
+  if (hasChosen.value) return 'Chosen capture';
+  return 'New capture';
+});
+
+const recordingLabel = computed(() => {
+  if (rec.phase === 'recording') return 'Recording';
+  if (rec.phase === 'paused') return 'Paused';
+  if (rec.phase === 'countdown') return 'Starting soon';
+  if (rec.phase === 'asking' || rec.phase === 'choosing') return 'Choosing what to share';
+  if (rec.phase === 'starting') return 'Starting…';
+  if (rec.phase === 'saving') return 'Finishing…';
+  if (rec.phase === 'done') return 'Recorded';
+  if (rec.phase === 'recoverable') return 'Needs attention';
+  return 'Not recording';
+});
+const showRecordingTime = computed(() => ['recording', 'paused', 'saving', 'done'].includes(rec.phase));
+
+const summaryText = computed(() => {
+  if (mode.value === 'screenshot') {
+    const source = shotSource.value === 'area' ? 'Area' : shotSource.value === 'window' ? 'Window' : 'Display';
+    return `${source} · ${delay.value ? `${delay.value} s delay` : 'Immediate'} · ${exportFormat.value.toUpperCase()}`;
+  }
+  if (mode.value === 'record') {
+    return `${activePreset.value.name} (${activePreset.value.summary}) · Mic ${microphone.value && !can.microphone ? 'on' : 'off'} · Computer audio ${computer.value && !can.sound ? 'on' : 'off'} · ~${estMbMin.value} MB/min`;
+  }
+  const p = inspectStage.value?.picture;
+  return p ? `${p.file.name} · ${p.full[0]} × ${p.full[1]} px` : 'No picture open';
+});
+
+/* ── Commands from the menu bar, shortcuts and small windows ── */
+
+function afterShot() {
+  mode.value = 'inspect';
+  if (!readAfterShot.value) return;
+  readAfterShot.value = false;
+  if (inspectStage.value) void inspectStage.value.inspect.read();
+}
+
+/** Goes on with a picture that the overlay or its small card made. */
+async function goOn(what: string, take: string) {
+  if (what === 'mark') {
+    await takes.refreshStorage();
+    selectedTake.value = take;
+    await openMark(take);
+    return;
+  }
+  if (!(await takes.openAny(take))) {
+    notify('Capture not found', 'It is no longer in the library.', 'error');
+    return;
+  }
+  if (what === 'text') void inspectStage.value?.inspect.read();
+}
 
 function handleCaptureAction(action: string) {
-  if (action === 'toggle-pause') {
-    if (rec.phase === 'recording') recorder.pause();
-    else if (rec.phase === 'paused') recorder.resume();
-  } else if (action === 'pause') {
-    recorder.pause();
-  } else if (action === 'resume') {
-    recorder.resume();
-  } else if (action === 'stop') {
-    void recorder.stop();
-  } else if (action === 'discard') {
-    dropRecording();
-  } else if (action === 'toggle-mic') {
-    recorder.toggleMicMute();
-    pushControllerSync();
-  } else if (action === 'bookmark') {
-    recorder.addBookmark();
-  } else if (action === 'take-screenshot') {
+  if (session.handleAction(action)) return;
+  if (action === 'take-screenshot') {
+    readAfterShot.value = false;
     mode.value = 'screenshot';
-    void shoot();
+    void shotStage.value?.shoot();
   } else if (action === 'capture-area') {
-    mode.value = 'screenshot';
-    shotSource.value = 'area';
-    void shoot();
-  } else if (action === 'start-recording') {
+    void captureSource('area');
+  } else if (action === 'capture-window') {
+    void captureSource('window');
+  } else if (action === 'capture-screen') {
+    void captureSource('display');
+  } else if (action === 'capture-text') {
+    void captureSource('area', 'read');
+  } else if (action === 'pick-area') {
+    void captureSource('area', 'picker');
+  } else if (action === 'pick-screen') {
+    void captureSource('display', 'picker');
+  } else if (action.startsWith('take:')) {
+    const [, what = '', take = ''] = action.split(':');
+    void goOn(what, take);
+  } else if (action === 'start-recording' || action === 'toggle-recording') {
     mode.value = 'record';
-    if (!running.value) record();
+    if (!running.value) recordStage.value?.record();
   }
 }
 
+let stopActionListen: (() => void) | undefined;
+let stopLibraryListen: (() => void) | undefined;
+let gone = false;
+
 onMounted(async () => {
+  if (native) {
+    // A waiting command needs to know what this system can do.
+    nativeCaps.value = await nativeCaptureCapabilities();
+    monitors.value = await nativeCaptureMonitors();
+    const stop = await onCaptureLibrary(() => void takes.followLibrary());
+    if (gone) return stop();
+    stopLibraryListen = stop;
+  }
   stopActionListen = registerCaptureOwner(props.id, handleCaptureAction, {
     session: () => rec.sessionId,
     live: () => running.value,
     visible: () => activeId.value === props.id,
   });
-  if (native) {
-    nativeCaps.value = await nativeCaptureCapabilities();
-    monitors.value = await nativeCaptureMonitors();
+  void takes.refreshStorage().finally(() => (loadingTakes.value = false));
+  const cleanDays = settings.capture.cleanAfterDays;
+  if ([7, 30, 90].includes(cleanDays) && sink.clean) {
+    void sink
+      .clean(cleanDays)
+      .then(() => takes.refreshStorage())
+      .catch(() => undefined);
   }
-  void refreshStorage();
 });
 
 unsaved.set(
@@ -1173,961 +797,448 @@ unsaved.set(
   () =>
     running.value ||
     (rec.phase === 'done' && !recordingSaved.value) ||
-    sessionTakes.value.some((t) => t.status !== 'saved') ||
-    (!!picture.value?.take && !pictureSaved.value),
+    takes.sessionTakes.some((t) => t.status !== 'saved') ||
+    (!!inspectStage.value?.picture?.take && !inspectStage.value.pictureSaved),
 );
 
 onBeforeUnmount(() => {
   gone = true;
-  clearInterval(timer);
   stopActionListen?.();
-  releaseScrollStream();
-  if (native) void nativeCaptureController(false);
-  forgetPicture(false);
-  for (const t of sessionTakes.value) {
-    if (t.status === 'saved' && !handed.has(t.take)) {
+  stopLibraryListen?.();
+  for (const t of takes.sessionTakes) {
+    if (t.status === 'saved' && !takes.handed.has(t.take)) {
       void sink.drop(t.take).catch(() => undefined);
     }
   }
-  if (rec.result && handed.has(rec.result.take)) recorder.reset();
-  else if (running.value) void recorder.cancel();
 });
-
-if (props.files?.[0]) void show(props.files[0]);
 </script>
 
 <template>
-  <ToolShell title="Capture & Record" summary="Take screenshots, record your screen, or inspect and annotate pictures">
-    <div class="top-bar fit-760">
-      <SegmentedControl
-        v-model="mode"
-        label="Capture mode"
-        named
-        :options="[
-          { value: 'screenshot', label: 'Screenshot', icon: 'image' },
-          { value: 'record', label: 'Record video', icon: 'video' },
-          { value: 'inspect', label: 'Inspect & annotate', icon: 'highlight' },
-        ]"
-      />
-      <div class="row">
-        <p class="summary-strip" data-testid="status-summary">
-          <template v-if="mode === 'screenshot'">
-            <span>{{ shotSource === 'area' ? 'Area' : shotSource === 'window' ? 'Window' : 'Display' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ delay ? `${delay} s delay` : 'Immediate' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ exportFormat.toUpperCase() }}</span>
-          </template>
-          <template v-else-if="mode === 'record'">
-            <span>{{ activePreset.name }} ({{ activePreset.summary }})</span>
-            <span aria-hidden="true">·</span>
-            <span>Mic {{ microphone && !can.microphone ? 'on' : 'off' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>Computer audio {{ computer && !can.sound ? 'on' : 'off' }}</span>
-            <span aria-hidden="true">·</span>
-            <span class="num">~{{ estMbMin }} MB/min</span>
-          </template>
-          <template v-else>
-            <span v-if="picture">{{ picture.file.name }} · {{ picture.full[0] }} × {{ picture.full[1] }} px</span>
-            <span v-else>No picture open</span>
-          </template>
-        </p>
+  <section class="capture-workspace" :class="`mode-${mode}`" data-studio="capture" aria-label="Capture &amp; Record">
+    <StudioHeader kind="capture" name="Capture &amp; Record" :state="countLabel" :menus="menus">
+      <template #center>
+        <SegmentedControl
+          v-model="mode"
+          label="Capture mode"
+          named
+          :options="[
+            { value: 'screenshot', label: 'Screenshot', icon: 'image' },
+            { value: 'record', label: 'Record video', icon: 'video' },
+            { value: 'inspect', label: 'Inspect & annotate', icon: 'highlight' },
+          ]"
+        />
+      </template>
+      <template #actions>
+        <input
+          ref="searchBox"
+          v-model="query"
+          type="search"
+          class="input filter"
+          aria-label="Search captures"
+          placeholder="Search captures"
+          maxlength="512"
+        />
         <button
           type="button"
-          class="btn"
-          :aria-label="unsavedCount ? `Recent captures, ${unsavedCount} not saved` : 'Recent captures'"
+          class="btn quiet"
+          :aria-label="takes.unsavedCount ? `Recent captures, ${takes.unsavedCount} not saved` : 'Recent captures'"
           title="Recent captures"
           data-testid="recent-toggle"
           :aria-expanded="recentOpen"
           @click="recentOpen = !recentOpen"
         >
-          <AppIcon name="history" :size="18" /><span class="bar-word">Recent captures</span
-          ><span v-if="unsavedCount" class="badge num">{{ unsavedCount }}</span>
+          <AppIcon name="history" :size="18" /><span class="bar-word">Recent</span
+          ><span v-if="takes.unsavedCount" class="badge num">{{ takes.unsavedCount }}</span>
         </button>
-      </div>
-    </div>
-
-    <!-- Recent captures & crash recovery tray -->
-    <section v-if="recentOpen" class="tray" aria-label="Recent captures" data-testid="recent-tray">
-      <div class="tray-head">
-        <strong>Recent captures &amp; recovery</strong>
-        <div class="row">
-          <button
-            v-if="sessionTakes.some((t) => t.status !== 'saved')"
-            type="button"
-            class="btn"
-            data-testid="save-all"
-            @click="saveAllUnsaved"
-          >
-            Save all unsaved
-          </button>
-          <button type="button" class="btn quiet" @click="recentOpen = false">Close</button>
-        </div>
-      </div>
-      <p class="muted small">
-        Unsaved captures stay in QuireHut’s local cache until you save or discard them. Saved copies remain where you placed them.
-        <template v-if="storageStatus?.freeBytes"> · {{ bytes(storageStatus.freeBytes) }} free on temporary drive </template>
-      </p>
-      <p v-if="!sessionTakes.length && !diskTakes.length" class="muted">No recent captures yet.</p>
-      <ul v-else class="tray-list">
-        <li v-for="item in sessionTakes" :key="item.take" class="tray-item" :data-testid="`take-${item.take}`">
-          <div class="tray-meta">
-            <strong>{{ item.label }}</strong>
-            <span class="pill" :class="item.status">{{ item.status }}</span>
-            <span v-if="item.width && item.height" class="muted num">{{ item.width }} × {{ item.height }}</span>
-            <span v-else-if="item.durationMs" class="muted num">{{ duration(item.durationMs) }}</span>
-            <span v-if="item.bytes" class="muted num">{{ bytes(item.bytes) }}</span>
-          </div>
-          <div class="row">
-            <button
-              type="button"
-              class="btn"
-              @click="
-                item.kind === 'screenshot'
-                  ? (show(item.file, item.take, item.status === 'saved'), (mode = 'inspect'), (recentOpen = false))
-                  : (showRecording(item.take, item.file, item.status === 'saved', item), (recentOpen = false))
-              "
-            >
-              Open
-            </button>
-            <button type="button" class="btn" @click="copyTake(item.take, item.kind === 'recording')">
-              {{ item.kind === 'screenshot' ? 'Copy' : 'Copy file' }}
-            </button>
-            <button type="button" class="btn primary" :disabled="savingTakes.has(item.take)" @click="saveTake(item.take)">
-              Save…
-            </button>
-            <button type="button" class="btn quiet" @click="askDiscard(item.take)">Discard</button>
-          </div>
-        </li>
-        <li
-          v-for="disk in diskTakes.filter((d) => !sessionTakes.some((s) => s.take === d.take))"
-          :key="disk.take"
-          class="tray-item"
-        >
-          <div class="tray-meta">
-            <strong>{{ disk.label || (disk.kind === 'screenshot' ? 'Screenshot' : 'Recording') }}</strong>
-            <span class="pill" :class="disk.status">{{ disk.status }}</span>
-            <span v-if="disk.bytes" class="muted num">{{ bytes(disk.bytes) }}</span>
-          </div>
-          <div class="row">
-            <button type="button" class="btn primary" @click="openRecoveredTake(disk)">Recover</button>
-            <button type="button" class="btn quiet" @click="askDiscard(disk.take)">Discard</button>
-          </div>
-        </li>
-      </ul>
-    </section>
-
-    <!-- ── SCREENSHOT STAGE ── -->
-    <div v-show="mode === 'screenshot'" class="stack scroll fill" data-testid="screenshot-section">
-      <p v-if="!canTakeShot" class="note warn" data-testid="capture-unavailable">{{ can.picture }}</p>
-      <p v-if="shotProblem" class="note bad" role="alert" data-testid="shot-problem">{{ shotProblem }}</p>
-      <p v-if="countdown" class="countdown num" role="status">Taking screenshot in {{ countdown }} s</p>
-
-      <div v-if="scrollActive" class="stage-card">
-        <h3>Guided scrolling capture</h3>
-        <p class="muted">{{ scrollNote }}</p>
-        <div class="row">
-          <button type="button" class="btn primary" :disabled="scrollWorking || !canTakeShot" @click="addScrollFrame">
-            {{ scrollWorking ? 'Capturing…' : scrollCount ? 'Add next scrolled frame' : 'Capture first frame' }}
-          </button>
-          <button type="button" class="btn" :disabled="!scrollCount || scrollWorking" @click="undoScrollFrame">Undo last</button>
-          <button type="button" class="btn primary" :disabled="!scrollPreview || scrollWorking" @click="finishScrolling">
-            Finish &amp; stitch
-          </button>
-          <button type="button" class="btn quiet" @click="cancelScrolling">Cancel</button>
-        </div>
-        <p v-if="scrollPreview" class="muted num">
-          Stitched size: {{ scrollPreview.width }} × {{ scrollPreview.height }} px · {{ scrollPreview.seams.length }} seam{{
-            scrollPreview.seams.length === 1 ? '' : 's'
-          }}
-          <template v-if="scrollPreview.skippedDuplicates">
-            · {{ scrollPreview.skippedDuplicates }} unchanged frame skipped
-          </template>
-        </p>
-      </div>
-
-      <div v-else class="stage-card empty-stage">
-        <h3>
-          {{
-            shotSource === 'area'
-              ? 'Capture a custom area'
-              : shotSource === 'window'
-                ? 'Capture a single window'
-                : 'Capture a full display'
-          }}
-        </h3>
-        <p class="muted">
-          <template v-if="nativeCaps?.nativeScreenshot">
-            QuireHut hides briefly while you pick on your live desktop, then opens the result in Inspect &amp; annotate. Press
-            Escape to cancel.
-          </template>
-          <template v-else>
-            Choose a window or screen in the system picker. To keep only a custom part, use Area in Inspect &amp; annotate right
-            after.
-          </template>
-        </p>
-        <div class="row">
-          <button
-            type="button"
-            class="btn primary"
-            data-testid="take-picture"
-            :disabled="!canTakeShot || shooting"
-            @click="shoot"
-          >
-            {{ shooting ? 'Capturing…' : 'Take a screen picture' }}
-          </button>
-          <button v-if="shooting && countdown" type="button" class="btn" @click="abandon = true">Cancel</button>
-          <button type="button" class="btn" :disabled="!canTakeShot" @click="startScrolling">Guided scrolling capture…</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ── RECORD VIDEO STAGE ── -->
-    <div v-show="mode === 'record'" class="stack scroll fill" data-testid="screen-section">
-      <p v-if="can.record" class="note warn" data-testid="record-unavailable">{{ can.record }}</p>
-
-      <div class="status-bar" data-testid="recording-state" :data-phase="rec.phase">
-        <div class="row">
-          <span v-if="rec.phase === 'recording' || rec.phase === 'paused'" class="dot" :class="rec.phase" aria-hidden="true" />
-          <strong role="status">{{ says }}</strong>
-          <span
-            v-if="['recording', 'paused', 'saving', 'done'].includes(rec.phase)"
-            class="num"
-            role="timer"
-            data-testid="recording-timer"
-            >{{ duration(rec.elapsed) }}</span
-          >
-          <span v-if="rec.bytes" class="muted num">{{ bytes(rec.bytes) }}</span>
-          <span v-if="rec.bookmarks.length" class="muted num">
-            · {{ rec.bookmarks.length }} mark{{ rec.bookmarks.length === 1 ? '' : 's' }}
-          </span>
-        </div>
-        <div v-if="running" class="row">
-          <button
-            v-if="rec.microphone && (rec.phase === 'recording' || rec.phase === 'paused')"
-            type="button"
-            class="btn"
-            :aria-pressed="!rec.micMuted"
-            @click="
-              recorder.toggleMicMute();
-              pushControllerSync();
-            "
-          >
-            {{ rec.micMuted ? 'Unmute mic' : 'Mute mic' }}
-          </button>
-          <button
-            v-if="rec.phase === 'recording' || rec.phase === 'paused'"
-            type="button"
-            class="btn"
-            @click="recorder.addBookmark()"
-          >
-            Add bookmark
-          </button>
-          <button v-if="rec.phase === 'recording'" type="button" class="btn" data-testid="record-pause" @click="recorder.pause">
-            Pause
-          </button>
-          <button
-            v-if="rec.phase === 'paused'"
-            type="button"
-            class="btn primary"
-            data-testid="record-resume"
-            @click="recorder.resume"
-          >
-            Resume
-          </button>
-          <button
-            v-if="rec.phase === 'recording' || rec.phase === 'paused'"
-            type="button"
-            class="btn danger"
-            data-testid="record-stop"
-            @click="recorder.stop"
-          >
-            Stop
-          </button>
-          <button
-            v-if="rec.phase !== 'saving'"
-            type="button"
-            class="btn quiet"
-            data-testid="record-cancel"
-            @click="cancelRecording"
-          >
-            Cancel
-          </button>
-        </div>
-        <div v-else-if="rec.phase === 'recoverable'" class="row">
-          <button type="button" class="btn primary" data-testid="record-retry" @click="recorder.retry()">Try again</button>
-          <button type="button" class="btn quiet" @click="askDiscard(rec.take)">Discard</button>
-        </div>
-      </div>
-
-      <p v-if="sound" class="muted" :class="{ 'note warn': sound.missing }" role="status" data-testid="recording-sound">
-        Computer sound: {{ sound.computerSound }} · Microphone: {{ sound.microphone }}
-      </p>
-      <p v-if="rec.problem" class="note bad" role="alert" data-testid="recording-problem">{{ rec.problem }}</p>
-      <p v-if="rec.note" class="note warn" role="alert" data-testid="recording-note">{{ rec.note }}</p>
-
-      <template v-if="rec.phase === 'choosing' && rec.live && rec.size">
-        <p class="muted">Nothing is recorded yet. Drag over the picture, or use the middle and adjust it.</p>
-        <div class="row">
-          <button type="button" class="btn primary" :disabled="!videoArea" @click="videoArea && recorder.choose(videoArea)">
-            Record this area
-          </button>
-          <button type="button" class="btn" @click="videoArea = middle(rec.size)">Use the middle</button>
-        </div>
-        <div class="chooser">
-          <video :srcObject.prop="rec.live" autoplay muted playsinline aria-label="The shared screen" />
-          <AreaDraw v-model="videoArea" :size="rec.size" label="Area to record" />
-        </div>
+        <button type="button" class="btn primary" :disabled="newCaptureDisabled" @click="newCapture">
+          <AppIcon name="plus" :size="16" />New capture
+        </button>
       </template>
+      <template #toolbar>
+        <ToolRow>
+          <ToolGroup :rank="0">
+            <ToolButton
+              v-for="item in tools"
+              :key="item.id"
+              :name="item.label"
+              :icon="item.icon"
+              :hint="item.hint"
+              :combo="item.combo"
+              :on="tool === item.id"
+              @click="chooseTool(item.id)"
+            >
+              <span class="bar-word">{{ item.label }}</span>
+            </ToolButton>
+          </ToolGroup>
+          <ToolGroup :rank="0">
+            <ShotOptions
+              v-show="mode === 'screenshot'"
+              inline
+              v-model:shot-source="shotSource"
+              v-model:selected-display="selectedDisplay"
+              v-model:delay="delay"
+              v-model:include-pointer="includePointer"
+              v-model:include-shadow="includeShadow"
+              v-model:hide-window-on-shot="hideWindowOnShot"
+              v-model:auto-copy-shot="autoCopyShot"
+              v-model:export-format="exportFormat"
+              :monitors="monitors"
+              :native-caps="nativeCaps"
+              :unavailable-notes="unavailableNotes"
+              :can-take-shot="canTakeShot"
+              :shooting="!!shotStage?.shooting"
+              @shoot="shotStage?.shoot()"
+            />
+            <RecordOptions
+              v-show="mode === 'record'"
+              inline
+              :host="props.host"
+              :sink="props.sink"
+              :can="can"
+              :est-mb-min="estMbMin"
+              :unavailable-notes="unavailableNotes"
+            />
+            <span v-if="mode === 'inspect'" class="muted tool-hint">
+              {{ tool === 'text' ? 'Read text from the open picture' : 'Pick a colour from the open picture' }}
+            </span>
+          </ToolGroup>
+        </ToolRow>
+      </template>
+    </StudioHeader>
+    <span class="sr" data-testid="status-summary">{{ summaryText }}</span>
 
-      <video
-        v-else-if="rec.live"
-        class="film"
-        :srcObject.prop="rec.live"
-        autoplay
-        muted
-        playsinline
-        aria-label="What is recorded"
+    <div class="regions" :class="{ 'no-side': !panelOpen }">
+      <CapturePlaces class="places" :current="place" :tag="placeTag" :counts="counts" :tags="tags" @pick="pickPlace" />
+      <div class="middle">
+        <InspectStage
+          ref="inspectStage"
+          v-show="mode === 'inspect'"
+          class="inspect-stage"
+          :sink="sink"
+          :takes="takes"
+          :export-format="exportFormat"
+          :export-quality="exportQuality"
+          :files="props.files"
+          @inspect="mode = 'inspect'"
+        />
+        <div v-show="mode !== 'inspect'" class="library-wrap">
+          <RecentTray
+            v-model:open="recentOpen"
+            :takes="takes"
+            :of="place"
+            :tag="placeTag"
+            :query="query"
+            :words="searchWords"
+            :selected="selectedTake"
+            :loading="loadingTakes"
+            @select="selectTake"
+          />
+        </div>
+      </div>
+
+      <SidePanel
+        v-show="panelOpen"
+        class="side-panel"
+        :title="panelTitle"
+        :auto-focus="false"
+        :reset-on-title="false"
+        @close="panelOpen = false"
+      >
+        <InspectOptions
+          v-if="inspectStage"
+          v-show="mode === 'inspect'"
+          :inspect="inspectStage.inspect"
+          :takes="takes"
+          @capture-again="mode = 'screenshot'"
+        />
+        <RecordStage
+          ref="recordStage"
+          v-show="mode === 'record'"
+          :id="props.id"
+          :host="props.host"
+          :sink="props.sink"
+          :can="can"
+          :takes="takes"
+          @record-mode="mode = 'record'"
+        />
+        <ChosenCapture
+          v-if="hasChosen"
+          v-show="mode !== 'inspect' && mode !== 'record'"
+          :takes="takes"
+          :take="selectedTake"
+          :can-pin="native"
+          @mark="openMark"
+          @frame="openFrame"
+          @redact="openRedact"
+          @pin="pinTake"
+        />
+        <ShotStage
+          ref="shotStage"
+          v-show="mode === 'screenshot' && !hasChosen"
+          :host="host"
+          :sink="sink"
+          :can="can"
+          :native-caps="nativeCaps"
+          :shot-source="shotSource"
+          :selected-display="selectedDisplay"
+          :delay="delay"
+          :include-pointer="includePointer"
+          :include-shadow="includeShadow"
+          :hide-window-on-shot="hideWindowOnShot"
+          :auto-copy-shot="autoCopyShot"
+          :can-take-shot="canTakeShot"
+          :takes="takes"
+          :show="showPicture"
+          @inspect="afterShot"
+        />
+      </SidePanel>
+    </div>
+
+    <NoticeLine
+      v-if="takes.undoOffer"
+      class="undo-line"
+      tone="info"
+      data-testid="undo-discard"
+      :message="takes.undoOffer.message"
+      :action="{ label: 'Undo', run: () => void takes.undoDiscard() }"
+    />
+
+    <StatusBar>
+      <span class="row status-facts">
+        <span class="clip" role="status">{{ countLabel }}</span>
+        <span class="clip muted num" data-testid="space-used">{{ bytes(spaceUsed) }} used</span>
+      </span>
+      <template #right>
+        <span v-if="recordingLabel !== 'Not recording'" class="row recording-state">
+          <span class="dot" :class="rec.phase" aria-hidden="true" />
+          <span>{{ recordingLabel }}</span>
+          <RecordingTime v-if="showRecordingTime" :ms="rec.elapsed" label="Recording time" />
+        </span>
+        <span v-else class="muted">Not recording</span>
+      </template>
+    </StatusBar>
+
+    <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" wide @close="markViewRef?.requestClose()">
+      <MarkView
+        ref="markView"
+        :take="activeTakeId"
+        :initial-marks="activeInitialMarks"
+        :save-marks="saveTakeMarks"
+        @close="activePanel = 'none'"
       />
-
-      <template v-else-if="rec.result">
-        <p v-if="unplayable" class="note" data-testid="recording-unplayable">
-          This window can’t play it here. Save it and open it in your video player. Repair it before you trim or convert it.
-        </p>
-        <video
-          v-else
-          ref="playbackVideo"
-          class="film"
-          :src="mediaUrl(rec.result.file.handle)"
-          controls
-          preload="metadata"
-          aria-label="The recording"
-          @error="unplayable = true"
-        />
-        <p v-if="rec.actual" class="muted small num" data-testid="recording-actual">
-          Actual: {{ rec.actual.width }} × {{ rec.actual.height }}
-          <template v-if="rec.actual.fps"> · {{ rec.actual.fps }} fps</template>
-          <template v-if="rec.segments > 1"> · {{ rec.segments }} segments assembled</template>
-        </p>
-        <p v-if="viewed && rec.result && viewed.take === rec.result.take" class="muted small num" data-testid="recording-viewed">
-          {{ viewed.label }} · {{ duration(viewed.durationMs) }}
-          <template v-if="viewed.width && viewed.height"> · {{ viewed.width }} × {{ viewed.height }}</template>
-        </p>
-        <div v-if="shownMarks.length" class="row" aria-label="Recording bookmarks">
-          <button v-for="(bm, i) in shownMarks" :key="i" type="button" class="btn" @click="seekBookmark(bm)">
-            Jump to mark {{ i + 1 }} ({{ duration(bm) }})
-          </button>
-        </div>
-        <div class="row">
-          <span class="pill" :class="recordingSaved ? 'saved' : 'unsaved'">
-            {{ recordingSaved ? 'Saved' : 'Unsaved' }}
-          </span>
-          <button
-            type="button"
-            class="btn primary"
-            data-testid="save-recording"
-            :disabled="savingTakes.has(rec.result.take)"
-            @click="saveTake(rec.result.take)"
-          >
-            Save recording…
-          </button>
-          <button type="button" class="btn" @click="copyTake(rec.result.take, true)">Copy file</button>
-          <button v-if="unplayable" type="button" class="btn" @click="handOn('repair-media')">Repair</button>
-          <template v-else>
-            <button type="button" class="btn" @click="handOn('convert-video')">Convert or trim</button>
-            <button type="button" class="btn" @click="handOn('convert-video', { format: 'gif' })">Make a GIF</button>
-          </template>
-          <button type="button" class="btn quiet" data-testid="discard-recording" @click="discardRecording">Discard</button>
-        </div>
-      </template>
-
-      <div v-else-if="rec.phase === 'idle'" class="stage-card empty-stage">
-        <h3>Ready to record</h3>
-        <p class="muted">
-          Choose a window or display to record. Audio stays off until you turn it on. Elapsed time starts only when real video
-          arrives.
-        </p>
-      </div>
-    </div>
-
-    <!-- ── INSPECT & ANNOTATE STAGE ── -->
-    <div v-show="mode === 'inspect'" class="board" data-testid="picture-section">
-      <p v-if="problem" class="note bad" role="alert">{{ problem }}</p>
-      <div v-if="picture" class="stage scroll">
+    </ModalDialog>
+    <ModalDialog v-if="activePanel === 'frame' && activeTakeId" title="Frame & background" @close="activePanel = 'none'">
+      <div class="frame-live-wrap" data-testid="frame-live-preview">
         <div
-          class="frame"
-          tabindex="0"
-          role="application"
-          aria-label="The picture. Arrow keys move the pointer and Enter picks"
-          data-testid="picture-frame"
-          @click="clicked"
-          @keydown="key"
+          class="frame-live-bg"
+          :style="{
+            background: framePreviewStyle.background,
+            padding: framePreviewStyle.padding,
+            borderRadius: framePreviewStyle.borderRadius,
+          }"
         >
-          <canvas ref="canvas" />
-          <svg :viewBox="`0 0 ${picture.full[0]} ${picture.full[1]}`" preserveAspectRatio="none" aria-hidden="true">
-            <line
-              v-if="marks.length === 2"
-              :x1="marks[0]!.x + 0.5"
-              :y1="marks[0]!.y + 0.5"
-              :x2="marks[1]!.x + 0.5"
-              :y2="marks[1]!.y + 0.5"
-            />
-            <path
-              v-for="(m, i) in [...marks, ...(pointer ? [pointer] : [])]"
-              :key="i"
-              :d="`M${m.x + 0.5} ${m.y + 0.5}h0`"
-              class="spot"
-            />
-          </svg>
-          <AreaDraw v-if="tool === 'area'" v-model="area" :size="picture.full" label="Area of the picture" />
-        </div>
-      </div>
-      <div v-else class="stage-card empty-stage">
-        <h3>Inspect &amp; annotate a picture</h3>
-        <p class="muted">
-          {{
-            opening
-              ? 'Opening…'
-              : 'Take a screenshot, open a picture, or paste from your clipboard to annotate, redact, measure or read text.'
-          }}
-        </p>
-        <div class="row">
-          <button type="button" class="btn primary" @click="pick">Open a picture…</button>
-          <button type="button" class="btn" @click="pasteFromClipboard">Paste from clipboard</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ── RIGHT INSPECTOR ── -->
-    <template #side>
-      <!-- SCREENSHOT INSPECTOR -->
-      <div v-show="mode === 'screenshot'" class="stack side">
-        <h2>Source</h2>
-        <SegmentedControl
-          v-model="shotSource"
-          label="Screenshot source"
-          :options="[
-            { value: 'area', label: 'Area' },
-            { value: 'window', label: 'Window' },
-            { value: 'display', label: 'Display' },
-          ]"
-        />
-        <label v-if="shotSource === 'display' && monitors.length > 1" class="stack">
-          Display
-          <select v-model.number="selectedDisplay" class="select">
-            <option v-for="m in monitors" :key="m.index" :value="m.index">{{ m.name }} ({{ m.width }} × {{ m.height }})</option>
-          </select>
-        </label>
-
-        <label class="stack">
-          Wait before taking it
-          <select v-model.number="delay" class="select">
-            <option :value="0">Not at all</option>
-            <option :value="3">3 seconds</option>
-            <option :value="5">5 seconds</option>
-            <option :value="10">10 seconds</option>
-          </select>
-        </label>
-
-        <ToggleSwitch v-if="nativeCaps?.nativePointerOption" v-model="includePointer" label="Include pointer" />
-        <ToggleSwitch
-          v-if="nativeCaps?.nativeShadowOption && shotSource === 'window'"
-          v-model="includeShadow"
-          label="Include window shadow"
-        />
-        <ToggleSwitch v-if="nativeCaps?.nativeScreenshot" v-model="hideWindowOnShot" label="Hide QuireHut while capturing" />
-        <ToggleSwitch
-          v-model="autoCopyShot"
-          label="Copy to clipboard automatically"
-          hint="Off by default so your clipboard is never overwritten without asking."
-        />
-
-        <label class="stack">
-          Save format
-          <select v-model="exportFormat" class="select">
-            <option value="png">PNG (lossless)</option>
-            <option value="jpeg">JPEG (smaller file)</option>
-            <option value="webp">WebP (modern web)</option>
-          </select>
-        </label>
-
-        <button
-          type="button"
-          class="btn primary"
-          data-testid="take-picture-side"
-          :disabled="!canTakeShot || shooting"
-          @click="shoot"
-        >
-          {{ shooting ? 'Capturing…' : 'Take a screen picture' }}
-        </button>
-
-        <details v-if="unavailableNotes.length" class="disclosure" data-testid="device-capabilities">
-          <summary>Available on this device</summary>
-          <ul class="cap-list">
-            <li v-for="n in unavailableNotes" :key="n.id">
-              <strong>{{ n.label }}:</strong> {{ n.reason }}
-              <span v-if="n.alternative" class="muted"> {{ n.alternative }}</span>
-            </li>
-          </ul>
-        </details>
-      </div>
-
-      <!-- RECORD VIDEO INSPECTOR -->
-      <div v-show="mode === 'record'" class="stack side">
-        <template v-if="!running">
-          <h2>Preset</h2>
-          <label class="stack">
-            Quality &amp; framing
-            <select v-model="presetId" class="select" data-testid="record-preset">
-              <option v-for="p in RECORDING_PRESETS" :key="p.id" :value="p.id">{{ p.name }} — {{ p.summary }}</option>
-            </select>
-          </label>
-          <p class="muted small num">Planned: {{ activePreset.aspect }} · {{ activePreset.fps }} fps · ~{{ estMbMin }} MB/min</p>
-
-          <h2>Audio &amp; scope</h2>
-          <ToggleSwitch
-            v-if="!can.area"
-            v-model="onlyArea"
-            label="Record only an area"
-            hint="You draw the area after choosing what to share."
-            :disabled="running"
+          <img
+            :src="framePreviewUrl"
+            alt="Framed capture preview"
+            class="frame-live-img"
+            :style="{ borderRadius: framePreviewStyle.innerRadius, boxShadow: framePreviewStyle.shadow }"
           />
-          <ToggleSwitch
-            v-if="!can.sound"
-            v-model="computer"
-            label="Record computer sound"
-            hint="The system’s chooser must be asked to share the sound too."
-            :disabled="running"
-          />
-          <ToggleSwitch v-if="!can.microphone" v-model="microphone" label="Record the microphone" :disabled="running" />
-
-          <details
-            :open="moreRecordSettings"
-            class="disclosure"
-            @toggle="moreRecordSettings = ($event.target as HTMLDetailsElement).open"
-          >
-            <summary>More settings</summary>
-            <div class="stack more-body">
-              <label class="stack">
-                Countdown before recording
-                <select v-model.number="recordCountdown" class="select" data-testid="record-countdown">
-                  <option :value="0">Off</option>
-                  <option :value="3">3 seconds</option>
-                  <option :value="5">5 seconds</option>
-                  <option :value="10">10 seconds</option>
-                </select>
-              </label>
-              <label class="stack">
-                Timed stop
-                <select v-model.number="timedStopSeconds" class="select">
-                  <option :value="0">Manual stop</option>
-                  <option :value="60">1 minute</option>
-                  <option :value="300">5 minutes</option>
-                  <option :value="900">15 minutes</option>
-                  <option :value="1800">30 minutes</option>
-                </select>
-              </label>
-              <ToggleSwitch
-                v-if="native"
-                v-model="useFloatingController"
-                label="Show floating recording bar"
-                hint="Always on top so you can pause or stop from another app. Window protection is requested where supported; verify on your system before relying on invisibility."
-              />
-              <ToggleSwitch
-                v-if="native"
-                v-model="minimizeOnRecord"
-                label="Minimize QuireHut when recording starts"
-                hint="Only minimizes after the floating bar opens so Stop stays reachable."
-              />
-            </div>
-          </details>
-
-          <button type="button" class="btn primary" data-testid="record-start" :disabled="!!can.record" @click="record">
-            Start recording
+        </div>
+        <div class="row frame-actions">
+          <button type="button" class="btn primary" :disabled="frameBusy" @click="void saveOrCopyFramed(false)">
+            Save framed…
           </button>
-
-          <p class="muted small">
-            Recordings stream in bounded pieces to local temporary storage and stay recoverable if QuireHut closes before you
-            save.
-          </p>
-
-          <details v-if="unavailableNotes.length" class="disclosure" data-testid="record-capabilities">
-            <summary>Available on this device</summary>
-            <ul class="cap-list">
-              <li v-for="n in unavailableNotes" :key="n.id">
-                <strong>{{ n.label }}:</strong> {{ n.reason }}
-                <span v-if="n.alternative" class="muted"> {{ n.alternative }}</span>
-              </li>
-            </ul>
-          </details>
+          <button type="button" class="btn" :disabled="frameBusy" @click="void saveOrCopyFramed(true)">Copy framed</button>
+        </div>
+      </div>
+      <FramePanel v-model="frameConfig" :can-sample-fill="false" />
+    </ModalDialog>
+    <ModalDialog v-if="activePanel === 'redact' && activeTakeId" title="Cover private data" @close="activePanel = 'none'">
+      <RedactPanel
+        :areas="redactAreas"
+        :busy="redactBusy"
+        :notice-dismissed="redactDismissed"
+        @dismiss-notice="redactDismissed = true"
+        @remove-permanently="void flattenHiddenParts()"
+        @cover="openMark(activeTakeId)"
+      />
+    </ModalDialog>
+    <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
+      <p class="muted">What was recorded so far will be deleted.</p>
+      <div class="actions">
+        <button type="button" class="btn danger" @click="dropRecording">Discard it</button>
+        <button type="button" class="btn primary" autofocus @click="dropping = false">Keep recording</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="takes.discardTarget" title="Discard this capture?" @close="takes.discardTarget = null">
+      <p class="muted">Only this capture is deleted. Other unsaved captures stay where they are.</p>
+      <div class="actions">
+        <button type="button" class="btn danger" @click="takes.confirmDiscardTarget">Discard it</button>
+        <button type="button" class="btn primary" autofocus @click="takes.discardTarget = null">Keep it</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="cleanPlan" title="Remove old captures?" @close="cleanPlan = null">
+      <p class="muted">
+        <template v-if="cleanPlan.count">
+          {{ plural(cleanPlan.count, 'capture') }} older than {{ plural(cleanPlan.days, 'day') }} ({{ bytes(cleanPlan.bytes) }})
+          will be removed. Favourites, unsaved recordings and captures in use stay.
         </template>
-
         <template v-else>
-          <h2>Recording in progress</h2>
-          <p class="muted">
-            Use Pause, Resume or Stop here, from the floating bar, or from the Capture menu. Stop always keeps what was recorded.
-          </p>
-          <button
-            v-if="native && !useFloatingController"
-            type="button"
-            class="btn"
-            @click="
-              useFloatingController = true;
-              nativeCaptureController(true);
-            "
-          >
-            Show floating bar
-          </button>
-          <div v-if="rec.bookmarks.length" class="stack">
-            <strong>Bookmarks</strong>
-            <ul class="cap-list">
-              <li v-for="(bm, i) in rec.bookmarks" :key="i" class="num">Mark {{ i + 1 }} · {{ duration(bm) }}</li>
-            </ul>
-          </div>
+          No captures are older than {{ plural(cleanPlan.days, 'day') }}. Favourites, unsaved recordings and captures in use stay.
         </template>
+      </p>
+      <ul v-if="cleanPlan.items.length" class="cleanup-list scroll">
+        <li v-for="item in cleanPlan.items.slice(0, 20)" :key="item.take" class="row">
+          <span class="clip grow">{{ item.title || (item.kind === 'recording' ? 'Recording' : 'Screenshot') }}</span>
+          <span v-if="item.bytes" class="muted num">{{ bytes(item.bytes) }}</span>
+        </li>
+        <li v-if="cleanPlan.items.length > 20" class="muted">and {{ cleanPlan.items.length - 20 }} more</li>
+      </ul>
+      <div class="actions">
+        <button type="button" class="btn quiet" @click="cleanPlan = null">Keep captures</button>
+        <button type="button" class="btn danger" data-testid="confirm-cleanup" @click="confirmCleanAge">
+          {{ cleanPlan.count ? 'Remove old captures' : 'Save setting' }}
+        </button>
       </div>
-
-      <!-- INSPECT & ANNOTATE INSPECTOR -->
-      <div v-show="mode === 'inspect'" class="stack side">
-        <div class="row">
-          <button type="button" class="btn grow" data-testid="open-picture" :disabled="opening" @click="pick">
-            Open a picture…
-          </button>
-          <button type="button" class="btn" @click="pasteFromClipboard">Paste</button>
-        </div>
-
-        <template v-if="picture">
-          <p class="clip" :title="picture.file.name">
-            <strong>{{ picture.file.name }}</strong>
-          </p>
-          <p class="muted num">{{ picture.full[0] }} × {{ picture.full[1] }} pixels</p>
-
-          <div class="row">
-            <button
-              v-if="picture.take"
-              type="button"
-              class="btn grow"
-              data-testid="copy-picture"
-              @click="copyTake(picture.take, false)"
-            >
-              Copy image
-            </button>
-            <button
-              v-if="picture.take"
-              type="button"
-              class="btn primary grow"
-              data-testid="save-picture"
-              :disabled="savingTakes.has(picture.take)"
-              @click="savePictureFormatted"
-            >
-              Save picture…
-            </button>
-          </div>
-          <div v-if="picture.take" class="row">
-            <button type="button" class="btn grow" @click="mode = 'screenshot'">Capture again</button>
-            <button type="button" class="btn quiet" data-testid="discard-picture" @click="forgetPicture(true)">Discard</button>
-          </div>
-
-          <div class="row">
-            <button type="button" class="btn primary grow" data-testid="annotate" @click="edit('mark')">
-              Annotate or redact
-            </button>
-            <button type="button" class="btn" @click="edit('crop')">Crop</button>
-          </div>
-
-          <h2>Colour, distance and area</h2>
-          <SegmentedControl
-            v-model="tool"
-            label="What a click on the picture does"
-            :options="[
-              { value: 'colour', label: 'Colour' },
-              { value: 'measure', label: 'Measure' },
-              { value: 'area', label: 'Area' },
-            ]"
-          />
-          <p v-if="pointer && tool !== 'area'" class="muted num">Pointer at {{ pointer.x }}, {{ pointer.y }}</p>
-          <template v-if="tool === 'colour'">
-            <p v-if="picture.width < picture.full[0]" class="muted">
-              This picture is shown reduced, and colours are read from what is shown.
-            </p>
-            <p v-if="!picked" class="muted">Click the picture to read a colour.</p>
-            <div v-else class="stack" data-testid="colour">
-              <span class="swatch" :style="{ background: picked.hex }" aria-hidden="true" />
-              <div v-for="value in [picked.hex, picked.rgb, picked.hsl]" :key="value" class="row">
-                <code class="grow selectable">{{ value }}</code>
-                <button type="button" class="btn" :aria-label="`Copy ${value}`" @click="copyText(value)">Copy</button>
-              </div>
-            </div>
-          </template>
-          <template v-else-if="tool === 'measure'">
-            <p v-if="!measured" class="muted">{{ marks.length ? 'Click the other end.' : 'Click both ends.' }}</p>
-            <p v-else class="num" data-testid="distance">
-              <strong>{{ measured.length }} px</strong> · {{ measured.dx }} across, {{ measured.dy }} down
-            </p>
-          </template>
-          <template v-else>
-            <p class="muted num" data-testid="area">
-              {{ area ? `${area.w} × ${area.h} pixels at ${area.x}, ${area.y}` : 'Drag over the picture.' }}
-            </p>
-            <button type="button" class="btn" @click="area = middle(picture.full)">Use the middle</button>
-            <div class="row">
-              <button type="button" class="btn primary grow" :disabled="!area || cutting" @click="saveArea">Save area…</button>
-              <button type="button" class="btn" :disabled="!area || cutting" @click="copyArea">Copy area</button>
-            </div>
-            <button type="button" class="btn" :disabled="!area || cutting" @click="annotateArea">Annotate area</button>
-          </template>
-          <p class="muted">For a table in a saved picture: open Scan, insert the picture and choose “Tables as Excel (OCR)”.</p>
-
-          <h2>Text</h2>
-          <LanguageField v-model="languages" label="Languages in the picture" />
-          <button type="button" class="btn" data-testid="read-text" :disabled="reading || !languages.length" @click="read">
-            {{ reading ? 'Reading…' : 'Read the text' }}
-          </button>
-          <p v-if="words === ''" class="muted" role="status">No text was found.</p>
-          <template v-else-if="words">
-            <textarea class="input" rows="8" readonly aria-label="The text that was read" :value="words" />
-            <p v-if="doubtful" class="note warn">{{ doubtful }} {{ doubtful === 1 ? 'word' : 'words' }} may be wrong.</p>
-            <button type="button" class="btn" @click="copyText(words)">Copy the text</button>
-          </template>
-        </template>
+    </ModalDialog>
+    <ModalDialog v-if="deleteWordsOpen" title="Delete stored words?" @close="deleteWordsOpen = false">
+      <p class="muted">Search text in pictures is off. Delete the words saved from your pictures?</p>
+      <div class="actions">
+        <button type="button" class="btn quiet" @click="deleteWordsOpen = false">Keep words</button>
+        <button type="button" class="btn danger" data-testid="delete-words" @click="deleteStoredWords">
+          Delete stored words
+        </button>
       </div>
-    </template>
-  </ToolShell>
-
-  <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
-    <p class="muted">What was recorded so far will be deleted.</p>
-    <div class="actions">
-      <button type="button" class="btn danger" @click="dropRecording">Discard it</button>
-      <button type="button" class="btn primary" autofocus @click="dropping = false">Keep recording</button>
-    </div>
-  </ModalDialog>
-  <ModalDialog v-if="discardTarget" title="Discard this capture?" @close="discardTarget = null">
-    <p class="muted">Only this capture is deleted. Other unsaved captures stay where they are.</p>
-    <div class="actions">
-      <button type="button" class="btn danger" @click="confirmDiscardTarget">Discard it</button>
-      <button type="button" class="btn primary" autofocus @click="discardTarget = null">Keep it</button>
-    </div>
-  </ModalDialog>
+    </ModalDialog>
+  </section>
 </template>
 
 <style scoped>
-.top-bar {
+.capture-workspace {
+  container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  flex: none;
-}
-.summary-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  margin-inline-start: 6px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--tint);
-  color: var(--tint-ink);
-  font-size: 11px;
-  font-weight: 600;
-}
-.tray {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  flex: none;
-}
-.tray-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.tray-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 220px;
-  overflow: auto;
-}
-.tray-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  background: var(--raised);
-}
-.tray-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.pill {
-  display: inline-block;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: capitalize;
-  background: var(--sunken);
-  color: var(--ink);
-}
-.pill.saved {
-  background: var(--tint);
-  color: var(--tint-ink);
-}
-.pill.unsaved,
-.pill.recoverable {
-  background: var(--warn-tint);
-  color: var(--warn);
-}
-.pill.incomplete {
-  background: var(--danger-tint);
-  color: var(--danger);
-}
-.stage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 20px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-}
-.empty-stage {
-  max-width: 560px;
-}
-.stage-card h3 {
-  margin: 0;
-  font-size: 16px;
-}
-.status-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-}
-.disclosure {
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  background: var(--sunken);
-  font-size: 12px;
-}
-.disclosure summary {
-  cursor: pointer;
-  font-weight: 600;
-  color: var(--ink);
-}
-.more-body {
-  margin-top: 10px;
-}
-.cap-list {
-  margin: 8px 0 0;
-  padding-inline-start: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.small {
-  font-size: 12px;
-}
-.fill,
-.board {
   flex: 1;
-  min-height: 0;
-}
-.board {
-  display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-.stage {
-  flex: 1;
-  min-height: 0;
-  background: var(--stage);
-  border-radius: var(--r);
-  padding: 12px;
-}
-.frame {
-  position: relative;
-  width: fit-content;
-  max-width: 100%;
-  margin: auto;
-  cursor: crosshair;
-  outline: none;
-}
-.frame:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus);
-}
-.frame canvas {
-  display: block;
-  max-width: 100%;
-  height: auto;
-}
-.frame svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
   height: 100%;
-  pointer-events: none;
+  min-height: 0;
+  min-width: 0;
+  background: var(--canvas);
 }
-.frame svg line {
-  stroke: var(--action);
-  stroke-width: 1.5;
-  vector-effect: non-scaling-stroke;
+.filter {
+  max-width: 220px;
+  min-width: 0;
+  width: clamp(120px, 12vw, 220px);
 }
-.frame svg .spot {
-  stroke: var(--action);
-  stroke-width: 8;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
+.tool-hint {
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
-.chooser {
-  position: relative;
-  width: fit-content;
-  max-width: 100%;
+.undo-line {
+  margin: 0 var(--gap-3);
 }
-.chooser video,
-.film {
+.frame-live-wrap {
+  display: grid;
+  gap: var(--gap-2);
+  margin-bottom: var(--gap-3);
+}
+.frame-live-bg {
+  display: grid;
+  place-items: center;
+  max-height: 220px;
+  overflow: hidden;
+}
+.frame-live-img {
   display: block;
   max-width: 100%;
-  max-height: 60vh;
-  border-radius: var(--r-s);
-  background: #000;
+  max-height: 180px;
+  object-fit: contain;
+}
+.frame-actions {
+  justify-content: flex-end;
+  gap: var(--gap-2);
+}
+.cleanup-list {
+  display: grid;
+  gap: var(--gap-1);
+  max-height: 180px;
+  margin: var(--gap-2) 0;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+}
+.cleanup-list li {
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.regions {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: 196px minmax(0, 1fr) 300px;
+  animation: appear var(--slow) var(--ease);
+}
+.regions.no-side {
+  grid-template-columns: 196px minmax(0, 1fr);
+}
+.regions.no-side .side-panel {
+  display: none;
+}
+@keyframes appear {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .regions {
+    animation: none;
+  }
+}
+.places {
+  min-height: 0;
+}
+.middle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.library-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.inspect-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.regions > .side-panel {
+  width: 100%;
+  min-height: 0;
+  display: flex;
+}
+.regions > .side-panel :deep(.scroll) {
+  flex: 1;
+  min-height: 0;
+}
+.status-facts {
+  gap: 12px;
+}
+.recording-state {
+  gap: 6px;
 }
 .dot {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
+  background: var(--muted);
   display: inline-block;
 }
 .dot.recording {
@@ -2136,26 +1247,75 @@ if (props.files?.[0]) void show(props.files[0]);
 .dot.paused {
   background: var(--warn);
 }
-.swatch {
-  display: block;
-  height: 28px;
-  border-radius: var(--r-s);
-  border: 1px solid var(--line);
-}
-.countdown {
-  font-size: 20px;
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-inline-start: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--tint-ink);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--action);
-  margin: 0;
 }
-.side h2 {
-  margin: 8px 0 0;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
+@container (max-width: 1180px) {
+  .filter {
+    width: 128px;
+  }
+  .capture-workspace :deep(.studio-head .seg .bar-word),
+  .capture-workspace :deep(.studio-head .main-actions .bar-word) {
+    display: none;
+  }
+  .capture-workspace :deep(.studio-head .seg) {
+    gap: 0;
+  }
+  .capture-workspace :deep(.studio-head .seg > button) {
+    padding: 0 8px;
+  }
+  .capture-workspace :deep(.studio-head .titles button) {
+    padding-inline: 5px;
+  }
+  .capture-workspace :deep(.tool-row .bar-word) {
+    display: none;
+  }
 }
-.side h2:first-child {
-  margin-top: 0;
+@container (max-width: 980px) {
+  .regions {
+    grid-template-columns: 168px minmax(0, 1fr) 256px;
+  }
+  .regions.no-side {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
+}
+@container (max-width: 760px) {
+  .regions,
+  .regions.no-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .places {
+    display: none;
+  }
+  .regions > .side-panel {
+    display: none;
+  }
+  /* The tab says the name, and the bar below says how many there are. */
+  .capture-workspace :deep(.studio-head .name) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .capture-workspace :deep(.studio-head .main-actions) {
+    flex: 1;
+  }
+  .filter {
+    flex: 1;
+    width: 96px;
+    max-width: none;
+  }
 }
 </style>

@@ -68,6 +68,23 @@ fn drop_missing(d: &mut Document) {
         references(o, &mut drop);
     }
 }
+/// Numbers the objects from one on without gaps, in the same order.
+pub(crate) fn close_gaps(d: &mut Document) {
+    let new: HashMap<ObjectId, ObjectId> = d.objects.keys().copied().zip((1..).map(|n| (n, 0))).collect();
+    // What refers to nothing must not come to mean another object.
+    let mut follow = |o: &mut Object, r: ObjectId| *o = new.get(&r).map_or(Object::Null, |n| Object::Reference(*n));
+    for o in d.objects.values_mut() {
+        references(o, &mut follow);
+    }
+    for (_, o) in d.trailer.iter_mut() {
+        references(o, &mut follow);
+    }
+    d.objects = std::mem::take(&mut d.objects)
+        .into_iter()
+        .map(|(id, o)| (new[&id], o))
+        .collect();
+    d.max_id = d.objects.len() as u32;
+}
 /// Keeps new objects away from numbers that are referred to, for a file that is extended without rewriting it.
 pub(crate) fn reserve_named(d: &mut Document) {
     let mut most = d.max_id;
@@ -76,6 +93,17 @@ pub(crate) fn reserve_named(d: &mut Document) {
         references(o, &mut see);
     }
     d.max_id = most;
+}
+fn pack(d: &mut Document, level: u32) -> Result<Vec<u8>> {
+    let options = SaveOptions::builder()
+        .use_object_streams(true)
+        .use_xref_streams(true)
+        .compression_level(level)
+        .build();
+    let mut out = Vec::new();
+    d.save_with_options(&mut out, options)
+        .map_err(|_| FfError::damaged("the document could not be written"))?;
+    Ok(out)
 }
 pub fn name(s: &str) -> Object {
     Object::Name(s.as_bytes().to_vec())
@@ -179,6 +207,7 @@ impl Doc {
         if doc.d.catalog().is_err() {
             return Err(FfError::damaged("the document catalogue is missing"));
         }
+        crate::attachments::unlock(&mut doc, bytes);
         doc.repack();
         doc.normalise()?;
         Ok(doc)
@@ -559,21 +588,18 @@ impl Doc {
         if self.d.version.as_str() < "1.5" {
             self.d.version = "1.5".into();
         }
-        let mut out = Vec::new();
-        self.d
-            .save_with_options(
-                &mut out,
-                SaveOptions::builder()
-                    .use_object_streams(true)
-                    .use_xref_streams(true)
-                    .compression_level(level)
-                    .build(),
-            )
-            .map_err(|_| FfError::damaged("the document could not be written"))?;
+        let out = pack(&mut self.d, level)?;
+        // A few pages of a very long document keep its high numbers. Some programs take numbers above a third of the size
+        // for damage and refuse the file. The numbers here stay, because others may still use them.
+        if self.d.max_id as usize > (out.len() / 4).max(self.d.objects.len()) {
+            let mut d = self.d.clone();
+            close_gaps(&mut d);
+            return pack(&mut d, level);
+        }
         Ok(out)
     }
 
-    /// Copies all objects of `other` into this file, returning its page ids here.
+    /// Copies all objects of `other` into this file together with its attached files, returning its page ids here.
     pub fn absorb(&mut self, mut other: Doc) -> Result<Vec<ObjectId>> {
         let old = other.page_ids();
         let places: Vec<_> = crate::outline::places(&other)
@@ -585,20 +611,23 @@ impl Doc {
             .collect();
         crate::outline::inline_destinations(&mut other)?;
         crate::forms::prepare_merge(self, &mut other)?;
+        crate::attachments::prepare_merge(self, &mut other)?;
         other.d.renumber_objects_with(self.d.max_id + 1);
         let ids = other.page_ids();
         let form = other.catalog().ok().and_then(|c| c.get(b"AcroForm").ok().cloned());
+        let files = crate::attachments::files(&other)?;
         self.d.max_id = other.d.max_id;
         self.d.objects.extend(std::mem::take(&mut other.d.objects));
         if self.d.version < other.d.version {
             self.d.version = other.d.version.clone();
         }
         for w in other.warnings {
-            self.warn(&w.code, w.detail);
+            crate::attachments::pass_on(self, w);
         }
         if let Some(f) = form {
             crate::forms::merge_form(self, f)?;
         }
+        crate::attachments::add(self, files)?;
         for id in &ids {
             self.dict_mut(*id)?.remove(b"StructParents");
         }

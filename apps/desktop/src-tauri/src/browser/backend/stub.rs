@@ -26,4 +26,31 @@ impl NativeSessionBackend for StubBackend {
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
         self.refuse_open(&spec)
     }
+
+    #[cfg(feature = "project-preview")]
+    fn site_data(
+        &self,
+        _session: std::rc::Rc<crate::browser::profiles::Session>,
+        _data: &std::path::Path,
+        _host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    ) {
+        done(None);
+    }
+
+    #[cfg(feature = "project-preview")]
+    fn erase(
+        &self,
+        _session: std::rc::Rc<crate::browser::profiles::Session>,
+        _data: &std::path::Path,
+        _scope: web_engine::Erase,
+        done: Box<dyn FnOnce(bool)>,
+    ) {
+        done(false);
+    }
+
+    #[cfg(feature = "project-preview")]
+    fn adopt(&self, _view: u64) -> Option<Box<dyn NativeSession>> {
+        None
+    }
 }

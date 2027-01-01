@@ -207,7 +207,7 @@ function unnumbered(edge: Edge): Edge {
 }
 const mapEdges = (edges: Edges, change: (e: Edge, kind: EdgeKind) => Edge): Edges =>
   Object.fromEntries(Object.entries(edges).map(([kind, e]) => [kind, e && change(e, kind as EdgeKind)]));
-function eachPaper(blocks: readonly Block[], setup: Paper, change: (p: Paper, section: number) => Paper): Block[] {
+export function eachPaper(blocks: readonly Block[], setup: Paper, change: (p: Paper, section: number) => Paper): Block[] {
   let section = 0;
   const next = blocks.map((b) => (b.ends ? { ...b, ends: change(b.ends, section++) } : b));
   next[0] = { ...next[0]!, paper: change(next[0]!.paper ?? setup, section) };

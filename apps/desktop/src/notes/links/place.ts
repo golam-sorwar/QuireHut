@@ -13,6 +13,8 @@ export interface Place {
   /** What the card of a PDF shows: how many pages it has, and the first one as a picture of the notebook. */
   pages?: number;
   preview?: string;
+  /** A copy of the file in the notebook. It moves with the notes and opens without the original. */
+  copy?: string;
 }
 
 export type Location = Pick<Place, 'name' | 'page' | 'sheet' | 'cells' | 'quote' | 'request'>;
@@ -48,6 +50,7 @@ const fields = new Set([
   'request',
   'pages',
   'preview',
+  'copy',
 ]);
 const printable = (value: unknown): value is string => typeof value === 'string' && !/[\p{Cc}\p{Cs}]/u.test(value);
 
@@ -85,6 +88,7 @@ export function decodeLink(text: string): Place | undefined {
     if (quote !== undefined && (!printable(quote) || Array.from(quote).length > 200)) return;
     if (place.pages !== undefined && (!Number.isSafeInteger(place.pages) || place.pages < 1)) return;
     if (place.preview !== undefined && !/^assets\/[a-zA-Z0-9_-]+\.(?:png|jpe?g|webp)$/i.test(place.preview)) return;
+    if (place.copy !== undefined && (!printable(place.copy) || !/^attachments\/[^\\/.][^\\/]{0,254}$/.test(place.copy))) return;
     if (place.table !== undefined ? !fits(cells, place.table) : text.length > 4096) return;
     if (place.reading !== undefined) {
       const o = place.reading;

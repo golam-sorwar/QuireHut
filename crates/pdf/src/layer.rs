@@ -13,7 +13,9 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Width of every character, in thousandths of the size.
 const WIDTH: f64 = 500.0;
 /// Part of a line's height that lies below its baseline.
-const BELOW: f64 = 0.2;
+pub const BELOW: f64 = 0.2;
+/// Name of the font, by which the text is known when the file is read again.
+pub const FONT: &str = "ScanText";
 /// Characters one font can number.
 const CODES: usize = 0xFFF0;
 
@@ -146,7 +148,7 @@ fn write_font(doc: &mut Doc, id: ObjectId, text: &[String]) {
     let data = empty_font();
     let len = data.len() as i64;
     let file = doc.add_stream(Dictionary::from_iter([("Length1", len.into())]), data);
-    let base = "ScanText";
+    let base = FONT;
     let desc = doc.d.add_object(Dictionary::from_iter([
         ("Type", name("FontDescriptor")),
         ("FontName", name(base)),

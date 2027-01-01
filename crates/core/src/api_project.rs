@@ -1,5 +1,7 @@
 //! Storage checks also run on worker input and on the broker's recovery path.
-use crate::{ApiCheck, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result};
+use crate::{
+    ApiCheck, ApiConversation, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result,
+};
 
 /// The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark.
 /// Text that is not a complete path in this form is only parted at its dots. A path that is longer than any real one leads
@@ -98,6 +100,51 @@ fn contains_credentials(text: &str) -> bool {
     false
 }
 
+/// Whether a text holds a value in the form of a sign-in token: a signed one with its parts between dots, or any that
+/// follows `bearer` and a comma, as a list of WebSocket protocols has it. Ordinary words and versions are not meant.
+fn holds_token(text: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let signed = |word: &str| {
+        let parts: Vec<&str> = word.split('.').collect();
+        parts.iter().enumerate().any(|(i, first)| {
+            let rest = &parts[i + 1..];
+            // An encrypted token can have an empty second part and always has five.
+            first.starts_with("eyJ") && first.len() >= 11 && rest.len() >= 2 && (!rest[0].is_empty() || rest.len() >= 4)
+        })
+    };
+    if text.split(|c: char| !part(c) && c != '.').any(signed) {
+        return true;
+    }
+    let opaque = |word: &str| {
+        word.len() >= 16
+            && word
+                .chars()
+                .all(|c| part(c) || matches!(c, '.' | '~' | '+' | '/' | '='))
+            && word.contains(|c: char| c.is_ascii_digit())
+            && word.contains(|c: char| c.is_ascii_alphabetic())
+    };
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("bearer").any(|(at, word)| {
+        let begins = !text[..at].ends_with(part);
+        let list = text[at + word.len()..].trim_start().strip_prefix(',');
+        let line = |list: &str| {
+            list.lines()
+                .next()
+                .is_some_and(|l| l.split(',').any(|w| opaque(w.trim())))
+        };
+        begins && list.is_some_and(line)
+    })
+}
+fn token_in(value: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Object, String};
+    match value {
+        String(text) => holds_token(text),
+        Array(list) => list.iter().any(token_in),
+        Object(map) => map.values().any(token_in),
+        _ => false,
+    }
+}
+
 fn unsafe_field(field: &ApiField) -> bool {
     match field {
         ApiField::Secret { name } => contains_credentials(name),
@@ -142,6 +189,34 @@ impl ApiRequest {
     }
 }
 
+/// The first check that holds a credential, by its number.
+fn check(list: &[ApiCheck]) -> Option<String> {
+    let at = list.iter().position(|c| {
+        c.kind != "capture"
+            && (contains_credentials(&c.value)
+                || matches!(c.kind.as_str(), "equals" | "contains" | "header")
+                    && field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value)))
+    })?;
+    Some(format!("check {}", at + 1))
+}
+
+impl ApiConversation {
+    fn credential(&self) -> Option<String> {
+        if address(&self.address) {
+            return Some("address".into());
+        }
+        let has = |text: &Option<String>| text.as_deref().is_some_and(contains_credentials);
+        field("header", &self.headers)
+            .or_else(|| has(&self.query).then(|| "GraphQL query".into()))
+            .or_else(|| has(&self.variables).then(|| "GraphQL variables".into()))
+            .or_else(|| {
+                let at = self.messages.iter().position(|m| contains_credentials(&m.text))?;
+                Some(format!("message {}", at + 1))
+            })
+            .or_else(|| check(&self.checks))
+    }
+}
+
 impl MockRoute {
     fn credential(&self) -> Option<String> {
         if address(&self.path) {
@@ -169,6 +244,10 @@ impl MockRoute {
     }
 }
 
+fn remove_from(place: &str) -> FfError {
+    FfError::invalid(format!("Remove credentials from {place} and use a secret variable."))
+}
+
 impl ApiProject {
     /// The first place that holds a credential. Places are named by number,
     /// because a name that a person chose can hold the credential as well.
@@ -193,22 +272,69 @@ impl ApiProject {
                 return Some(format!("mock route {}, {at}", i + 1));
             }
         }
-        let unsafe_check = |c: &ApiCheck| {
-            c.kind != "capture"
-                && (contains_credentials(&c.value)
-                    || matches!(c.kind.as_str(), "equals" | "contains" | "header")
-                        && field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value)))
-        };
-        for (i, list) in self.checks.iter().flatten().enumerate() {
-            if let Some(at) = list.iter().position(unsafe_check) {
-                return Some(format!("request {}, check {}", i + 1, at + 1));
+        let own = self.requests.iter().map(|r| r.checks.as_deref().unwrap_or_default());
+        let listed = self.checks.iter().flatten().map(Vec::as_slice);
+        for (i, list) in own.enumerate().chain(listed.enumerate()) {
+            if let Some(at) = check(list) {
+                return Some(format!("request {}, {at}", i + 1));
+            }
+        }
+        for (i, c) in self.conversations.iter().flatten().enumerate() {
+            if let Some(at) = c.credential() {
+                return Some(format!("conversation {}, {at}", i + 1));
             }
         }
         None
     }
 
+    /// The first part that holds a sign-in token, whatever its name is.
+    fn token(&self) -> Option<String> {
+        let whole = serde_json::to_value(self).ok()?;
+        for (list, name) in [
+            ("environments", "environment"),
+            ("requests", "request"),
+            ("groups", "folder"),
+            ("routes", "mock route"),
+            ("checks", "the checks of request"),
+            ("conversations", "conversation"),
+        ] {
+            let at = whole[list].as_array().and_then(|l| l.iter().position(token_in));
+            if let Some(at) = at {
+                return Some(format!("{name} {}", at + 1));
+            }
+        }
+        token_in(&whole).then(|| "the names and sample data".into())
+    }
+
+    /// Gives each request the checks that an older format kept by its number. Lists that no request
+    /// belongs to stay in `checks`, so nothing is lost. Answers whether anything changed.
+    pub fn upgrade(&mut self) -> bool {
+        if self.format == Some(3) {
+            return false;
+        }
+        let mut lists = self.checks.take().unwrap_or_default();
+        let rest = lists.split_off(lists.len().min(self.requests.len()));
+        for (request, list) in self.requests.iter_mut().zip(lists) {
+            if !list.is_empty() {
+                request.checks.get_or_insert_default().extend(list);
+            }
+        }
+        if rest.iter().any(|list| !list.is_empty()) {
+            self.checks = Some(rest);
+        }
+        self.format = Some(3);
+        true
+    }
+
+    /// What a project must be before it is written. An older one can hold a sign-in token that was not known as one, so
+    /// opening asks for less and the person can still take the token out.
     pub fn check_storage(&self) -> Result<()> {
-        if !matches!(self.format, None | Some(1 | 2)) {
+        self.check_opening()?;
+        self.token().map_or(Ok(()), |place| Err(remove_from(&place)))
+    }
+
+    pub fn check_opening(&self) -> Result<()> {
+        if !matches!(self.format, None | Some(1..=3)) {
             return Err(FfError::invalid(
                 "This project uses a different format. Open it with a compatible version of QuireHut.",
             ));
@@ -224,9 +350,7 @@ impl ApiProject {
             )));
         }
         match self.credential() {
-            Some(place) => Err(FfError::invalid(format!(
-                "Remove credentials from {place} and use a secret variable."
-            ))),
+            Some(place) => Err(remove_from(&place)),
             None => Ok(()),
         }
     }
@@ -293,6 +417,87 @@ mod tests {
         let mut project = good;
         project["requests"][1]["timeout"] = json!(900);
         assert!(check(&project).unwrap_err().to_string().contains("request 2"));
+    }
+
+    #[test]
+    fn a_sign_in_token_is_never_written_and_ordinary_values_are() {
+        let token = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+        let project = |value: &str, at: &str| {
+            let plain = json!([{"kind":"plain","name":"Sec-WebSocket-Protocol","value":value}]);
+            let mut project = json!({"name":"Shop","environments":[{"name":"Local","variables":[]}],
+                "requests":[{"name":"One","method":"GET","address":"http://localhost/","query":[],"headers":[],"body":"","format":"text"}],
+                "samples":{"seed":1,"tables":[]},"routes":[],"conversations":[{"name":"Live","kind":"ws",
+                "address":"ws://localhost/","headers":[],"messages":[{"sent":true,"text":"hello"}],"checks":[]}]});
+            *project.pointer_mut(at).unwrap() = if at.ends_with("headers") { plain } else { json!(value) };
+            serde_json::from_value::<ApiProject>(project).unwrap()
+        };
+        let header = "/conversations/0/headers";
+        for value in [
+            token.clone(),
+            format!("bearer, {token}"),
+            format!("Bearer,{token}"),
+            format!("graphql-ws, {token}"),
+            "bearer, s3cr3tSyntheticOnly99".into(),
+            ["eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0", "", "aXY", "Y2lwaGVy", "dGFn"].join("."),
+        ] {
+            let held = project(&value, header);
+            let text = held.check_storage().unwrap_err().to_string();
+            assert!(
+                text.contains("from conversation 1 and") && !text.contains(&value),
+                "{text}"
+            );
+            // The one that an earlier version wrote still opens.
+            held.check_opening().unwrap();
+        }
+        for at in [
+            "/requests/0/headers",
+            "/requests/0/body",
+            "/requests/0/address",
+            "/conversations/0/messages/0/text",
+            "/name",
+        ] {
+            assert!(project(&token, at).check_storage().is_err(), "{at}");
+        }
+        for value in [
+            "bearer, graphql-transport-ws",
+            "graphql-ws, v12.stomp",
+            "bearer, {{token}}",
+            "eyJpZCI6MTIzNDU2fQ==",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "1.24.3",
+            "2026-01-05T10:30:00.000Z",
+            "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+            "The forbearer, 2026-01-05-first-edition",
+            "https://example.com/a.b.c?page=2",
+        ] {
+            project(value, header).check_storage().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_older_project_gives_each_request_its_own_checks_and_loses_none() {
+        let request = |name: &str| json!({"name":name,"method":"GET","address":"","query":[],"headers":[],"body":"","format":"text"});
+        let status = |value: &str| json!({"kind":"status","field":"","value":value});
+        let mut project: ApiProject = serde_json::from_value(json!({"format":2,"name":"Shop",
+            "environments":[{"name":"Local","variables":[]}],"requests":[request("One"),request("Two")],
+            "samples":{"seed":1,"tables":[]},"routes":[],
+            "checks":[[],[status("200"),status("201")],[status("404")]]}))
+        .unwrap();
+        assert!(project.upgrade());
+        let values = |list: &[ApiCheck]| list.iter().map(|c| c.value.clone()).collect::<Vec<_>>();
+        assert_eq!(project.requests[0].checks, None);
+        assert_eq!(values(project.requests[1].checks.as_ref().unwrap()), ["200", "201"]);
+        assert_eq!(values(&project.checks.as_ref().unwrap()[0]), ["404"]);
+        let once = project.clone();
+        assert!(!project.upgrade());
+        assert_eq!(project, once);
+        // The checks of a request are searched for credentials as well.
+        project.requests[1].checks.as_mut().unwrap()[1].value = "token=synthetic-only".into();
+        let text = project.check_storage().unwrap_err().to_string();
+        assert!(
+            text.contains("request 2, check 2") && !text.contains("synthetic-only"),
+            "{text}"
+        );
     }
 
     #[test]

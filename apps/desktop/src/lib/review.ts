@@ -2,7 +2,6 @@
 import type { Area } from '@/bindings/Area';
 import type { OcrPage } from '@/bindings/OcrPage';
 import type { OcrWord } from '@/bindings/OcrWord';
-import { checkedTable } from './sendTo';
 
 type ReviewWord = OcrWord & { confirmed?: boolean };
 export const unchecked = (w: ReviewWord) => !w.confirmed && !!w.text.trim();
@@ -30,20 +29,6 @@ export const checked = (pages: Iterable<OcrPage>): OcrPage[] =>
   [...pages]
     .map((p) => ({ ...p, words: p.words.filter((w) => w.text.trim()).map(({ confirmed, ...word }: ReviewWord) => word) }))
     .sort((a, z) => a.page - z.page);
-
-/** A line is a row and each word is a cell. Empty corrections must not shift the following cells. */
-export function reviewTable(p: OcrPage): string[][] | undefined {
-  if (p.words.length > 1000) return;
-  const rows: string[][] = [];
-  let last: OcrWord | undefined;
-  for (const w of p.words) {
-    if (w.text.length > 32767 || /[\p{Cc}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(w.text)) return;
-    if (!last || w.block !== last.block || w.line !== last.line) rows.push([]);
-    rows.at(-1)!.push(w.text);
-    last = w;
-  }
-  return rows.length > 1 ? checkedTable(rows) : undefined;
-}
 
 /** An area as it stands once the page is turned upright. */
 function upright(a: Area, p: OcrPage): Area {

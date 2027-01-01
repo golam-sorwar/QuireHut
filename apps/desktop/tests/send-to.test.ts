@@ -52,7 +52,8 @@ import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { activeId, openReviewedTable, reviewedTables, tabs } from '@/lib/store';
 import { tableToDataStudio } from '@/lib/devtools/transfers';
 import { incoming } from '@/words/inbox';
-import { apiInput, goBack, rememberOrigin, returns, toWord } from '@/lib/sendTo/route';
+import { sent, takeBack, tooLarge } from '@/lib/sendTo/handOff';
+import { apiInput, arrivals, goBack, rememberOrigin, returns, toWord, waiting } from '@/lib/sendTo/route';
 import BackToSource from '@/components/work/BackToSource.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import * as bridge from '@/lib/bridge';
@@ -63,7 +64,9 @@ afterEach(() => {
   activeId.value = 'home';
   incoming.clear();
   returns.clear();
-  apiInput.value = undefined;
+  apiInput.value = waiting.value = undefined;
+  sent.clear();
+  arrivals.clear();
   vi.restoreAllMocks();
 });
 const sourceFile = { name: 'Tickets.csv', handle: 'opaque', revision: 'rev', bytes: 12, error: null, info: null };
@@ -322,4 +325,115 @@ it('opens a numbered request on explicit action without putting a URL or credent
   expect(apiLink.value?.request).toBe(2);
   expect(apiLink.value?.file.name).toBe(link.name);
   apiLink.value = undefined;
+});
+
+const choose = async (w: ReturnType<typeof mount>, label: string) => {
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith(label))!
+    .trigger('click');
+  await flushPromises();
+};
+const global = { stubs: { teleport: true } };
+it('measures every transfer against the room of its target', () => {
+  const size = { rows: 101, columns: 2, bytes: 10 };
+  expect(tooLarge({ target: 'document', shape: 'table', size })).toContain('101 rows and 2 columns');
+  expect(tooLarge({ target: 'spreadsheet', shape: 'table', size })).toBeUndefined();
+  expect(tooLarge({ target: 'letters', shape: 'file', size: { ...size, rows: 1001 } })).toContain('1,000 rows');
+  expect(tooLarge({ target: 'api', shape: 'file', size: { ...size, rows: 1001 } })).toBeUndefined();
+  expect(tooLarge({ target: 'note', shape: 'text', size: { ...size, bytes: 3 << 20 } })).toContain('2 MB');
+  expect(tooLarge({ target: 'mock', shape: 'picture', size })).toBeDefined();
+});
+it('says before sending that the selected cells are too many, and sends nothing', async () => {
+  originate();
+  const rows = vi.fn(async () => undefined);
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A1:C200', rows }, global });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  const option = w.findAll('button').find((b) => b.text().startsWith('Document Studio'))!;
+  expect(option.attributes('disabled')).toBeDefined();
+  expect(option.text()).toContain('200 rows and 3 columns');
+  expect(rows).not.toHaveBeenCalled();
+});
+it('takes a sent table back by closing its tab, and shows the source again', async () => {
+  originate();
+  const back = mount(BackToSource);
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A1:B1', rows: () => [['0004', '7']] }, global });
+  await choose(w, 'Document Studio');
+  const arrived = activeId.value;
+  expect(sent.get(arrived)?.record).toMatchObject({
+    target: 'document',
+    shape: 'table',
+    source: { name: 'Tickets.csv', revision: 'rev', cells: 'A1:B1' },
+    size: { rows: 1, columns: 2, bytes: 5 },
+  });
+  await back.get('[aria-label="Undo sending Tickets.csv to Document Studio"]').trigger('click');
+  await flushPromises();
+  expect(tabs.some((t) => t.id === arrived)).toBe(false);
+  expect(activeId.value).toBe('s');
+  expect(sent.size).toBe(0);
+});
+it('takes only the added words and the link out of a note, and leaves a note alone that was changed since', async () => {
+  type Note = { id: string; title: string; text: string; revision: string; links: string[] };
+  const start = { id: 'n1', title: 'Shop', text: 'Mine', modified: 0, revision: 'r0', tags: [], pinned: false, links: ['other'] };
+  let note: Note = { ...start },
+    count = 0;
+  vi.spyOn(bridge, 'call').mockImplementation(async (name, args) => {
+    if (name === 'linkFile') return 'a'.repeat(32) as never;
+    if (name !== 'notebook') return null as never;
+    const { ask } = args as { ask: { act: string; note: Note } };
+    if (ask.act === 'list') return { notes: [note], deleted: [] } as never;
+    if (ask.act === 'save') note = { ...ask.note, revision: 'r' + ++count };
+    return { ...note } as never;
+  });
+  const send = async () => {
+    activeId.value = 's';
+    const w = mount(SendTo, { props: { file: sourceFile, cells: 'B2', rows: () => [['*Call*']] }, global });
+    await choose(w, 'Notes & Reminders');
+    await w.get('select').setValue('n1');
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    w.unmount();
+    return activeId.value;
+  };
+  originate();
+  const first = await send();
+  expect(note.text).toBe('Mine\n\n\\*Call\\*');
+  expect(note.links).toHaveLength(2);
+  await takeBack(first);
+  expect(note).toMatchObject({ text: 'Mine', links: ['other'] });
+  expect(activeId.value).toBe('s');
+  await send();
+  note = { ...note, text: note.text + ' and more' };
+  await takeBack(activeId.value);
+  expect(note.text).toContain('and more');
+  expect(note.links).toHaveLength(2);
+  expect(sent.size).toBe(1);
+  // The same place again uses the link that the note has. That link is not taken away with the words.
+  note = { ...note, text: 'Mine' };
+  await takeBack(await send());
+  expect(note.text).toContain('Call');
+  expect(note.links).toHaveLength(2);
+});
+it('hands new rows to the sheet that asked for them, and changes nothing there by itself', async () => {
+  originate();
+  tabs.push({ id: 'api', kind: 'tool', title: 'API Studio', tool: 'developer-tools', files: [] });
+  activeId.value = 'api';
+  const records = () => tableToDataStudio({ columns: ['ID'], rows: [['00123']] }, false);
+  const w = mount(SendTo, { props: { title: 'API response', records }, global });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  expect(w.text()).not.toContain('Update');
+  waiting.value = { tab: 's', name: 'Tickets.csv' };
+  await flushPromises();
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('Update “Tickets.csv”'))!
+    .trigger('click');
+  await flushPromises();
+  expect(activeId.value).toBe('s');
+  expect(waiting.value).toBeUndefined();
+  expect(arrivals.get('s')).toMatchObject({ from: 'API response', rows: [['ID'], ['00123']] });
+  await takeBack('s');
+  expect(arrivals.size).toBe(0);
+  expect(activeId.value).toBe('api');
 });

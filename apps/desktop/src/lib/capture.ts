@@ -4,7 +4,7 @@ import type { Area } from '@/bindings/Area';
 import type { OcrPage } from '@/bindings/OcrPage';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Point } from '@/bindings/Point';
-import { asError, take, type NativeCaptureCapabilities } from './bridge';
+import { asError, take, type NativeCaptureCapabilities, type OverlayRefusal } from './bridge';
 import { mac } from './shortcuts';
 import { explain } from './format';
 
@@ -26,7 +26,7 @@ export interface Screen {
   /** Width and height of that frame. */
   size(): [number, number];
   /** A picture that goes on showing only this part of the screen. */
-  cut(area: Area): Part;
+  cut(area: Area, fps?: number): Part;
   /** Scales and frames the source (or an area of it) into exact output dimensions and frame rate. */
   frame?(options: FrameOptions): Part;
   close(): void;
@@ -63,7 +63,7 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
   const screen: Screen = {
     close,
     size: () => [video.videoWidth, video.videoHeight],
-    cut(area) {
+    cut(area, fps = 30) {
       // Video encoders need even sides.
       const even = (v: number) => Math.max(2, Math.round(v) & ~1),
         x = Math.round(area.x),
@@ -71,6 +71,7 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
         canvas = document.createElement('canvas'),
         w = (canvas.width = even(area.w)),
         h = (canvas.height = even(area.h)),
+        rate = Math.max(1, Math.min(60, Math.round(fps))),
         context = canvas.getContext('2d');
       if (!context) throw new Error('no canvas');
       const draw = () => {
@@ -80,9 +81,10 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
         context.drawImage(video, x, y, w, h, 0, 0, w, h);
       };
       draw();
-      const track = canvas.captureStream(30).getVideoTracks()[0]!;
+      const track = canvas.captureStream(rate).getVideoTracks()[0]!;
       const ticks = new Worker(new URL('./ticks.worker.ts', import.meta.url), { type: 'module' });
       ticks.onmessage = draw;
+      ticks.postMessage(rate);
       return {
         track,
         close() {
@@ -118,11 +120,13 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
       };
       draw();
       const track = canvas.captureStream(fps).getVideoTracks()[0]!;
-      const interval = window.setInterval(draw, Math.max(16, Math.round(1000 / fps)));
+      const ticks = new Worker(new URL('./ticks.worker.ts', import.meta.url), { type: 'module' });
+      ticks.onmessage = draw;
+      ticks.postMessage(fps);
       return {
         track,
         close() {
-          clearInterval(interval);
+          ticks.terminate();
           track.stop();
         },
       };
@@ -270,6 +274,12 @@ export interface TakeEntry {
   bookmarks?: number[];
   lostSegments?: number[];
   savedName?: string | null;
+  preview?: boolean;
+  title?: string;
+  tags?: string[];
+  favourite?: boolean;
+  words?: boolean;
+  marksVersion?: number;
 }
 
 export interface CaptureStorageStatus {
@@ -278,6 +288,22 @@ export interface CaptureStorageStatus {
   segmentLimit: number;
   takesCount: number;
   unsavedCount: number;
+  usedBytes?: number;
+}
+
+export interface CaptureCleanupItem {
+  take: string;
+  title?: string;
+  kind?: string;
+  bytes?: number;
+  createdAt?: number;
+}
+
+export interface CaptureCleanupPlan {
+  items: CaptureCleanupItem[];
+  count?: number;
+  bytes?: number;
+  removed?: number;
 }
 
 export interface Sink {
@@ -295,6 +321,11 @@ export interface Sink {
   /** Optional extended broker operations for clipboard copy, metadata, listing and crash recovery. */
   copy?(take: string, file?: boolean): Promise<{ copied: boolean }>;
   list?(): Promise<TakeEntry[]>;
+  preview?(take: string): Promise<unknown>;
+  note?(take: string, kind: string, body: unknown): Promise<unknown>;
+  notes?(take: string, kind: string): Promise<unknown>;
+  picture?(take: string): Promise<OpenedFile>;
+  forgetWords?(): Promise<number>;
   recover?(take: string): Promise<{ take: string; file: OpenedFile | null; manifest?: TakeEntry | null }>;
   meta?(
     take: string,
@@ -302,6 +333,14 @@ export interface Sink {
   ): Promise<void>;
   status?(): Promise<CaptureStorageStatus>;
   segment?(take: string): Promise<{ segment: number; segments: number; bytes: number }>;
+  /** Brings back a recently discarded capture while its undo offer is shown. */
+  restore?(take: string): Promise<void>;
+  /** Finishes removals for discarded captures whose undo window has passed. */
+  purgeDiscarded?(): Promise<unknown>;
+  /** Lists the captures an age in days would remove. */
+  cleanPreview?(days: number): Promise<CaptureCleanupPlan>;
+  /** Removes the captures an age in days allows, returning what went. */
+  clean?(days: number): Promise<CaptureCleanupPlan>;
 }
 export const application: Sink = {
   start: (made, label) => take({ step: 'start', made, ...(label ? { label } : {}) }),
@@ -311,10 +350,19 @@ export const application: Sink = {
   drop: (id, release) => take({ step: 'drop', take: id, ...(release ? { release: true } : {}) }),
   copy: (id, file = false) => take({ step: 'copy', take: id, file }),
   list: () => take({ step: 'list' }),
+  preview: (id) => take({ step: 'preview', take: id }),
+  note: (id, kind, body) => take({ step: 'note', take: id, kind, body }),
+  notes: (id, kind) => take({ step: 'notes', take: id, kind }),
+  picture: (id) => take({ step: 'picture', take: id }),
+  forgetWords: () => take({ step: 'forgetwords' }),
   recover: (id) => take({ step: 'recover', take: id }),
   meta: (id, info) => take({ step: 'meta', take: id, ...info }),
   status: () => take({ step: 'status' }),
   segment: (id) => take({ step: 'segment', take: id }),
+  restore: (id) => take({ step: 'restore', take: id }),
+  purgeDiscarded: () => take({ step: 'purge' }),
+  cleanPreview: (days) => take({ step: 'cleanpreview', days }),
+  clean: (days) => take({ step: 'clean', days }),
 };
 const PIECE = 4 << 20;
 async function handOver(sink: Sink, id: string, at: number, bytes: Uint8Array, segment?: number): Promise<void> {
@@ -335,6 +383,8 @@ function writeProblem(e: unknown): string {
 export interface Shot {
   take: string;
   file: OpenedFile;
+  /** The name the shared screen or window was offered under. */
+  label?: string;
 }
 const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 /**
@@ -359,10 +409,12 @@ export async function takePicture(
     if (abandoned()) return null;
     if (stream.getTracks().some((t) => t.readyState === 'ended')) throw new DOMException('sharing stopped', 'AbortError');
     const bytes = await screen.png();
+    const offered = stream.getVideoTracks()[0]?.label?.trim() ?? '';
+    const label = offered && offered.length <= 200 ? offered : undefined;
     const { take: id } = await sink.start('png');
     try {
       await handOver(sink, id, 0, bytes);
-      return { take: id, file: await sink.keep(id) };
+      return { take: id, file: await sink.keep(id), label };
     } catch (e) {
       await sink.drop(id).catch(() => undefined);
       throw e;
@@ -792,7 +844,7 @@ export function createRecorder(h: Host, sink: Sink, clock: () => number = () => 
           state.note =
             'This system records the shared picture as it is. The preset’s size and frame rate could not be applied here.';
         } else if (chosenArea) {
-          cut = seen.cut(chosenArea);
+          cut = seen.cut(chosenArea, plan.fps);
           state.actual = { width: plan.width, height: plan.height, fps: plan.fps, mime: format.mime };
         } else {
           state.actual = { width: plan.width, height: plan.height, fps: plan.fps, mime: format.mime };
@@ -1165,12 +1217,23 @@ export function describeCapabilities(h: Host, nativeCaps: NativeCaptureCapabilit
       reason: 'The system chooser decides whether the pointer appears in the capture.',
     });
   }
-  notes.push({
-    id: 'global-shortcut',
-    label: 'Global shortcut from other apps',
-    status: 'unsupported',
-    reason: 'Use the Capture menu or set a 3–10 second delay to switch to another app before capture.',
-  });
+  if (nativeCaps?.globalShortcuts) {
+    notes.push({
+      id: 'global-shortcut',
+      label: 'Global shortcut from other apps',
+      status: 'available',
+      reason: 'Capture shortcuts work while another program is in front.',
+    });
+  } else {
+    notes.push({
+      id: 'global-shortcut',
+      label: 'Global shortcut from other apps',
+      status: 'unsupported',
+      reason: nativeCaps
+        ? 'Set a shortcut for QuireHut in the system settings, or use the Capture menu.'
+        : 'Use the Capture menu or set a 3–10 second delay to switch to another app before capture.',
+    });
+  }
   return notes;
 }
 
@@ -1186,7 +1249,31 @@ interface CaptureOwner {
 }
 const owners: CaptureOwner[] = [];
 let pendingAction: string | null = null;
-const SETUP_ACTIONS = new Set(['take-screenshot', 'capture-area', 'start-recording', 'show-main']);
+const SETUP_ACTIONS = new Set([
+  'take-screenshot',
+  'capture-area',
+  'capture-window',
+  'capture-screen',
+  'capture-text',
+  'pick-area',
+  'pick-screen',
+  'start-recording',
+  'toggle-recording',
+  'show-main',
+]);
+/** `take:mark:…`, `take:text:…` and `take:open:…` go on with a picture the small card or overlay made. */
+const setsUp = (action: string) => SETUP_ACTIONS.has(action) || action.startsWith('take:');
+
+/** Why the system's own picker opens and not the screen overlay, in one sentence. Nothing when a person turned it off. */
+export function overlayProblem(reason: OverlayRefusal): string {
+  if (reason === 'permission')
+    return mac
+      ? 'The system picker opens instead, because QuireHut is not allowed under System Settings → Privacy & Security → Screen & System Audio Recording.'
+      : 'This computer has not allowed QuireHut to see the screen, so the system picker opens instead.';
+  if (reason === 'system') return 'The screen overlay does not work on this system, so the system picker opens instead.';
+  if (reason === 'failed') return 'The screen overlay could not open, so the system picker opens instead.';
+  return '';
+}
 
 /** Registers a mounted Capture view. Setup commands use the visible tab. Live commands use its session. */
 export function registerCaptureOwner(
@@ -1204,7 +1291,7 @@ export function registerCaptureOwner(
     visible: bind?.visible ?? (() => true),
   };
   owners.push(entry);
-  if (pendingAction && SETUP_ACTIONS.has(pendingAction)) {
+  if (pendingAction && setsUp(pendingAction)) {
     const queued = pendingAction;
     pendingAction = null;
     queueMicrotask(() => handle(queued));
@@ -1231,13 +1318,16 @@ export function dispatchCaptureAction(action: string, sessionId?: string): boole
   if (sessionId) {
     owner = owners.find((item) => item.session() === sessionId);
     if (!owner) return false;
-  } else if (SETUP_ACTIONS.has(action)) {
+  } else if (action === 'toggle-recording') {
+    owner =
+      [...owners].reverse().find((item) => item.live()) ?? [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
+  } else if (setsUp(action)) {
     owner = [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
   } else {
     owner = [...owners].reverse().find((item) => item.live());
   }
   if (!owner) {
-    if (SETUP_ACTIONS.has(action)) pendingAction = action;
+    if (setsUp(action)) pendingAction = action;
     return false;
   }
   owner.handle(action);

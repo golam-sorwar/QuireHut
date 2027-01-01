@@ -5,4 +5,8 @@ export type CareItem = { id: string, name: string, source: string, keeper: strin
 /**
  * These programs are open and could be working with this cache or build folder.
  */
-open?: Array<CareProgram>, };
+open?: Array<CareProgram>, 
+/**
+ * The automatic release would free this kind of item, if the person turned it on.
+ */
+releases?: boolean, };

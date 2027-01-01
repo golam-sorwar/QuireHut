@@ -2,6 +2,8 @@
 //! Preferences, cookies, site storage, session files and databases are outside these rules.
 mod downloads;
 mod extra;
+mod markers;
+mod profiles;
 mod project;
 pub(crate) mod rules;
 use super::{
@@ -10,6 +12,7 @@ use super::{
 };
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
+use markers::Marker;
 pub(super) use project::{project_lease, project_restore};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +22,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
+
+/// A cache was found, and something that it needs to be recognised was not.
+const UNVERIFIED: &str = "Unverified cache layout";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Kind {
@@ -148,6 +154,10 @@ pub(super) fn block_name(name: &str) -> bool {
 /// optional `f_xxxxxx` external entry files) and reject any directory containing
 /// unexpected files, subdirectories, symlinks or Simple Cache entries.
 pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
+    block_bytes(dir, &rules::Limit::whole())
+}
+
+fn block_bytes(dir: &Path, limit: &rules::Limit) -> Option<u64> {
     use std::io::Read;
     if !local(dir) {
         return None;
@@ -158,7 +168,7 @@ pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
     let mut entries = 0usize;
     for entry in fs::read_dir(dir).ok()? {
         entries += 1;
-        if entries > 50_000 {
+        if entries > 50_000 || limit.ended() {
             return None;
         }
         let entry = entry.ok()?;
@@ -202,6 +212,14 @@ pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
     }
     (has_index && has_data.iter().all(|present| *present) && total > 0).then_some(total)
 }
+
+/// Chromium has more than one way to store pages. A folder in the format of another one, or a packed
+/// one with something else in it, holds no file that these rules can name.
+fn other_store(dir: &Path) -> bool {
+    let there = |name: &str| fs::symlink_metadata(dir.join(name)).is_ok();
+    !there("index-dir") && (there("data_0") || there("sqldb0"))
+}
+
 pub(super) struct Source {
     pub home: PathBuf,
     pub label: String,
@@ -210,18 +228,38 @@ pub(super) struct Source {
     pub locks: Vec<PathBuf>,
 }
 impl Source {
-    fn lock_state(&self) -> std::result::Result<bool, &'static str> {
-        let mut locked = false;
+    /// The strongest sign that the lock files give.
+    fn marker(&self) -> std::result::Result<Marker, &'static str> {
+        let browser = matches!(self.kind, Kind::Chromium | Kind::Firefox) && !self.in_table();
+        let mut found = Marker::Free;
         for path in &self.locks {
-            match fs::symlink_metadata(path) {
-                Ok(_) => locked = true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err("Not allowed"),
-                Err(_) => return Err("Missing or unavailable"),
+            if browser {
+                // Without the folder of the locks, a missing lock says nothing.
+                path.parent().map_or(Err("Missing"), directory).map_err(|status| {
+                    if status == "Missing" {
+                        UNVERIFIED
+                    } else {
+                        status
+                    }
+                })?;
+            }
+            match markers::read(path, browser)? {
+                Marker::Free => {}
+                Marker::Left if found == Marker::Held => {}
+                sign => found = sign,
             }
         }
-        Ok(locked)
+        Ok(found)
     }
+
+    fn lock_state(&self) -> std::result::Result<bool, &'static str> {
+        Ok(match self.marker()? {
+            Marker::Free => false,
+            Marker::Left => self.app_busy(),
+            Marker::Held => true,
+        })
+    }
+
     fn locked(&self) -> bool {
         self.lock_state() != Ok(false)
     }
@@ -257,13 +295,14 @@ impl Source {
                 if self.label.starts_with("Chrome · ") {
                     &["chrome", "google chrome"]
                 } else if self.label.starts_with("Chromium · ") {
-                    &["chromium"]
+                    // The Snap, the Flatpak and the Windows version run as `chrome`.
+                    &["chromium", "chromium-browse", "chrome"]
                 } else if self.label.starts_with("Edge · ") {
                     &["msedge", "microsoft edge"]
                 } else if self.label.starts_with("Brave · ") {
                     &["brave", "brave browser"]
                 } else if self.label.starts_with("Vivaldi · ") {
-                    &["vivaldi"]
+                    &["vivaldi", "vivaldi-bin"]
                 } else {
                     match rules::rule_by_name(&self.label) {
                         Some(rule) if !rule.app_processes.is_empty() => rule.app_processes,
@@ -271,6 +310,8 @@ impl Source {
                     }
                 }
             }
+            // Each channel has an ending of its own, such as `firefox-bin` or `firefox-esr`.
+            Kind::Firefox => &["firefox*"],
             Kind::Leftover | Kind::LeftoverBlock => {
                 let lower = self.label.to_ascii_lowercase();
                 if lower.contains("discord") {
@@ -466,103 +507,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
         list.extend(rules::extra_rule_sources(home, false));
         return list;
     }
-    #[cfg(target_os = "macos")]
-    let products = [
-        ("Chrome", "Google/Chrome"),
-        ("Chromium", "Chromium"),
-        ("Edge", "Microsoft Edge"),
-        ("Brave", "BraveSoftware/Brave-Browser"),
-        ("Vivaldi", "Vivaldi"),
-    ];
-    #[cfg(target_os = "linux")]
-    let products = [
-        ("Chrome", "google-chrome"),
-        ("Chromium", "chromium"),
-        ("Edge", "microsoft-edge"),
-        ("Brave", "BraveSoftware/Brave-Browser"),
-        ("Vivaldi", "vivaldi"),
-    ];
-    #[cfg(windows)]
-    let products = [
-        ("Chrome", "Google/Chrome/User Data"),
-        ("Chromium", "Chromium/User Data"),
-        ("Edge", "Microsoft/Edge/User Data"),
-        ("Brave", "BraveSoftware/Brave-Browser/User Data"),
-        ("Vivaldi", "Vivaldi/User Data"),
-    ];
-    for (product, suffix) in products {
-        let base = cache.join(suffix);
-        #[cfg(target_os = "macos")]
-        let config = home.join("Library/Application Support").join(suffix);
-        #[cfg(target_os = "linux")]
-        let config = home.join(".config").join(suffix);
-        #[cfg(windows)]
-        let config = base.clone();
-        let mut profiles = vec!["Default".to_string()];
-        if local(&base) {
-            for entry in fs::read_dir(&base).into_iter().flatten().take(128).flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.strip_prefix("Profile ").is_some_and(|v| v.parse::<u16>().is_ok()) && profiles.len() < 12 {
-                    profiles.push(name);
-                }
-            }
-        }
-        for profile in profiles {
-            let dir = base.join(&profile).join("Cache/Cache_Data");
-            // Require a companion profile and either a split index or a block-file cache for Vivaldi.
-            // Source discovery runs again when a move is confirmed.
-            if product == "Vivaldi"
-                && (!local(&config.join(&profile))
-                    || !local(&dir)
-                    || (!leftovers::indexed(&dir) && blockfile_cache(&dir).is_none()))
-            {
-                continue;
-            }
-            list.push(Source {
-                home: home.to_path_buf(),
-                label: format!("{product} · {profile}"),
-                dir: dir.clone(),
-                kind: Kind::Chromium,
-                locks: vec![
-                    config.join("SingletonLock"),
-                    config.join("SingletonSocket"),
-                    config.join("SingletonCookie"),
-                    config.join("lockfile"),
-                    dir.join("LOCK"),
-                ],
-            });
-        }
-    }
-    #[cfg(target_os = "macos")]
-    let (base, config) = (
-        cache.join("Firefox/Profiles"),
-        home.join("Library/Application Support/Firefox/Profiles"),
-    );
-    #[cfg(target_os = "linux")]
-    let (base, config) = (cache.join("mozilla/firefox"), home.join(".mozilla/firefox"));
-    #[cfg(windows)]
-    let (base, config) = (
-        cache.join("Mozilla/Firefox/Profiles"),
-        home.join("AppData/Roaming/Mozilla/Firefox/Profiles"),
-    );
-    if local(&base) {
-        for (index, e) in fs::read_dir(&base).into_iter().flatten().take(12).flatten().enumerate() {
-            let profile = config.join(e.file_name());
-            list.push(Source {
-                home: home.to_path_buf(),
-                label: format!("Firefox · profile {}", index + 1),
-                dir: e.path().join("cache2/entries"),
-                kind: Kind::Firefox,
-                locks: vec![
-                    profile.join("lock"),
-                    profile.join(".parentlock"),
-                    profile.join("parent.lock"),
-                ],
-            });
-        }
-    }
-    list.extend(rules::extra_rule_sources(home, true));
-    list
+    profiles::find(home).sources
 }
 
 pub(super) struct Scan {
@@ -591,8 +536,10 @@ pub(super) fn home() -> Result<PathBuf> {
 // Resolve the catalogue once per operation rather than enumerating every
 // other browser profile for each of thousands of selected entries.
 #[derive(Default)]
-pub(super) struct Rules {
+pub(super) struct Rules<'a> {
     sources: Vec<Source>,
+    /// Ends the look into a large folder, which can take seconds.
+    stop: Option<&'a AtomicBool>,
     editor_sample: Option<(String, Instant, bool)>,
     tool_sample: Option<(String, Instant, ToolUse)>,
     idle: Idle,
@@ -623,8 +570,8 @@ fn sorted(programs: impl Iterator<Item = CareProgram>) -> Vec<CareProgram> {
     programs
 }
 
-impl Rules {
-    pub(super) fn for_picks(items: &[Pick], idle: Idle) -> Self {
+impl<'a> Rules<'a> {
+    pub(super) fn for_picks(items: &[Pick], idle: Idle, stop: &'a AtomicBool) -> Self {
         let sources = items
             .first()
             .zip(home().ok())
@@ -632,6 +579,7 @@ impl Rules {
             .unwrap_or_default();
         Self {
             sources,
+            stop: Some(stop),
             idle,
             ..Self::default()
         }
@@ -708,23 +656,17 @@ impl Rules {
         if !local(&item.target.parent.path) {
             return false;
         }
+        let whole = self.stop.map_or_else(rules::Limit::whole, rules::Limit::unless);
         if item.kind == Kind::ProjectFolder {
             let path = item.target.path();
-            return rules::eligible_project_build_dir(&path, &AtomicBool::new(false)).is_some()
-                && item.target.open_dir().is_ok();
+            return rules::eligible_project_build_dir(&path, &whole).is_ok() && item.target.open_dir().is_ok();
         }
         if item.kind == Kind::CacheFolder {
             let (Some(rule), Ok(home)) = (rules::rule_by_name(&item.source), home()) else {
                 return false;
             };
             return !super::super::activity::may_be_running(rule.app_processes)
-                && rules::eligible_cache_folder(
-                    rule,
-                    &home.join(rule.place),
-                    &item.target.path(),
-                    &AtomicBool::new(false),
-                )
-                .is_some()
+                && rules::eligible_cache_folder(rule, &home.join(rule.place), &item.target.path(), &whole).is_ok()
                 && item.target.open_dir().is_ok();
         }
         if item.kind.is_folder() {
@@ -756,17 +698,20 @@ impl Rules {
             return project::eligible(item);
         }
         let path = item.target.path();
-        let Some(source) = self
-            .sources
-            .iter()
-            .find(|s| s.kind == item.kind && s.label == item.source && s.accepts(&path))
-        else {
+        let Some(source) = self.sources.iter().find(|s| {
+            // The number or name shown for a profile can change after the move. Its folder decides.
+            let profile = matches!(item.kind, Kind::Firefox | Kind::Chromium);
+            s.kind == item.kind && (profile || s.label == item.source) && s.accepts(&path)
+        }) else {
             return false;
         };
-        if source.locked() || !source.verified() {
+        let Ok(marker) = source.marker() else {
+            return false;
+        };
+        if marker == Marker::Held || !source.verified() {
             return false;
         }
-        if source.needs_closed_app() {
+        if marker == Marker::Left || source.needs_closed_app() {
             // Profile lock markers are checked for every entry. Also look for
             // running apps without repeatedly taking a full process snapshot.
             if let Some((name, at, blocked)) = &self.editor_sample {
@@ -826,12 +771,33 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
         count: 0,
         waiting: None,
         returns: None,
+        excluded: vec![],
     });
     Ok(result)
 }
 
 pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
-    scan(sources(&home()?, browser), stop)
+    if !browser {
+        return scan(sources(&home()?, false), stop);
+    }
+    let found = profiles::find(&home()?);
+    let mut result = scan(found.sources, stop)?;
+    result
+        .sources
+        .extend(found.gaps.into_iter().map(|(name, status)| unread(name, status)));
+    Ok(result)
+}
+
+/// A place that gave nothing, with the reason as its status.
+fn unread(name: String, status: &str) -> CareSource {
+    CareSource {
+        name,
+        status: status.into(),
+        count: 0,
+        waiting: None,
+        returns: None,
+        excluded: vec![],
+    }
 }
 
 /// Whole build folders, whole tool caches and old installers. They all go to the system Trash,
@@ -854,6 +820,7 @@ pub(super) fn folders(protected: bool, personal: bool, stop: &AtomicBool) -> Res
             count: 0,
             waiting: None,
             returns: None,
+            excluded: vec![],
         });
     }
     if stop.load(Relaxed) {
@@ -875,7 +842,7 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(source: Source) -> Self {
+    fn new(source: Source, limit: &rules::Limit) -> Self {
         let mut pending = vec![];
         let mut picks = vec![];
         let mut waiting = CacheWait::default();
@@ -884,7 +851,7 @@ impl Walk {
         } else if let Err(status) = source.lock_state() {
             status
         } else if matches!(source.kind, Kind::Chromium | Kind::Leftover) {
-            if let Some(bytes) = blockfile_cache(&source.dir) {
+            if let Some(bytes) = block_bytes(&source.dir, limit) {
                 if source.locked() || source.app_busy() {
                     waiting.locked = bytes;
                     "In use or locked"
@@ -910,8 +877,8 @@ impl Walk {
                     pending.push((source.dir.clone(), 0));
                 }
                 "In use or locked"
-            } else if !source.verified() {
-                "Unverified cache layout"
+            } else if !source.verified() || other_store(&source.dir) && !limit.ended() {
+                UNVERIFIED
             } else {
                 pending.push((source.dir.clone(), 0));
                 "Checked"
@@ -924,7 +891,7 @@ impl Walk {
             }
             "In use or locked"
         } else if !source.verified() {
-            "Unverified cache layout"
+            UNVERIFIED
         } else {
             pending.push((source.dir.clone(), 0));
             "Checked"
@@ -1073,24 +1040,27 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
     let mut count = 0;
     let mut found = 0;
     let mut receipt_size = 128;
-    let start = Instant::now();
+    let limit = rules::Limit::new(stop, Duration::from_secs(15));
     let mut walks = Vec::new();
+    let mut unseen = Vec::new();
     for source in sources {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
-        if start.elapsed() > Duration::from_secs(15) {
+        if limit.ended() {
+            // Opening the earlier ones took all the time. Say so instead of leaving this one out.
             scan.limited = true;
-            break;
+            unseen.push(unread(source.label, "Partial"));
+            continue;
         }
-        walks.push(Walk::new(source));
+        walks.push(Walk::new(source, &limit));
     }
     'review: while walks.iter().any(Walk::active) {
         for walk in walks.iter_mut().filter(|walk| walk.active()) {
             if stop.load(Relaxed) {
                 return Err(FfError::Cancelled);
             }
-            if count >= 100_000 || start.elapsed() > Duration::from_secs(15) || found >= item_limit {
+            if count >= 100_000 || limit.ended() || found >= item_limit {
                 scan.limited = true;
                 break 'review;
             }
@@ -1113,12 +1083,17 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
         let status = if walk.active() { "Partial" } else { walk.status };
         scan.sources.push(CareSource {
             returns: None,
+            excluded: vec![],
             waiting: (walk.waiting.recent != 0 || walk.waiting.locked != 0).then_some(walk.waiting),
             name: walk.source.label,
             status: status.into(),
             count: walk.picks.len(),
         });
         scan.picks.extend(walk.picks);
+    }
+    scan.sources.extend(unseen);
+    if stop.load(Relaxed) {
+        return Err(FfError::Cancelled);
     }
     Ok(scan)
 }
@@ -1413,6 +1388,12 @@ mod tests {
         // 5. Active browser lock vetoes the block-file cache.
         let lock = home.join("Chrome/lockfile");
         fs::write(&lock, b"busy").unwrap();
+        // Windows keeps such a file only as long as the browser has it open.
+        #[cfg(windows)]
+        let open = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::File::options().write(true).share_mode(1).open(&lock).unwrap()
+        };
         let locked = scan(
             vec![make_source(vec![lock.clone()], Kind::Chromium, "Vivaldi · Default")],
             &AtomicBool::new(false),
@@ -1420,6 +1401,8 @@ mod tests {
         .unwrap();
         assert!(locked.picks.is_empty());
         assert_eq!(locked.sources[0].status, "In use or locked");
+        #[cfg(windows)]
+        drop(open);
         fs::remove_file(&lock).unwrap();
 
         // 6. Whole-folder move to Recovery, restart discovery, restore, and verified file-by-file discard.
@@ -1460,5 +1443,361 @@ mod tests {
         assert_eq!((rec.batches.len(), rec.unavailable), (0, 0));
         cleanup::capacity(&root, 1).unwrap();
         assert!(!dir.path.exists());
+    }
+
+    /// A cached page that is old enough, in `dir`.
+    #[cfg(target_os = "linux")]
+    fn old_page(dir: &Path, name: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let file = dir.join(name);
+        fs::write(&file, b"synthetic").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(100_000))
+            .unwrap();
+        file
+    }
+
+    /// Another process that holds the lock of Firefox on `file` until it is dropped.
+    #[cfg(target_os = "linux")]
+    struct Holder(libc::pid_t);
+
+    #[cfg(target_os = "linux")]
+    impl Holder {
+        fn new(file: &Path) -> Self {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+            let mut ready = [0; 2];
+            // SAFETY: `ready` has room for both ends. After the fork the child only makes system calls.
+            unsafe {
+                assert_eq!(libc::pipe(ready.as_mut_ptr()), 0);
+                let pid = libc::fork();
+                assert!(pid >= 0);
+                if pid == 0 {
+                    let fd = libc::open(path.as_ptr(), libc::O_WRONLY);
+                    let mut lock: libc::flock = std::mem::zeroed();
+                    lock.l_type = libc::F_WRLCK as _;
+                    let done = [u8::from(fd >= 0 && libc::fcntl(fd, libc::F_SETLK, &lock) == 0)];
+                    libc::write(ready[1], done.as_ptr().cast(), 1);
+                    loop {
+                        libc::pause();
+                    }
+                }
+                let mut done = [0u8];
+                assert_eq!(libc::read(ready[0], done.as_mut_ptr().cast(), 1), 1);
+                libc::close(ready[0]);
+                libc::close(ready[1]);
+                let holder = Self(pid);
+                assert_eq!(done, [1]);
+                holder
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // SAFETY: the number belongs to our own child until it was waited for.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+
+    /// No system gives a process this number.
+    #[cfg(target_os = "linux")]
+    const GONE: i32 = i32::MAX;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_firefox_is_offered_and_an_open_one_is_refused() {
+        use crate::system_care::activity::set_test_programs;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let name = "ab12cd34.default-release";
+        old_page(
+            &home.join(".cache/mozilla/firefox").join(name).join("cache2/entries"),
+            &"A".repeat(40),
+        );
+        let profile = home.join(".mozilla/firefox").join(name);
+        fs::create_dir_all(&profile).unwrap();
+        // Firefox leaves both behind when it is closed.
+        let (held, link) = (profile.join(".parentlock"), profile.join("lock"));
+        fs::write(&held, b"").unwrap();
+        std::os::unix::fs::symlink(format!("127.0.1.1:+{GONE}"), &link).unwrap();
+        let discover = || scan(sources(&home, true), &AtomicBool::new(false)).unwrap();
+        let status = |found: &Scan| {
+            let source = found.sources.iter().find(|s| s.name == "Firefox · profile 1").unwrap();
+            source.status.clone()
+        };
+
+        set_test_programs(&[]);
+        let closed = discover();
+        assert_eq!((closed.picks.len(), status(&closed).as_str()), (1, "Checked"));
+        let item = &closed.picks[0];
+        assert!(eligible_at(&home, item));
+        // Another profile can take its number later. Then a held page must still find its way back.
+        let renumbered = Pick {
+            source: "Firefox · profile 2".into(),
+            ..item.clone()
+        };
+        assert!(eligible_at(&home, &renumbered));
+
+        // Any of these alone keeps the cache: the program, the lock, a living process.
+        set_test_programs(&["firefox-bin"]);
+        assert!(discover().picks.is_empty() && !eligible_at(&home, item));
+        set_test_programs(&[]);
+        let open = Holder::new(&held);
+        let refused = discover();
+        assert_eq!(
+            (refused.picks.len(), status(&refused).as_str()),
+            (0, "In use or locked")
+        );
+        assert!(!eligible_at(&home, item));
+        drop(open);
+        assert!(eligible_at(&home, item));
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(format!("127.0.1.1:+{}", std::process::id()), &link).unwrap();
+        assert!(discover().picks.is_empty() && !eligible_at(&home, item));
+        assert_eq!(fs::read(&held).unwrap(), b"");
+        assert!(link.is_symlink());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_crashed_chromium_is_offered_only_when_its_process_is_gone_from_this_computer() {
+        use crate::system_care::activity::set_test_programs;
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        old_page(
+            &home.join(".cache/chromium/Default/Cache/Cache_Data"),
+            "0123456789abcdef_0",
+        );
+        let root = home.join(".config/chromium");
+        fs::create_dir_all(root.join("Default")).unwrap();
+        let host = fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap()
+            .trim()
+            .to_owned();
+        let mark = |lock: Option<&str>| {
+            for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+                let _ = fs::remove_file(root.join(name));
+            }
+            if let Some(lock) = lock {
+                symlink(lock, root.join("SingletonLock")).unwrap();
+            }
+            symlink("/tmp/made-up/SingletonSocket", root.join("SingletonSocket")).unwrap();
+            symlink("16473789268769349374", root.join("SingletonCookie")).unwrap();
+        };
+        let offered = || {
+            !scan(sources(&home, true), &AtomicBool::new(false))
+                .unwrap()
+                .picks
+                .is_empty()
+        };
+
+        set_test_programs(&[]);
+        mark(Some(&format!("{host}-{GONE}")));
+        assert!(offered());
+        // The Snap and Flatpak of Chromium run as `chrome`.
+        for program in ["chromium", "chrome"] {
+            set_test_programs(&[program]);
+            assert!(!offered(), "{program}");
+        }
+        set_test_programs(&[]);
+        for unclear in [
+            format!("{host}-{}", std::process::id()),
+            format!("another-computer-{GONE}"),
+            format!("{host}-0"),
+            format!("{host}--1"),
+            host.clone(),
+            "nothing".into(),
+        ] {
+            mark(Some(&unclear));
+            assert!(!offered(), "{unclear}");
+        }
+        mark(None);
+        assert!(!offered(), "a cookie without its lock");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_files_beside_the_profiles_do_not_hide_a_profile() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let (cache, config) = (home.join(".cache/mozilla/firefox"), home.join(".mozilla/firefox"));
+        fs::create_dir_all(&cache).unwrap();
+        for index in 0..40 {
+            fs::write(cache.join(format!("note {index}")), b"x").unwrap();
+            fs::create_dir(cache.join(format!("empty {index}"))).unwrap();
+        }
+        old_page(&cache.join("zz99.default/cache2/entries"), &"B".repeat(40));
+        fs::create_dir_all(config.join("zz99.default")).unwrap();
+        let found = scan(sources(&home, true), &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.picks.len(), 1);
+        assert_eq!(found.picks[0].source, "Firefox · profile 1");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_known_place_of_a_browser_needs_its_own_profile_and_has_its_own_label() {
+        crate::system_care::activity::set_test_programs(&[]);
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let fox = "ab.default/cache2/entries";
+        let page = "Default/Cache/Cache_Data";
+        let places = [
+            (".cache/mozilla/firefox", ".config/mozilla/firefox", fox),
+            (
+                "snap/firefox/common/.cache/mozilla/firefox",
+                "snap/firefox/common/.mozilla/firefox",
+                fox,
+            ),
+            (
+                ".var/app/org.mozilla.firefox/cache/mozilla/firefox",
+                ".var/app/org.mozilla.firefox/config/mozilla/firefox",
+                fox,
+            ),
+            (".cache/chromium", ".config/chromium", page),
+            ("snap/chromium/common/chromium", "snap/chromium/common/chromium", page),
+            (
+                "snap/brave/common/.cache/BraveSoftware/Brave-Browser",
+                "snap/brave/453/.config/BraveSoftware/Brave-Browser",
+                page,
+            ),
+            (
+                ".var/app/org.chromium.Chromium/cache/chromium",
+                ".var/app/org.chromium.Chromium/config/chromium",
+                page,
+            ),
+            (
+                ".var/app/com.google.Chrome/cache/google-chrome",
+                ".var/app/com.google.Chrome/config/google-chrome",
+                page,
+            ),
+            (
+                ".var/app/com.microsoft.Edge/cache/microsoft-edge",
+                ".var/app/com.microsoft.Edge/config/microsoft-edge",
+                page,
+            ),
+            (
+                ".var/app/com.brave.Browser/cache/BraveSoftware/Brave-Browser",
+                ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
+                page,
+            ),
+        ];
+        for (cache, _, kind) in places {
+            let name = if kind == fox {
+                "C".repeat(40)
+            } else {
+                "0123456789abcdef_0".into()
+            };
+            old_page(&home.join(cache).join(kind), &name);
+        }
+        let discover = || {
+            let found = profiles::find(&home);
+            let names: std::collections::HashSet<_> = found
+                .sources
+                .iter()
+                .map(|s| s.label.clone())
+                .chain(found.gaps.iter().map(|(name, _)| name.clone()))
+                .collect();
+            assert_eq!(
+                names.len(),
+                found.sources.len() + found.gaps.len(),
+                "a label is used twice"
+            );
+            let gaps = found.gaps.len();
+            assert!(found.gaps.iter().all(|(_, status)| *status == UNVERIFIED));
+            (scan(found.sources, &AtomicBool::new(false)).unwrap().picks, gaps)
+        };
+        // The Snap of Chromium has its cache inside the profile, so it has one from the start.
+        let (picks, gaps) = discover();
+        assert_eq!((picks.len(), gaps), (1, places.len() - 1));
+        for (_, profiles, kind) in places {
+            fs::create_dir_all(home.join(profiles).join(kind.split('/').next().unwrap())).unwrap();
+        }
+        let (picks, gaps) = discover();
+        assert_eq!((picks.len(), gaps), (places.len(), 0));
+        let mut labels: Vec<_> = picks.iter().map(|pick| pick.source.as_str()).collect();
+        labels.sort_unstable();
+        assert_eq!(
+            labels,
+            [
+                "Brave · Default · Flatpak",
+                "Brave · Default · Snap",
+                "Chrome · Default · Flatpak",
+                "Chromium · Default",
+                "Chromium · Default · Flatpak",
+                "Chromium · Default · Snap",
+                "Edge · Default · Flatpak",
+                "Firefox · profile 1",
+                "Firefox · profile 2",
+                "Firefox · profile 3",
+            ]
+        );
+        assert!(picks.iter().all(|pick| eligible_at(&home, pick)));
+
+        // A lock in an older version of the Snap counts too, and a profile that left takes the proof with it.
+        let brave = picks
+            .iter()
+            .find(|pick| pick.source == "Brave · Default · Snap")
+            .unwrap();
+        let older = home.join("snap/brave/451/.config/BraveSoftware/Brave-Browser");
+        fs::create_dir_all(older.join("Default")).unwrap();
+        assert!(eligible_at(&home, brave));
+        fs::write(older.join("SingletonLock"), b"open").unwrap();
+        assert!(!eligible_at(&home, brave));
+        let fox = picks.iter().find(|pick| pick.source == "Firefox · profile 1").unwrap();
+        fs::remove_dir_all(home.join(".config/mozilla")).unwrap();
+        assert!(!eligible_at(&home, fox));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn profiles_with_their_own_names_are_found_and_more_than_the_limit_is_said() {
+        crate::system_care::activity::set_test_programs(&[]);
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let (cache, config) = (home.join(".cache/google-chrome"), home.join(".config/google-chrome"));
+        let add = |name: &str| {
+            old_page(&cache.join(name).join("Cache/Cache_Data"), "0123456789abcdef_0");
+            fs::create_dir_all(config.join(name)).unwrap();
+        };
+        add("Work");
+        let labels = || -> Vec<_> { profiles::find(&home).sources.into_iter().map(|s| s.label).collect() };
+        assert!(
+            !labels().contains(&"Chrome · Work".into()),
+            "nothing says that it is a profile"
+        );
+        fs::write(config.join("Work/Preferences"), b"{}").unwrap();
+        assert!(labels().contains(&"Chrome · Work".into()));
+        assert!(profiles::find(&home).gaps.is_empty());
+
+        // Another way to store pages is said, and never called empty.
+        let other = cache.join("Work/Cache/Cache_Data");
+        fs::write(other.join("sqldb0"), b"pages").unwrap();
+        fs::remove_file(other.join("0123456789abcdef_0")).unwrap();
+        let found = scan(sources(&home, true), &AtomicBool::new(false)).unwrap();
+        let work = found.sources.iter().find(|s| s.name == "Chrome · Work").unwrap();
+        assert_eq!(work.status, UNVERIFIED);
+
+        for number in 1..=12 {
+            add(&format!("Profile {number}"));
+        }
+        let found = profiles::find(&home);
+        assert_eq!(
+            found
+                .sources
+                .iter()
+                .filter(|s| s.label.starts_with("Chrome · "))
+                .count(),
+            12
+        );
+        assert_eq!(found.gaps, [("Chrome · more profiles".to_owned(), "Partial")]);
     }
 }

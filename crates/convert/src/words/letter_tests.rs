@@ -113,7 +113,7 @@ fn letters_keep_the_paper_pictures_page_field_and_styles_across_a_split_placehol
     let doc = letterhead();
     let mut opts = choices(data);
     let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
-    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
     let parts = unpack(&bytes).unwrap();
     let logos: Vec<_> = parts
         .iter()
@@ -131,7 +131,7 @@ fn letters_keep_the_paper_pictures_page_field_and_styles_across_a_split_placehol
     assert_eq!(header.right[0].field.as_deref(), Some("page"));
     assert_eq!(saved.blocks.len(), 4);
     for (pair, draft) in saved.blocks.as_chunks::<2>().0.iter().zip(&plan) {
-        assert!(pair[0].locked);
+        assert!(pair[0].picture.as_ref().is_some_and(|p| p.original));
         assert_eq!(pair[1].heading, Some(2));
         assert_eq!(pair[1].format.as_ref().unwrap().align.as_deref(), Some("center"));
         assert_eq!(pair[1].text, draft.lines[0]);
@@ -141,7 +141,7 @@ fn letters_keep_the_paper_pictures_page_field_and_styles_across_a_split_placehol
     }
     assert_eq!(saved.blocks[1].runs[1].text, "Ren & <Co>");
     opts.format = "pdf".into();
-    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
     let pdf = ff_pdf::Pdfium::get().unwrap().open(bytes, None).unwrap();
     assert_eq!(pdf.pages, 2);
     for (i, code) in ["0007", "0008"].iter().enumerate() {
@@ -166,7 +166,7 @@ fn cropped_logos_are_left_out_instead_of_revealing_the_rest_of_the_image() {
     let data = make(1);
     let opts = choices(&data);
     let plan = letters::prepare(&data, "list.csv", &opts, &doc).unwrap();
-    let (bytes, warnings) = letters::produce(&opts, &plan, &doc, Some(&source)).unwrap();
+    let (bytes, warnings, _) = letters::produce(&opts, &plan, &doc, Some(&source), None).unwrap();
     assert!(!warnings.is_empty());
     assert!(!unpack(&bytes)
         .unwrap()
@@ -207,7 +207,7 @@ fn each_word_copy_uses_the_edited_template_without_passing_on_private_parts() {
     let mut opts = choices(data);
     opts.layout = "separate".into();
     let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
-    let (bytes, warnings) = letters::produce(&opts, &plan, &doc, Some(&source)).unwrap();
+    let (bytes, warnings, _) = letters::produce(&opts, &plan, &doc, Some(&source), None).unwrap();
     assert!(!warnings.is_empty());
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     for (i, draft) in plan.iter().enumerate() {
@@ -250,7 +250,7 @@ fn first_page_letterhead_restarts_for_every_recipient_even_after_a_conditional_o
     doc.blocks[1].text = "{{#if {Code}=12}}Only {{Extra}}".into();
     let opts = choices(data);
     let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
-    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
     let saved = read(Some(&bytes)).unwrap();
     assert!(saved.blocks[1].ends.as_ref().unwrap().first_page);
     let (pdf, _) = crate::office::built_in(&bytes, "docx", &Default::default()).unwrap();
@@ -270,7 +270,7 @@ fn gives_each_letter_the_right_name_and_zero_padded_code() {
     let plan = letters::prepare(&data, "students.csv", &opts, &template()).unwrap();
     assert_eq!(plan.len(), 200);
     assert_eq!(plan[199].missing, vec!["Extra"]);
-    let (docx, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
+    let (docx, _, _) = letters::produce(&opts, &plan, &template(), None, None).unwrap();
     let result = read(Some(&docx)).unwrap();
     assert_eq!(result.blocks.len(), 200);
     for (i, p) in result.blocks.iter().enumerate() {
@@ -288,7 +288,7 @@ fn missing_values_and_file_names_are_checked_before_writing() {
     let plan = letters::prepare(data, "list.csv", &opts, &template()).unwrap();
     assert_ne!(plan[0].name, plan[1].name);
     assert!(!plan[0].name.contains('/'));
-    let (bytes, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &plan, &template(), None, None).unwrap();
     let zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
     assert_eq!(zip.len(), 2);
     assert!(zip.index_for_name(&plan[0].name).is_some());
@@ -307,7 +307,7 @@ fn previews_a_thousand_and_never_treats_data_as_template_markup() {
     let mut opts = choices(data);
     opts.layout = "labels".into();
     let plan = letters::prepare(data, "list.csv", &opts, &template()).unwrap();
-    let (bytes, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &plan, &template(), None, None).unwrap();
     let parts = unpack(&bytes).unwrap();
     let doc = xml(&parts, MAIN).unwrap();
     assert!(doc.contains("<w:tbl>") && doc.contains("{{Code}} &lt;John&gt;"));
@@ -336,10 +336,10 @@ fn the_saved_archive_contains_only_the_reviewed_recipients_in_preview_order() {
         assert_eq!(draft.missing, ["Extra"]);
     }
     opts.source_rows.retain(|r| !matches!(*r, 5 | 18 | 23));
-    assert!(letters::produce(&opts, &preview, &template(), None).is_err());
+    assert!(letters::produce(&opts, &preview, &template(), None, None).is_err());
     let reviewed = letters::prepare(bytes, "list.csv", &opts, &template()).unwrap();
     assert!(reviewed.iter().all(|d| d.missing.is_empty()));
-    let (zip, _) = letters::produce(&opts, &reviewed, &template(), None).unwrap();
+    let (zip, _, _) = letters::produce(&opts, &reviewed, &template(), None, None).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
     assert_eq!(zip.len(), 13);
     for (i, id) in [23, 20, 16, 15, 13, 11, 10, 8, 7, 5, 3, 2, 1].iter().enumerate() {
@@ -399,7 +399,7 @@ fn each_recipient_gets_only_the_matching_paragraphs_in_preview_and_the_saved_doc
     );
     assert!(drafts[1].missing.is_empty());
     assert_eq!(drafts[1].omitted, [2, 5]);
-    let (bytes, _) = letters::produce(&opts, &drafts, &doc, None).unwrap();
+    let (bytes, _, _) = letters::produce(&opts, &drafts, &doc, None, None).unwrap();
     let saved = read(Some(&bytes)).unwrap();
     assert!(saved
         .blocks
@@ -467,4 +467,144 @@ fn the_list_identifies_hidden_rows_and_columns_by_file_coordinates() {
         letters::prepare(&data, "list.xlsx", &opts, &template()),
         Err(FfError::InputChanged)
     ));
+}
+
+#[test]
+fn an_earlier_zip_gets_only_the_missing_letters_and_never_a_second_one() {
+    let data = make(3);
+    let mut opts = choices(&data);
+    opts.layout = "separate".into();
+    let every = opts.source_rows.clone();
+    let doc = template();
+    let zip = |opts: &letters::Options, before: Option<&[u8]>| {
+        let plan = letters::prepare(&data, "list.csv", opts, &doc).unwrap();
+        letters::produce(opts, &plan, &doc, None, before)
+    };
+    opts.source_rows = every[..2].to_vec();
+    let (first, _, _) = zip(&opts, None).unwrap();
+    opts.source_rows = every.clone();
+    let (second, _, results) = zip(&opts, Some(&first)).unwrap();
+    let states: Vec<_> = results.iter().map(|r| r.state).collect();
+    assert_eq!(states, ["kept", "kept", "saved"]);
+    let files = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
+        (0..zip.len())
+            .map(|i| {
+                let mut f = zip.by_index(i).unwrap();
+                let mut data = vec![];
+                let name = f.name().unwrap().to_string();
+                f.read_to_end(&mut data).unwrap();
+                (name, data)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (old, new) = (files(&first), files(&second));
+    assert_eq!((old.len(), new.len()), (2, 3));
+    assert_eq!(old[..], new[..2]);
+    // With all of them there, nothing is saved again. Other names or another ZIP are refused.
+    assert!(zip(&opts, Some(&second)).is_err());
+    opts.field = Some("Code".into());
+    assert!(zip(&opts, Some(&first)).unwrap_err().to_string().contains("Row"));
+    assert!(zip(&opts, Some(&package(&blank()).unwrap())).is_err());
+}
+
+#[test]
+fn a_letter_that_fails_does_not_take_the_others_with_it() {
+    let data = b"Name,Code,Extra\nAnn,1,x\n,2,\nCid,3,x\n";
+    let mut doc = template();
+    doc.blocks.truncate(1);
+    doc.blocks[0].text = "{{Name}}".into();
+    let mut opts = choices(data);
+    opts.layout = "separate".into();
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (bytes, _, results) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
+    assert_eq!(zip::ZipArchive::new(Cursor::new(bytes)).unwrap().len(), 2);
+    let failed: Vec<_> = results
+        .iter()
+        .filter(|r| r.state == "failed")
+        .map(|r| r.source_row)
+        .collect();
+    assert_eq!(failed, [plan[1].source_row]);
+    assert!(results[1].problem.as_ref().unwrap().contains("empty"));
+}
+
+fn entries(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            let mut data = vec![];
+            let name = file.name().unwrap().into_owned();
+            file.read_to_end(&mut data).unwrap();
+            (name, data)
+        })
+        .collect()
+}
+/// The name of a letter is its place in the list and one column, so a corrected list gives it to somebody else.
+#[test]
+fn a_letter_of_somebody_else_or_an_unreadable_file_in_a_zip_never_counts_as_kept() {
+    let old = b"Title,Name\nMr,Adam\nMs,Berta\nMs,Carla\n";
+    let new = b"Title,Name\nMs,Berta\nMs,Carla\nMr,Dan\n";
+    let mut doc = read(None).unwrap();
+    doc.blocks[0].text = "Dear {{Title}} {{Name}}".into();
+    for format in ["docx", "pdf"] {
+        let make = |data: &[u8], before: Option<&[u8]>| {
+            let mut opts = choices(data);
+            (opts.layout, opts.format) = ("separate".into(), format.into());
+            opts.field = Some("Title".into());
+            let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+            letters::produce(&opts, &plan, &doc, None, before)
+        };
+        let states = |all: &[letters::Outcome]| all.iter().map(|r| r.state).collect::<Vec<_>>();
+        let (all, _, _) = make(old, None).unwrap();
+        let berta = entries(&all).remove(1);
+        assert_eq!(berta.0, format!("0002-Ms.{format}"));
+        let (next, _, results) = make(new, Some(&package(std::slice::from_ref(&berta)).unwrap())).unwrap();
+        assert_eq!(states(&results), ["saved", "conflict", "saved"]);
+        assert!(results[1].problem.as_ref().unwrap().contains("Another letter"));
+        assert_eq!(entries(&next)[1], berta, "the other letter stays as it is");
+        // The rest of the same list is still kept.
+        let (_, _, results) = make(old, Some(&package(&[berta]).unwrap())).unwrap();
+        assert_eq!(states(&results), ["saved", "kept", "saved"]);
+        let junk = [("0001-Mr", vec![]), ("0002-Ms", b"not a letter".to_vec())]
+            .map(|(name, data)| (format!("{name}.{format}"), data));
+        let (_, _, results) = make(old, Some(&package(&junk).unwrap())).unwrap();
+        assert_eq!(states(&results), ["conflict", "conflict", "saved"]);
+        // With nothing left to make, nothing is saved, and the reason is not that all of them are there.
+        let (all, _, _) = make(new, None).unwrap();
+        let others = package(&entries(&all)).unwrap();
+        let said = make(old, Some(&others)).unwrap_err().to_string();
+        assert!(!said.contains("already"), "{said}");
+    }
+}
+
+#[test]
+fn a_letter_that_another_program_saved_again_is_kept_until_its_words_change() {
+    let data = b"Name,Code,Extra\nKai,0008,\nRen,0007,\n";
+    let mut opts = choices(data);
+    opts.layout = "separate".into();
+    let doc = letterhead();
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (zip, _, _) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
+    let (name, letter) = entries(&zip).remove(0);
+    let state = |from: &str, to: &str| {
+        let mut parts = unpack(&letter).unwrap();
+        let mut hits = 0;
+        for (name, bytes) in &mut parts {
+            if name.ends_with(".xml") {
+                let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+                hits += text.matches(from).count();
+                *bytes = text.replace(from, to).into_bytes();
+            }
+        }
+        assert!(hits > 0, "{from}");
+        let zip = package(&[(name.clone(), package(&parts).unwrap())]).unwrap();
+        letters::produce(&opts, &plan, &doc, None, Some(&zip)).unwrap().2[0].state
+    };
+    let text = "<w:t xml:space=\"preserve\">Dear </w:t>";
+    let split = "<w:t>De</w:t><w:lastRenderedPageBreak/></w:r><w:proofErr w:type=\"spellStart\"/><w:r><w:t xml:space=\"preserve\">ar </w:t>";
+    assert_eq!(state(text, split), "kept");
+    assert_eq!(state(text, &text.replace("Dear", "Hello")), "conflict");
+    // The number of the page belongs to the program that drew it, and the field itself to the letter.
+    assert_eq!(state("PAGE", "NUMPAGES"), "conflict");
 }

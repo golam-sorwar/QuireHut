@@ -2,10 +2,58 @@
 
 <ReleaseSummary />
 
-## Fixed in 1.3.3 {#new-in-1-3-3}
+## New in 1.7.0 {#new-in-1-7-0}
 
-<AvailabilityNotice min="1.3.3" />
+<AvailabilityNotice min="1.7.0" />
 
+Browser now opens websites as they are. It is a **Preview**, and it starts off. Turn it on in **Settings → Manage Features**. [Read about Browser](help.md#browser-and-writing-assistant)
+
+- **Where it works:** On Linux, and on a Mac with macOS 14 or later. On Windows and older Macs, Browser opens websites in your default browser.
+- **Websites:** Press Enter and the page opens. Links, sign-in windows, questions from a page, film and sound work as in other browsers.
+- **Profiles:** Keep work and personal sign-ins apart. Private tabs keep nothing after you close them.
+- **Downloads:** Files go to your Downloads folder. A file there is never replaced.
+- **Your own network stays closed:** No website can reach your computer or the devices at your home or office.
+- **Markdown Studio:** Send the text of the page you see to a new document.
+- **Not yet:** Video calls, passkeys on a Mac and films with copy protection. Signing in to Google has not been tried. [See what is missing](limitations.md#browser-preview)
+
+Reader Mode is gone. Your bookmarks, saved tabs and drafts stay.
+
+## Changes in 1.6.0 {#new-in-1-6-0}
+
+<AvailabilityNotice min="1.6.0" />
+
+This version is about Computer Care. [Open the guide](guides/computer-care.md)
+
+- **Clean up:** Review everything on one page and confirm once. You see what would move, what stays and why, and what you can undo.
+- **The result:** It shows the free space measured before and after, apart from the size of the files.
+- **Other tabs:** A check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay when you look at another tab. **Stop** ends a change before the next file.
+- **Recovery:** This is the new name of Safety Net. Your held files and settings are the same.
+- **Copies:** Compare a large library in parts, the largest files first.
+- **Browsers and projects:** Caches of a closed Firefox are offered again. Projects are found in folders with hundreds of others.
+- **Phone backups:** See them by device, with older ones marked. Nothing is removed.
+
+## Changes in 1.5.0 {#new-in-1-5-0}
+
+<AvailabilityNotice min="1.5.0" />
+
+- **Document Studio:** Save one letter per person in a folder and go on after a stop. Keep your own templates, place words around a picture and check a saved copy. [Open the guide](guides/documents.md)
+- **Spreadsheet Studio:** Check every sheet, find where a cell is used, print charts and put cells back from an earlier file. [Open the guide](guides/spreadsheets.md)
+- **Notes & Reminders:** Restore a backup after seeing what would change. Copy files into the notebook and make follow-up tasks from a table. [Open the guide](guides/notes.md)
+- **JSON Studio and API Studio:** Check large JSON files, keep chosen replies, listen to GraphQL subscriptions and test signed webhooks.
+- **Send and refresh:** Take back what you sent to another studio. See the difference before new rows replace old ones, and go back if you need to.
+- **Results you can rely on:** Attached files stay when PDFs are joined. Formulas without saved results are calculated. Picture edits and unfinished forms come back after a crash.
+- **Your last day:** Home can offer the tabs you had open. Nothing opens by itself.
+- **Browser:** Reader Mode is back on Linux, Mac and Windows. It starts off for new users. Turn it on in **Settings → Manage Features**. [Read about Browser](help.md#browser-and-writing-assistant)
+
+## Changes in 1.4.0 {#new-in-1-4-0}
+
+<AvailabilityNotice min="1.4.0" />
+
+This version also has the work on 1.3.3, which was never published.
+
+- **Screen pictures:** Draw an area on a still picture of your screen on a Mac. Mark it, cover private details by hand, pin it above other windows and find it again in the library. On Windows and Linux, the picker of the system takes the picture. [Open the guide](guides/media-capture.md)
+- **Studios:** Add footnotes and captions to a Word copy, check a range of cells before you fill it, and see your week of tasks. JSON Studio checks data against a saved schema.
+- **Computer Care:** Browse any folder, find old caches and copies, and turn your own login items off and on. An optional weekly check looks at the space on your drives. [Open the guide](guides/computer-care.md)
 - **Interrupted batches:** Resuming a batch keeps your earlier files and results. If a name is taken, **Replace** saves a numbered copy instead. Finished and cancelled items are not repeated.
 - **Recovered scans:** A scan that can’t open stays available, so you can try again.
 - **Recovery copies:** If QuireHut can’t clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.
@@ -61,7 +109,6 @@ Keep notes as Markdown files in a folder you choose. Tick off tasks, plan them o
 - **Browser:** Read public web pages in a separate window without their scripts. [Read about the Browser](help.md#browser-and-writing-assistant)
 - **Writing Assistant:** Check selected text offline, or use an Ollama service of your own. It starts off.
 - **Send to:** Move work between tools, such as a table from a PDF into a spreadsheet or a selection into a note.
-- **A smaller Windows installer:** **Standard** uses the Microsoft WebView2 that Windows 11 already has. [Choose an installer](start.md)
 
 ## New in 1.1.0 {#new-in-1-1-0}
 

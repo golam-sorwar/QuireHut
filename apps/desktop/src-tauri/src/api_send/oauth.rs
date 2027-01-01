@@ -48,7 +48,7 @@ async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<Stri
     serve_local(listener, Duration::from_secs(3), |mut socket| async move {
         let code = local_request(&mut socket, Endpoint::SignIn)
             .await
-            .and_then(|(_, path, _)| returned(&path, state));
+            .and_then(|(_, path, ..)| returned(&path, state));
         let (status, message) = if code.is_ok() {
             ("200 OK", "Return to QuireHut to finish signing in.")
         } else {

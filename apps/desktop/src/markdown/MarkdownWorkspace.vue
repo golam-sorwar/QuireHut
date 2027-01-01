@@ -1824,8 +1824,8 @@ function jumpTo(s: Span) {
 .status button {
   display: grid;
   place-items: center;
-  height: 22px;
-  min-width: 22px;
+  height: 24px;
+  min-width: 24px;
   border-radius: 6px;
 }
 .status button + button {

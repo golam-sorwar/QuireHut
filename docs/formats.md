@@ -6,31 +6,31 @@ Check the input and output columns before choosing a [tool](tools.md). For a fil
 
 ## Pictures
 
-| Format     | Read                       | Write | Notes                                                                                                                                                      |
-| ---------- | -------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| JPG        | Yes                        | Yes   | CMYK is converted and reported. Rotation is applied once                                                                                                   |
-| PNG        | Yes                        | Yes   | 16-bit and animated PNG are kept                                                                                                                           |
-| WebP       | Yes                        | Yes   | True lossless, and animation                                                                                                                               |
-| AVIF       | Yes                        | Yes   | Animations are read with their times; stills are written, with up to 10 bits, HDR, Display P3 and BT.2020 colours                                          |
-| HEIC       | If your system can open it | No    | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
-| TIFF       | Yes                        | Yes   | Every page goes into a PDF. Picture tools use the first page and say so                                                                                    |
-| GIF        | Yes                        | Yes   | Animation is kept. Fewer colours, hard edges and rounded frame times are named before saving                                                               |
-| BMP, ICO   | Yes                        | Yes   | ICO is written in several sizes                                                                                                                            |
-| SVG        | Yes                        | No    | Drawn at the size you need. Scripts and linked files are ignored                                                                                           |
-| PSD        | Composite image only       | No    | Requires a saved, flattened preview. Individual layers cannot be edited                                                                                    |
-| Camera RAW | No                         | No    | Develop the photo in another program first                                                                                                                 |
+| Format | Read | Write | Notes |
+| --- | --- | --- | --- |
+| JPG | Yes | Yes | CMYK is converted and reported. Rotation is applied once |
+| PNG | Yes | Yes | 16-bit and animated PNG are kept |
+| WebP | Yes | Yes | True lossless, and animation |
+| AVIF | Yes | Yes | Animations are read with their times; stills are written, with up to 10 bits, HDR, Display P3 and BT.2020 colours |
+| HEIC | If your system can open it | No | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
+| TIFF | Yes | Yes | Every page goes into a PDF. Picture tools use the first page and say so |
+| GIF | Yes | Yes | Animation is kept. Fewer colours, hard edges and rounded frame times are named before saving |
+| BMP, ICO | Yes | Yes | ICO is written in several sizes |
+| SVG | Yes | No | Drawn at the size you need. Scripts and linked files are ignored |
+| PSD | Composite image only | No | Requires a saved, flattened preview. Individual layers cannot be edited |
+| Camera RAW | No | No | Develop the photo in another program first |
 
 You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. An icon containing a PNG without transparency opens when only one picture matches the selected size.
 
 **What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](guides/images-scans.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
 
-|                  | JPG              | PNG    | WebP             | AVIF                                       | TIFF             | GIF, BMP, ICO                         |
-| ---------------- | ---------------- | ------ | ---------------- | ------------------------------------------ | ---------------- | ------------------------------------- |
-| More than 8 bits | No               | 16     | No               | 10                                         | 16               | No                                    |
-| Colour profile   | Yes              | Yes    | Yes              | Display P3 and BT.2020, others become sRGB | Yes              | Becomes sRGB                          |
-| HDR              | Becomes ordinary | Stills | Becomes ordinary | Yes                                        | Becomes ordinary | Becomes ordinary                      |
-| Transparency     | Filled           | Yes    | Yes              | Yes                                        | Yes              | GIF: on or off. BMP: filled. ICO: yes |
-| Animation        | First frame      | Yes    | Yes              | First frame                                | First frame      | GIF only                              |
+| | JPG | PNG | WebP | AVIF | TIFF | GIF, BMP, ICO |
+| --- | --- | --- | --- | --- | --- | --- |
+| More than 8 bits | No | 16 | No | 10 | 16 | No |
+| Colour profile | Yes | Yes | Yes | Display P3 and BT.2020, others become sRGB | Yes | Becomes sRGB |
+| HDR | Becomes ordinary | Stills | Becomes ordinary | Yes | Becomes ordinary | Becomes ordinary |
+| Transparency | Filled | Yes | Yes | Yes | Yes | GIF: on or off. BMP: filled. ICO: yes |
+| Animation | First frame | Yes | Yes | First frame | First frame | GIF only |
 
 ## Documents
 
@@ -38,22 +38,22 @@ Use the conversions below for PDF, Office and Markdown files, or open files dire
 
 After checking a scanned PDF, send the current page as text or a small table. A table needs the same number of words on each line. Check the headings, keep identifiers as text and select the numbers you want to use in calculations.
 
-| From                                                                                          | To                                                                                                          | How                                                                                                                                |
-| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, RTF, OpenDocument text and spreadsheets | PDF                                                                                                         | Built in. If LibreOffice is on the computer, it is used instead because it keeps more of the layout                                |
-| Older .doc, .xls, .ppt, and OpenDocument presentations                                        | PDF                                                                                                         | Only where LibreOffice is on the computer                                                                                          |
-| HTML                                                                                          | PDF                                                                                                         | Built in, or LibreOffice if present, after scripts and remote content are removed                                                  |
-| Markdown (.md, .markdown, .mdown)                                                             | PDF                                                                                                         | Built in, with a tool of its own. Pictures, and sources in .bib or .json files, are used when you choose them                      |
-| Markdown                                                                                      | Word (.docx), web page, web page with its files, Markdown with its files, PNG or JPG pages, drawings as SVG | Built in. [What each one keeps](#what-markdown-keeps) is said before anything is saved                                             |
-| Markdown                                                                                      | Markdown                                                                                                    | Use **Open files…** or **Open with → QuireHut** to read and write in Markdown Studio. What you don't change stays exactly the same |
-| Plain text                                                                                    | PDF                                                                                                         | Built in                                                                                                                           |
-| Pictures, including multi-page TIFF                                                           | PDF                                                                                                         | Built in, with optional straightening, clean-up and text recognition                                                               |
-| PDF                                                                                           | JPG, PNG, WebP, TIFF, AVIF, BMP                                                                             | Pages at a chosen resolution, or the pictures inside                                                                               |
-| PDF                                                                                           | Word, PowerPoint                                                                                            | Editable text, tables and pictures. The layout is approximate                                                                      |
-| PDF                                                                                           | Excel, CSV                                                                                                  | Tables that are found, and bank statements as one list of entries. Leading zeros and long numbers stay as written                  |
-| PDF                                                                                           | Text, Markdown, HTML                                                                                        | In reading order                                                                                                                   |
-| PDF                                                                                           | PDF/A-2b                                                                                                    | The main rules are checked built in, and all of them by veraPDF when installed                                                     |
-| PDF forms                                                                                     | CSV, JSON, XFDF                                                                                             | And back, one finished form per row                                                                                                |
+| From | To | How |
+| --- | --- | --- |
+| Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, RTF, OpenDocument text and spreadsheets | PDF | Built in. If LibreOffice is on the computer, it is used instead because it keeps more of the layout |
+| Older .doc, .xls, .ppt, and OpenDocument presentations | PDF | Only where LibreOffice is on the computer |
+| HTML | PDF | Built in, or LibreOffice if present, after scripts and remote content are removed |
+| Markdown (.md, .markdown, .mdown) | PDF | Built in, with a tool of its own. Pictures, and sources in .bib or .json files, are used when you choose them |
+| Markdown | Word (.docx), web page, web page with its files, Markdown with its files, PNG or JPG pages, drawings as SVG | Built in. [What each one keeps](#what-markdown-keeps) is said before anything is saved |
+| Markdown | Markdown | Use **Open files…** or **Open with → QuireHut** to read and write in Markdown Studio. What you don't change stays exactly the same |
+| Plain text | PDF | Built in |
+| Pictures, including multi-page TIFF | PDF | Built in, with optional straightening, clean-up and text recognition |
+| PDF | JPG, PNG, WebP, TIFF, AVIF, BMP | Pages at a chosen resolution, or the pictures inside |
+| PDF | Word, PowerPoint | Editable text, tables and pictures. The layout is approximate |
+| PDF | Excel, CSV | Tables that are found, and bank statements as one list of entries. Leading zeros and long numbers stay as written |
+| PDF | Text, Markdown, HTML | In reading order |
+| PDF | PDF/A-2b | The main rules are checked built in, and all of them by veraPDF when installed |
+| PDF forms | CSV, JSON, XFDF | And back, one finished form per row |
 
 To [make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable), select the languages in the document. Most common languages are included.
 
@@ -96,20 +96,20 @@ You can also save a ZIP of SVG or PNG pictures without captions.
 
 ### What Markdown keeps
 
-|                                            | Editing the source | Preview | PDF, PNG and JPG pages                                     | Word                                                                 | Web page                          |
-| ------------------------------------------ | ------------------ | ------- | ---------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------- |
-| Headings, lists, tasks, quotes, boxes      | Yes                | Yes     | Yes                                                        | Editable                                                             | Yes                               |
-| Links in the document and to web addresses | Yes                | Yes     | PDF only, with bookmarks for headings                      | Yes                                                                  | Yes                               |
-| Tables                                     | Yes, with commands | Yes     | Fitted, turned or divided, headings repeated               | Editable, headings repeated. Many columns are named                  | Yes                               |
-| Code                                       | Colours            | Colours | Colours, line numbers, signs where a line or block goes on | Colours, without those signs                                         | Colours                           |
-| Notes                                      | Yes                | Yes     | At the foot of their page, or after the text when chosen   | Real footnotes, or endnotes when chosen                              | At the end                        |
-| Formulas                                   | Source             | Yes     | Lines and letters                                          | Picture                                                              | Vector picture                    |
-| Drawings                                   | Source             | Yes     | Vectors                                                    | Vectors, with a picture for older programs                           | Vectors                           |
-| Pictures with title                        | Yes                | Yes     | Yes                                                        | Yes                                                                  | Yes, inside the page or beside it |
-| Cover, contents                            | –                  | –       | Yes, with page numbers                                     | Yes. Numbers are filled in when the word processor renews the fields | Yes, without page numbers         |
-| Header, footer, margins, turned pages      | –                  | –       | Yes                                                        | Yes                                                                  | No                                |
-| Template, font, size, code colours         | –                  | –       | Yes                                                        | Yes                                                                  | Yes                               |
-| Your style file (.css)                     | –                  | –       | A safe part; the rest is named                             | No                                                                   | A safe part; the rest is named    |
+| | Editing the source | Preview | PDF, PNG and JPG pages | Word | Web page |
+| --- | --- | --- | --- | --- | --- |
+| Headings, lists, tasks, quotes, boxes | Yes | Yes | Yes | Editable | Yes |
+| Links in the document and to web addresses | Yes | Yes | PDF only, with bookmarks for headings | Yes | Yes |
+| Tables | Yes, with commands | Yes | Fitted, turned or divided, headings repeated | Editable, headings repeated. Many columns are named | Yes |
+| Code | Colours | Colours | Colours, line numbers, signs where a line or block goes on | Colours, without those signs | Colours |
+| Notes | Yes | Yes | At the foot of their page, or after the text when chosen | Real footnotes, or endnotes when chosen | At the end |
+| Formulas | Source | Yes | Lines and letters | Picture | Vector picture |
+| Drawings | Source | Yes | Vectors | Vectors, with a picture for older programs | Vectors |
+| Pictures with title | Yes | Yes | Yes | Yes | Yes, inside the page or beside it |
+| Cover, contents | – | – | Yes, with page numbers | Yes. Numbers are filled in when the word processor renews the fields | Yes, without page numbers |
+| Header, footer, margins, turned pages | – | – | Yes | Yes | No |
+| Template, font, size, code colours | – | – | Yes | Yes | Yes |
+| Your style file (.css) | – | – | A safe part; the rest is named | No | A safe part; the rest is named |
 
 A web page holds no scripts and loads nothing. A PDF says what each part is, for screen readers: headings, lists, tables with their headings, code, links, notes, and pictures with their descriptions, in the order of the document. A drawing brings a description of its own, and a formula its source.
 
@@ -121,31 +121,30 @@ For split positions, use spaces or semicolons between times. A comma between dig
 
 The built-in [video and audio tools](guides/media-capture.md#convert-video-or-extract-audio) can save these formats. The names in the table are the ways picture and sound are packed. You only need them if someone asks for a particular one.
 
-| Format                                    | Picture                                                                                            | Sound                                                        |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| MP4, M4V                                  | H.264, or AV1 and VP9 when chosen. HEVC only on a Mac, or on Windows with a suitable graphics card | AAC                                                          |
-| MOV, TS, FLV                              | H.264, or others the format can hold                                                               | AAC                                                          |
-| MKV                                       | H.264, or any other when chosen                                                                    | AAC                                                          |
-| WebM                                      | VP9, or VP8 and AV1 when chosen                                                                    | Opus                                                         |
-| AVI                                       | MPEG-4                                                                                             | MP3                                                          |
-| MPEG                                      | MPEG-2                                                                                             | MP2                                                          |
-| GIF                                       | GIF                                                                                                | –                                                            |
-| MP3, AAC, M4A, OGG, Opus, FLAC, WAV, AIFF | –                                                                                                  | The one the format is named after; AAC in M4A, Vorbis in OGG |
+| Format | Picture | Sound |
+| --- | --- | --- |
+| MP4, M4V | H.264, or AV1 and VP9 when chosen. HEVC only on a Mac, or on Windows with a suitable graphics card | AAC |
+| MOV, TS, FLV | H.264, or others the format can hold | AAC |
+| MKV | H.264, or any other when chosen | AAC |
+| WebM | VP9, or VP8 and AV1 when chosen | Opus |
+| AVI | MPEG-4 | MP3 |
+| MPEG | MPEG-2 | MP2 |
+| GIF | GIF | – |
+| MP3, AAC, M4A, OGG, Opus, FLAC, WAV, AIFF | – | The one the format is named after; AAC in M4A, Vorbis in OGG |
 
 - **Videos from newer phones** may use HEVC. You can copy them into another format with **Original** or take out their sound. They can't be converted or trimmed yet.
 - **A size limit** is met by measuring the finished file.
 - **HDR** videos stay HDR in MP4, MKV and WebM, or become ordinary colours when you choose that.
 - WAV, AIFF and FLAC keep 24 bits when the original has them.
 - Transparent video can be saved as WebM or MOV.
-- The Video editor can save a new video as MP4, WebM, MOV or GIF.
 - Subtitles are read from SRT, WebVTT, ASS and SSA files and saved as SRT or WebVTT. Drawn ones use the fonts of the application, not the styles of the file.
 
 Nothing else needs to be installed. If a file can't be saved in the format you chose, the application says so.
 
-| Tool                       | Output formats                                    | Uses                                                   |
-| -------------------------- | ------------------------------------------------- | ------------------------------------------------------ |
+| Tool | Output formats | Uses |
+| --- | --- | --- |
 | Convert and compress video | MP4, MOV, MKV, AVI, WebM, M4V, MPEG, TS, FLV, GIF | Trim, change resolution, convert or target a file size |
-| Convert and extract audio  | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus         | Convert an audio file or extract sound from a video    |
+| Convert and extract audio | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus | Convert an audio file or extract sound from a video |
 
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
 
@@ -166,14 +165,16 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 
 ## Browser preview
 
-Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). The formats below apply only to compatible local trials on Linux and Windows after you enable Browser in **Settings → Manage Features**.
+On Linux and on a Mac with macOS 14 or later, Browser opens ordinary websites with an encrypted connection (https). An address that starts with http is tried with https first and is not opened without it. Which pictures, sounds and films play depends on your system. Films with copy protection do not play.
+
+Browser saves any kind of file that a website offers, without changing it. It does not open the file.
 
 Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
 
-In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
+**Send to Markdown Studio** copies tables as Markdown tables or, when a few rows are much wider than the others, as lists. Captions appear above the table. Merged cells become text and blank spaces, not a merged layout. Tables inside cells become plain text. Pictures are left out.
 
-**Send to Studio** copies article tables as Markdown tables or, when a few rows are much wider than the others, as lists. Merged cells can change the layout.
+If the page uses formatting to raise or lower text, Studio shows it as `10^(2)` for ten squared or `H_(2)O` for water. For a link around several paragraphs or a table, Studio may keep only the content.
 
-In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
+On Linux, developers can also open [a local web project](help.md#test-a-local-project-on-linux) that allows access.
 
-Writing Assistant remains available for offline plain-text edits in Markdown Studio without Browser. A Browser draft requires an enabled trial build. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text. If Browser loses contact with QuireHut, copy the text into a document instead. Website fields and sign-ins are not recovered. The Linux preview also offers rewriting in some website text boxes. For rich text, check the formatting after pasting a suggestion.
+Writing Assistant remains available for plain-text edits in Markdown Studio without Browser. The edits use rules on this computer. A Browser draft needs Browser to be enabled. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text.

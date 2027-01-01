@@ -6,13 +6,13 @@ use ff_core::{
     FfError, Result,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     io::{BufReader, BufWriter},
     path::PathBuf,
     process::{ChildStdin, ChildStdout},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
-        Mutex,
+        Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
@@ -43,6 +43,8 @@ pub struct Viewer {
     late: AtomicBool,
     /// The worker was ended because nobody waits for the answer any more.
     unwanted: AtomicBool,
+    /// Held while a request begins or ends, so that giving one up never reaches the next.
+    turning: Mutex<()>,
     /// The present worker has read its whole file, so asking it for more takes little memory.
     loaded: AtomicBool,
     /// The present worker has changes that nothing else knows.
@@ -119,6 +121,7 @@ impl Viewer {
             due: AtomicU64::new(0),
             late: AtomicBool::new(false),
             unwanted: AtomicBool::new(false),
+            turning: Mutex::new(()),
             loaded: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             used: Mutex::new(Instant::now()),
@@ -146,20 +149,37 @@ impl Viewer {
 
     /// Sends one request. `doc` is reopened first if the current worker does not hold it.
     pub fn ask(&self, doc: Option<&Doc>, ask: Ask) -> Result<(Answer, Vec<u8>)> {
-        self.turn(doc, || true, ask)
+        self.turn(doc, || true, ask, &[])
+    }
+    /// Send up to two Markdown documents without expanding their bytes into JSON.
+    pub fn ask_markdown(&self, id: &str, request: ff_core::MdAsk, data: &[u8]) -> Result<(ff_core::MdTold, Vec<u8>)> {
+        if data.len() > 64 << 20 {
+            return Err(FfError::invalid("too much text to compare"));
+        }
+        let ask = Ask::Markdown { id: id.into(), request };
+        match self.turn(None, || true, ask, data)? {
+            (Answer::Markdown(t), bytes) => Ok((t, bytes)),
+            _ => Err(FfError::WorkerCrashed),
+        }
     }
     /// Sends one request, unless it is no longer wanted when its turn comes.
     pub fn ask_if(&self, wanted: impl FnOnce() -> bool, ask: Ask) -> Result<(Answer, Vec<u8>)> {
-        self.turn(None, wanted, ask)
+        self.turn(None, wanted, ask, &[])
     }
-    fn turn(&self, doc: Option<&Doc>, wanted: impl FnOnce() -> bool, ask: Ask) -> Result<(Answer, Vec<u8>)> {
+    fn turn(
+        &self,
+        doc: Option<&Doc>,
+        wanted: impl FnOnce() -> bool,
+        ask: Ask,
+        data: &[u8],
+    ) -> Result<(Answer, Vec<u8>)> {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if !wanted() {
             return Err(FfError::Cancelled);
         }
         let mut last = FfError::WorkerCrashed;
         for _ in 0..2 {
-            match self.attempt(&mut live, doc, &ask) {
+            match self.attempt(&mut live, doc, &ask, data) {
                 Ok((Answer::Failed(e), _)) => return Err(e),
                 Ok(a) => {
                     // Record the edit before dropping the lock used by idle cleanup.
@@ -199,6 +219,7 @@ impl Viewer {
         live: &mut Option<Live>,
         doc: Option<&Doc>,
         ask: &Ask,
+        data: &[u8],
     ) -> std::result::Result<(Answer, Vec<u8>), Option<FfError>> {
         if live.is_none() {
             let mut w = start(&self.exe, "view", &self.scratch).map_err(|_| Some(FfError::WorkerCrashed))?;
@@ -217,10 +238,20 @@ impl Viewer {
         }
         let Some(l) = live.as_mut() else { return Err(None) };
         let mut go = |a: &Ask| -> std::result::Result<(Answer, Vec<u8>), Option<FfError>> {
-            self.due
-                .store(self.begun.elapsed().as_millis() as u64 + limit(a), SeqCst);
-            let r = send(&mut l.input, a, &[]).and_then(|_| receive::<Answer>(&mut l.output));
+            {
+                let _turn = self.turn_changes();
+                if self.unwanted.load(SeqCst) {
+                    return Err(None);
+                }
+                self.due
+                    .store(self.begun.elapsed().as_millis() as u64 + limit(a), SeqCst);
+            }
+            let r = send(&mut l.input, a, data).and_then(|_| receive::<Answer>(&mut l.output));
+            let _turn = self.turn_changes();
             self.due.store(0, SeqCst);
+            if self.unwanted.load(SeqCst) {
+                return Err(None);
+            }
             r.map_err(|_| None)
         };
         if let Some(d) = doc {
@@ -252,13 +283,23 @@ impl Viewer {
             self.pid.store(0, SeqCst);
         }
     }
+    fn turn_changes(&self) -> MutexGuard<'_, ()> {
+        self.turning.lock().unwrap_or_else(|e| e.into_inner())
+    }
     /// Gives up the present request, if there is one.
     pub fn cancel(&self) {
+        let _turn = self.turn_changes();
         let pid = self.pid.load(SeqCst);
         if self.due.load(SeqCst) != 0 && pid != 0 {
             self.unwanted.store(true, SeqCst);
             stop(pid);
         }
+    }
+    /// Gives up the present request, or the first one if it has not begun.
+    fn abandon(&self) {
+        let _turn = self.turn_changes();
+        self.unwanted.store(true, SeqCst);
+        stop(self.pid.load(SeqCst));
     }
     /// Stops the worker even while it is busy, for use when the application ends.
     pub fn end(&self) {
@@ -288,6 +329,98 @@ impl Viewer {
     }
 }
 
+/// Requests that a page may give up. Each has a worker to itself, so that stopping one never stops another.
+pub struct Tasks {
+    exe: Program,
+    scratch: PathBuf,
+    all: Mutex<Running>,
+}
+#[derive(Default)]
+struct Running {
+    workers: HashMap<String, Arc<Viewer>>,
+    /// Given up before they arrived here.
+    early: VecDeque<String>,
+    /// A worker that has finished, kept warm for the next request.
+    spare: Option<Arc<Viewer>>,
+}
+/// Each worker is a process of its own.
+const TASKS: usize = 4;
+
+impl Tasks {
+    pub fn new(exe: impl Into<Program>, scratch: PathBuf) -> Self {
+        Self {
+            exe: exe.into(),
+            scratch,
+            all: Mutex::default(),
+        }
+    }
+    fn all(&self) -> MutexGuard<'_, Running> {
+        self.all.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Sends one request under a name that the page has made up for it.
+    pub fn ask(&self, id: &str, ask: Ask) -> Result<(Answer, Vec<u8>)> {
+        let worker = {
+            let mut all = self.all();
+            if let Some(i) = all.early.iter().position(|e| e == id) {
+                all.early.remove(i);
+                return Err(FfError::Cancelled);
+            }
+            if id.is_empty() || id.len() > 64 || all.workers.contains_key(id) {
+                return Err(FfError::invalid("Start this task again."));
+            }
+            if all.workers.len() >= TASKS {
+                return Err(FfError::invalid("Wait for another task to finish, or cancel it."));
+            }
+            let worker = all
+                .spare
+                .take()
+                .unwrap_or_else(|| Arc::new(Viewer::new(self.exe.clone(), self.scratch.clone())));
+            all.workers.insert(id.to_owned(), worker.clone());
+            worker
+        };
+        let result = worker.ask(None, ask);
+        let mut all = self.all();
+        // An answer that came in the same moment is not wanted either.
+        if all.workers.remove(id).is_none() {
+            return Err(FfError::Cancelled);
+        }
+        all.spare = Some(worker);
+        result
+    }
+    /// Gives a request up and ends its worker. Tells whether it was running.
+    pub fn cancel(&self, id: &str) -> bool {
+        let mut all = self.all();
+        if let Some(worker) = all.workers.remove(id) {
+            worker.abandon();
+            return true;
+        }
+        if !id.is_empty() && id.len() <= 64 && !all.early.iter().any(|e| e == id) {
+            if all.early.len() == 64 {
+                all.early.pop_front();
+            }
+            all.early.push_back(id.to_owned());
+        }
+        false
+    }
+    /// Frees the memory of the worker that waits for more.
+    pub fn release(&self) {
+        self.all().spare = None;
+    }
+    /// Stops all of them, for use when the application ends.
+    pub fn end(&self) {
+        let mut all = self.all();
+        all.spare = None;
+        all.workers.drain().for_each(|(_, worker)| worker.abandon());
+    }
+    /// Called periodically, as [`Viewer::tend`].
+    pub fn tend(&self, idle: Duration) {
+        let all = self.all();
+        for worker in all.workers.values().chain(&all.spare) {
+            worker.tend(idle);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +439,37 @@ mod tests {
         assert!(!v.running());
         v.tend(Duration::ZERO);
         assert!(!v.running());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_that_is_given_up_ends_at_once_and_leaves_the_others_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // A worker that never answers.
+        let exe = dir.path().join("worker");
+        std::fs::write(&exe, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tasks = Tasks::new(exe, dir.path().to_path_buf());
+        // Given up before it began.
+        assert!(!tasks.cancel("early"));
+        assert_eq!(tasks.ask("early", Ask::Capabilities).unwrap_err(), FfError::Cancelled);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| tasks.ask("first", Ask::Capabilities));
+            let other = s.spawn(|| tasks.ask("other", Ask::Capabilities));
+            let pid = |id: &str| tasks.all().workers.get(id).map_or(0, |w| w.pid.load(SeqCst));
+            while pid("first") == 0 || pid("other") == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let began = Instant::now();
+            assert!(tasks.cancel("first"));
+            assert!(began.elapsed() < Duration::from_millis(150));
+            assert_eq!(first.join().unwrap().unwrap_err(), FfError::Cancelled);
+            assert!(began.elapsed() < Duration::from_secs(2));
+            assert!(!other.is_finished());
+            assert!(tasks.cancel("other"));
+            assert_eq!(other.join().unwrap().unwrap_err(), FfError::Cancelled);
+        });
+        assert!(tasks.all().workers.is_empty());
     }
 }

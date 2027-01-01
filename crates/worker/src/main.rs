@@ -36,15 +36,15 @@ fn view() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut input = stdin().lock();
-        while let Ok((ask, _)) = receive::<Ask>(&mut input) {
-            if tx.send(ask).is_err() {
+        while let Ok(frame) = receive::<Ask>(&mut input) {
+            if tx.send(frame).is_err() {
                 return;
             }
         }
         stop_group()
     });
-    while let Ok(ask) = rx.recv() {
-        let (a, data) = guarded(|| Ok(v.answer(ask))).unwrap_or_else(|e| (Answer::Failed(e), vec![]));
+    while let Ok((ask, bytes)) = rx.recv() {
+        let (a, data) = guarded(|| Ok(v.answer(ask, &bytes))).unwrap_or_else(|e| (Answer::Failed(e), vec![]));
         if send(&mut out, &a, &data).is_err() {
             return;
         }

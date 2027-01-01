@@ -20,6 +20,7 @@ import type { SystemCareContext } from '@/lib/system-care/contract';
 import NativeAppIcon from '../NativeAppIcon.vue';
 import CareIcon from '../CareIcon.vue';
 import ManagedStorage from './ManagedStorage.vue';
+import PhoneFiles from './PhoneFiles.vue';
 
 const props = defineProps<{
   context: SystemCareContext;
@@ -230,6 +231,13 @@ async function invoke(action: 'settings' | 'folder' | 'systemApp', kind = '') {
           <dd>{{ active.returns }}</dd>
         </dl>
         <p v-if="active.modified">Last changed {{ new Date(active.modified).toLocaleDateString() }}</p>
+        <PhoneFiles
+          v-if="context.snapshot?.platform !== 'linux' && (active.kind === 'backups' || (mac && active.kind === 'simulators'))"
+          :key="active.kind"
+          :kind="active.kind === 'backups' ? 'backups' : 'support'"
+          :enabled="context.visible && !context.busy"
+          :mac="mac"
+        />
         <template v-if="active.kind === 'unknown'">
           <p v-if="chart?.unknown">{{ bytes(chart.unknown) }} not identified</p>
           <p v-if="facts?.reasons.length">Unavailable · {{ facts.reasons.join(', ') }}</p>

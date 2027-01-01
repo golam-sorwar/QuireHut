@@ -271,7 +271,7 @@ defineExpose({ add, pick });
   display: grid;
   gap: 2px;
   align-content: start;
-  min-height: 0;
+  min-height: 64px;
   margin: 0 -8px;
 }
 li {
@@ -292,6 +292,17 @@ li.lifted {
 .grip {
   color: var(--faint);
   margin-right: -6px;
+}
+/* In a low window the files keep their height, and what they stand in scrolls. */
+@media (max-height: 480px) {
+  .files,
+  .files.empty {
+    flex-shrink: 0;
+    flex-basis: auto;
+  }
+  :global(:where(:has(> section.files[aria-label='Files']))) {
+    overflow-y: auto;
+  }
 }
 .name {
   font-weight: 550;

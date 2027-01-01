@@ -2,18 +2,20 @@
 //! sheet and view description so that a cold viewer can rebuild the same order.
 mod calculated;
 mod changes;
+mod earlier;
 mod figures;
 mod held;
 mod scan;
 mod shape;
 mod slices;
 mod views;
+mod whole;
 use ff_convert::workbook::{
     store::Store,
     summary,
     views::{word, Filter, FILTERS, SORTS, VALUES},
 };
-use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
+use ff_core::{protocol::Input, DataImportOptions, FfError, Result, SheetKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -35,7 +37,13 @@ fn bounded(v: Value) -> Result<Value> {
     Ok(v)
 }
 #[derive(Default)]
-pub(crate) struct Window(Option<Active>, changes::Book, PathBuf);
+pub(crate) struct Window(
+    Option<Active>,
+    changes::Book,
+    PathBuf,
+    whole::Whole,
+    Option<earlier::Compared>,
+);
 struct Active {
     source: PathBuf,
     preview: bool,
@@ -118,6 +126,8 @@ impl Window {
         if self.2 != input.path {
             self.0 = None;
             self.1 = changes::Book::default();
+            self.3 = Default::default();
+            self.4 = None;
             self.2.clone_from(&input.path);
         }
         if let (true, Some(out)) = (kind == "table.picture", out) {
@@ -171,6 +181,49 @@ impl Window {
         if a.query.as_ref() != Some(&query) {
             a.update(query)?;
         }
+        let asked = match kind {
+            "table.find" | "table.view" if preview => None,
+            "table.find" if p["uses"].is_object() => Some(self.3.uses(a, &self.1, input, &p["uses"])?),
+            "table.find" if p["inputs"].is_array() => Some(self.3.inputs(a, &self.1, input, &p["inputs"])?),
+            "table.view" if p["audit"].is_object() => Some(self.3.audit(a, &self.1, input, &p["audit"])?),
+            _ => None,
+        };
+        if let Some(mut reply) = asked {
+            self.1.show_names(&mut reply);
+            reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+            return bounded(reply);
+        }
+        let mut back;
+        let p = if kind == "table.change" && p["operation"] == "earlier" {
+            // Reading the earlier workbook changes nothing. What was found stays here until some of it is put back.
+            let ([earlier], false) = (pictures, preview) else {
+                return Err(FfError::invalid("Choose one earlier workbook."));
+            };
+            self.3 = Default::default();
+            self.4 = None;
+            let found = self.4.insert(earlier::compare(a, &self.1, input, earlier)?);
+            let mut reply = found.page(p)?;
+            reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+            return bounded(reply);
+        } else if kind == "table.change" && matches!(p["operation"].as_str(), Some("earlierPage" | "putBack")) {
+            let now = self.1.revision();
+            let found = self
+                .4
+                .as_ref()
+                .filter(|c| c.revision == now)
+                .ok_or_else(earlier::gone)?;
+            if p["operation"] == "earlierPage" {
+                let mut reply = found.page(p)?;
+                reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+                return bounded(reply);
+            }
+            back = found.chosen(a, p)?;
+            // The page takes an answer only for the view it asked from.
+            back["version"] = p["version"].clone();
+            &back
+        } else {
+            p
+        };
         let (wished, photo);
         let p = if kind == "table.change" && p["step"]["op"] == "picture" {
             (wished, photo) = self.1.wished(a, p, pictures)?;
@@ -209,18 +262,109 @@ impl Window {
 pub(super) fn heading_rows(order: &[u32], heading: usize) -> usize {
     order.partition_point(|r| *r as usize <= heading)
 }
-fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
-    let rows = order.len();
-    if rows <= 5000 {
-        order[heading.min(rows)..]
-            .iter()
-            .filter(|&&r| cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
-            .count()
-    } else {
-        rows.saturating_sub(heading)
+/// The day of a cell as 2024-03-15, or with its time as 2024-03-15T10:30:00. A number that isn't a whole second gives
+/// nothing, so that writing it back never changes it.
+fn day_of(s: &Store, row: usize, col: usize) -> String {
+    let cell = s.details(row, col);
+    // The first days of the calendar are counted in two ways.
+    let Some(n) = number(&cell.raw).filter(|n| (61. ..2_958_466.).contains(n)) else {
+        return String::new();
+    };
+    let seconds = (n.fract() * 86_400.).round();
+    if seconds >= 86_400. || (n.fract() * 86_400. - seconds).abs() > 1e-4 {
+        return String::new();
+    }
+    let day = s.format_value(&cell, "date", None, None).unwrap_or_default();
+    match seconds as u32 {
+        0 => day,
+        t => format!("{day}T{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
     }
 }
+/// Rows after those of the file count only when something was typed in them.
+fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
+    let filled = |r: &&u32| cols.iter().any(|&c| !s.raw(**r as usize, c).is_empty());
+    let below = &order[heading.min(order.len())..];
+    if order.len() <= 5000 {
+        return below.iter().filter(filled).count();
+    }
+    let (end, typed) = (s.own().0, s.typed_rows());
+    let counts = |r: &&u32| (**r as usize) < end || typed.contains(&(**r as usize)) && filled(r);
+    below.iter().filter(counts).count()
+}
 impl Active {
+    /// Whether cells after the last row and column can be typed in. The rows that a filter or an order shows have no
+    /// place after them.
+    fn open_ended(&self) -> bool {
+        let plain = |q: &Query| q.filters.is_empty() && q.sort.is_empty();
+        !self.preview && self.query.as_ref().is_none_or(plain)
+    }
+    /// The row of the store at a place on the screen, both counted from their first. It can also be after the last one.
+    fn row_at(&self, place: usize) -> Option<usize> {
+        if let Some(&row) = self.order.get(place) {
+            return Some(row as usize);
+        }
+        let s = &self.store;
+        let mut at = s.rows() + (place - self.order.len());
+        if !self.open_ended() || at >= 1_048_576 {
+            return None;
+        }
+        let hidden = s.hidden_rows();
+        let past = hidden.partition_point(|&r| r < s.source_row(s.rows()));
+        for &row in &hidden[past..] {
+            if row > s.source_row(at) {
+                break;
+            }
+            at += 1;
+        }
+        (s.source_row(at) <= 1_048_576).then_some(at)
+    }
+    fn col_at(&self, place: usize) -> Option<usize> {
+        if let Some(&col) = self.cols.get(place) {
+            return Some(col);
+        }
+        if self.preview {
+            return None;
+        }
+        let mut at = self.store.columns() + (place - self.cols.len());
+        for &col in self.store.hidden_columns() {
+            if col > self.store.columns() && col <= at + 1 {
+                at += 1;
+            }
+        }
+        (at < 16_384).then_some(at)
+    }
+    /// What the page needs to show empty rows and columns after the last ones: the first row, and the columns that are
+    /// hidden there. A filter or sorting shows no such rows, but its end shows them again.
+    fn after(&self) -> Value {
+        if self.preview || self.store.changeable().is_err() {
+            return Value::Null;
+        }
+        let end = self.store.columns();
+        let mut hidden: Vec<[usize; 2]> = vec![];
+        for &col in self.store.hidden_columns().iter().filter(|c| **c > end) {
+            match hidden.last_mut() {
+                Some(last) if last[1] + 1 == col => last[1] = col,
+                _ => hidden.push([col, col]),
+            }
+        }
+        json!({"row":self.store.source_row(self.store.rows()),"column":end + 1,"hidden":hidden})
+    }
+    /// Reads again which rows and columns are shown. A filter is asked for its rows later.
+    fn measure(&mut self) {
+        // A folded group can hide very many rows.
+        let columns: HashSet<_> = self.store.hidden_columns().iter().copied().collect();
+        self.cols = (0..self.store.columns())
+            .filter(|c| !columns.contains(&(c + 1)))
+            .collect();
+        self.order = self.unhidden();
+        self.heading = heading_rows(&self.order, self.store.heading());
+    }
+    /// The query without the filters and sorting of columns that are gone, as after an undo.
+    fn still(&self, mut q: Query) -> Query {
+        q.filters.retain(|f| f.col <= self.cols.len());
+        q.sort.retain(|s| s.col <= self.cols.len());
+        q
+    }
     fn update(&mut self, q: Query) -> Result<()> {
         let text = |f: &Filter| f.values.iter().chain(&f.days).map(String::len).sum::<usize>() + f.value.len();
         if q.filters.len() > FILTERS
@@ -286,7 +430,7 @@ impl Active {
         }
         // Delimited stores already contain one entry per record. For Excel, use the same
         // importer as both destinations: a formatted blank is not a record, but a formula is.
-        let mut all = s.rows().saturating_sub(1);
+        let mut all = s.own().0.saturating_sub(1);
         let mut ids = None;
         if s.sheet().delimiter.is_none() {
             let book = s.summary();
@@ -311,7 +455,8 @@ impl Active {
         // Neither destination accepts a saved list above this size, even for a selection.
         let mut visible = vec![];
         if all <= 10_000 {
-            for (i, &row) in self.order.iter().enumerate().skip(self.heading) {
+            let own = |(_, r): &(usize, &u32)| (**r as usize) < s.own().0;
+            for (i, &row) in self.order.iter().enumerate().skip(self.heading).filter(own) {
                 let source = s.source_row(row as usize);
                 if ids.as_ref().is_none_or(|set| set.contains(&source)) {
                     visible.push([i + 1, source]);
@@ -338,6 +483,7 @@ impl Active {
             }
         }
         let words: HashSet<_> = f.values.iter().map(|v| word(v)).collect();
+        let words_only = s.summary().kind == "ods";
         if !matches!(
             f.op.as_str(),
             "any"
@@ -364,6 +510,8 @@ impl Active {
                 return true;
             }
             let text = s.raw(row, c);
+            // An ODS file has its own words for days, amounts and a yes or no.
+            let said = if words_only { s.value(row, c) } else { text.into() };
             match f.op.as_str() {
                 "any" => {
                     words.contains(&word(&s.value(row, c)))
@@ -371,8 +519,8 @@ impl Active {
                             && s.day(row, c)
                                 .is_some_and(|day| f.days.iter().any(|d| day.starts_with(d.as_str())))
                 }
-                "equals" => text == val,
-                "contains" => val.is_empty() || contains(text, &needle),
+                "equals" => said == val || words_only && test.is_some() && s.exact(row, c) == test,
+                "contains" => val.is_empty() || contains(&said, &needle),
                 "empty" => text.is_empty(),
                 "filled" => !text.is_empty(),
                 "greater" => number(text).zip(test).is_some_and(|(x, y)| x > y),
@@ -388,19 +536,23 @@ impl Active {
         });
         Ok(())
     }
+    /// What editing starts with when that is not the stored value: the day, or the words with the time.
+    fn typed(&self, row: usize, col: usize) -> Option<String> {
+        let s = &self.store;
+        let day = s.day(row, col).filter(|_| s.summary().kind == "ods")?;
+        let whole = s.raw(row, col).parse::<f64>().is_ok_and(|n| n.fract() == 0.);
+        Some(if whole { day } else { s.value(row, col).into_owned() })
+    }
     fn answer(&self, kind: &str, p: &Value, out: Option<&Path>, book: &changes::Book) -> Result<Value> {
         let s = &self.store;
         let rows = self.order.len();
         let heading = self.heading;
         let columns = self.cols.len();
-        let row = |i: usize| {
-            self.order
-                .get(i.wrapping_sub(1))
-                .copied()
-                .map(|n| n as usize)
-                .ok_or_else(bad)
-        };
+        let row = |i: usize| self.order.get(i.wrapping_sub(1)).map(|r| *r as usize).ok_or_else(bad);
         let col = |i: usize| self.cols.get(i.wrapping_sub(1)).copied().ok_or_else(bad);
+        // What is only looked at can also be an empty cell after the data.
+        let any_row = |i: usize| i.checked_sub(1).and_then(|i| self.row_at(i)).ok_or_else(bad);
+        let any_col = |i: usize| i.checked_sub(1).and_then(|i| self.col_at(i)).ok_or_else(bad);
         let index = |k: &str| p[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
         match kind {
             "table.open" | "table.preview" => {
@@ -429,14 +581,23 @@ impl Active {
             }
             "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
             "table.export" if self.preview => Err(bad()),
-            "table.export" => ff_convert::workbook::give_back::export(
-                s,
-                p,
-                out.ok_or(FfError::PermissionDenied)?,
-                &self.order,
-                &self.cols,
-                heading,
-            ),
+            "table.export" => {
+                let mut p = p.clone();
+                // Empty cells after the data can be selected too.
+                for (key, end) in [("lastRow", rows), ("lastColumn", columns)] {
+                    if let Some(last) = p["selection"].get_mut(key) {
+                        let place = last.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad)?;
+                        if key == "lastRow" {
+                            any_row(place)?
+                        } else {
+                            any_col(place)?
+                        };
+                        *last = json!(place.min(end));
+                    }
+                }
+                let out = out.ok_or(FfError::PermissionDenied)?;
+                ff_convert::workbook::give_back::export(s, &p, out, &self.order, &self.cols, heading)
+            }
             "table.xlsx" => self.save_column(p, out),
             "table.summary" => {
                 let config = &p["config"];
@@ -534,6 +695,9 @@ impl Active {
                 // A reference uses source coordinates, never the positions in
                 // a filtered view. Refuse holes and hidden data.
                 let start = (0..s.rows()).find(|&r| s.source_row(r) == top).ok_or_else(bad)?;
+                if start + height > s.rows() {
+                    return Err(bad());
+                }
                 let mut data = Vec::new();
                 let mut bytes = 0;
                 for i in 0..height {
@@ -570,7 +734,7 @@ impl Active {
                     slot => slot.insert((book.revision(), s.tones())),
                 };
                 for i in rr {
-                    let r = row(i)?;
+                    let r = any_row(i)?;
                     let mut toned = BTreeMap::new();
                     let mut under = BTreeMap::new();
                     let mut cells = vec![];
@@ -580,7 +744,7 @@ impl Active {
                     let mut notes = Vec::new();
                     let mut remarks = BTreeMap::new();
                     for &j in &cc {
-                        let c = col(j)?;
+                        let c = any_col(j)?;
                         let cell = s.details(r, c);
                         let mut text = cell.text;
                         if !copy && text.len() > 4096 {
@@ -591,7 +755,12 @@ impl Active {
                         if full {
                             let raw = cell.raw;
                             bytes += raw.len() + cell.formula.as_ref().map_or(0, String::len);
-                            cells.push(json!([cell.kind, raw, cell.formula]));
+                            let mut line = json!([cell.kind, raw, cell.formula]);
+                            let styled = book.style(s, r, c).is_some_and(|look| look["format"] == "date");
+                            if cell.kind == SheetKind::Date || raw.is_empty() && (styled || s.shows_dates(r, c)) {
+                                line.as_array_mut().ok_or_else(bad)?.push(json!(day_of(s, r, c)));
+                            }
+                            cells.push(line);
                         }
                         if bytes >= MAX_REPLY {
                             return Err(FfError::invalid("Select a smaller part of the sheet."));
@@ -631,22 +800,20 @@ impl Active {
             }
             "table.picture" => book.thumb(self, p),
             "table.cell" => {
-                let r = row(index("row")?)?;
-                let c = col(index("column")?)?;
+                let r = any_row(index("row")?)?;
+                let c = any_col(index("column")?)?;
                 Ok(
                     json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),
                         "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
                         "link":book.attached(s,"link",r,c).or(s.link(r,c)),
                         "check":s.check_shown(r,c,&book.moves(s)),"loose":s.unlocked(r,c),
-                        "open":!s.protected()||s.unlocked(r,c)}),
+                        "open":!s.protected()||s.unlocked(r,c),"empty":s.empty_reason(r,c),"made":s.solved_here(r,c),"typed":self.typed(r,c)}),
                 )
             }
             "table.position" if !p["direction"].is_null() => {
                 let direction = p["direction"].as_str().ok_or_else(bad)?;
                 let (mut r, mut c) = (index("row")?, index("column")?);
-                row(r)?;
-                col(c)?;
-                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(row(r)?, col(c)?).is_empty());
+                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(any_row(r)?, any_col(c)?).is_empty());
                 let (from, mut before) = (filled(r, c)?, (r, c));
                 // From inside a filled block to its end, and otherwise to the next filled cell.
                 let mut inside = None;
@@ -686,14 +853,14 @@ impl Active {
             "table.position" => {
                 let source = index("source")?;
                 let pos = self.order.iter().position(|&i| s.source_row(i as usize) == source);
-                Ok(json!({"row":pos.map(|n|n+1)}))
-            }
-            "table.find" if p.get("dependentOf").is_some() => {
-                if self.preview {
-                    return Err(bad());
-                }
-                let address = p["dependentOf"].as_str().ok_or_else(bad)?;
-                s.dependents(&self.order, &self.cols, address, index("after")?)
+                let after = || {
+                    let at = s.reach(source).filter(|at| *at >= s.rows())?;
+                    let hidden = s.hidden_rows().iter().filter(|r| **r < source);
+                    let hidden = hidden.filter(|r| s.reach(**r).is_some_and(|r| r >= s.rows())).count();
+                    let place = self.order.len() + at - s.rows() - hidden;
+                    (self.row_at(place) == Some(at)).then_some(place)
+                };
+                Ok(json!({"row":pos.or_else(after).map(|n|n+1)}))
             }
             "table.find" => {
                 let key = p["needle"]
@@ -708,11 +875,19 @@ impl Active {
                 let a: Range = serde_json::from_value(p["range"].clone()).map_err(|_| bad())?;
                 if a.first_row > a.last_row
                     || a.first_column > a.last_column
-                    || a.last_row > rows
-                    || a.last_column > columns
+                    || a.first_row == 0
+                    || a.first_column == 0
+                    || any_row(a.last_row).is_err()
+                    || any_col(a.last_column).is_err()
                 {
                     return Err(bad());
                 }
+                // Nothing is after the last row and column.
+                let a = Range {
+                    last_row: a.last_row.min(rows),
+                    last_column: a.last_column.min(columns),
+                    ..a
+                };
                 let (mut sum, mut correction, mut count, mut numbers, mut min, mut max) =
                     (0.0, 0.0, 0u64, 0u64, f64::INFINITY, f64::NEG_INFINITY);
                 for i in a.first_row..=a.last_row {
@@ -1194,6 +1369,40 @@ mod tests {
         assert_eq!(jump(4, 3, "up").unwrap()["row"], 1);
         assert!(jump(0, 2, "up").is_err());
         assert!(jump(1, 2, "sideways").is_err());
+    }
+    #[test]
+    fn complete_cells_say_which_day_they_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("days.xlsx"),
+            name: "days.xlsx".into(),
+            password: Default::default(),
+        };
+        std::fs::write(
+            dir.path().join("days.csv"),
+            "Day\n45296\n45296.4375\n0.5\n45296.123456789\n7\n",
+        )
+        .unwrap();
+        let source = Input {
+            path: dir.path().join("days.csv"),
+            name: "days.csv".into(),
+            password: Default::default(),
+        };
+        let edits: Vec<_> = (2..=5)
+            .chain([7])
+            .map(|row| json!({"row":row,"column":1,"style":{"format":"date"}}))
+            .collect();
+        ff_convert::workbook::edit::run(&source.path, &source.name, &json!({"edits":edits}), Some(&file.path)).unwrap();
+        let p = json!({"rows":[1,2,3,4,5,6,7],"columns":[1],"copy":true,"full":true});
+        let found = Window::default().run("table.window", &file, &p, None).unwrap();
+        let cells: Vec<_> = (0..7).map(|i| found["data"][i]["cells"][0].clone()).collect();
+        assert_eq!(cells[1], json!(["date", "45296", null, "2024-01-05"]));
+        assert_eq!(cells[2], json!(["date", "45296.4375", null, "2024-01-05T10:30:00"]));
+        assert_eq!(cells[3], json!(["date", "0.5", null, ""]));
+        assert_eq!(cells[4], json!(["date", "45296.123456789", null, ""]));
+        assert_eq!(cells[5], json!(["number", "7", null]));
+        // An empty cell only says that it shows days.
+        assert_eq!(cells[6], json!(["date", "", null, ""]));
     }
     #[test]
     fn copying_takes_complete_values_or_refuses_the_range() {

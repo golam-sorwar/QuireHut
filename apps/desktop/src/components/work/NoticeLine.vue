@@ -8,6 +8,7 @@ defineProps<{ tone: 'info' | 'check' | 'failed'; message: string; action: WorkAc
     <AppIcon :name="tone === 'info' ? 'info' : 'warning'" :size="20" />
     <p :role="tone === 'failed' ? 'alert' : 'status'">{{ message }}</p>
     <button type="button" class="btn" :disabled="action.disabled" @click="action.run()">{{ action.label }}</button>
+    <slot />
   </div>
 </template>
 <style scoped>

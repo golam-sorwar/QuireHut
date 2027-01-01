@@ -1,8 +1,8 @@
 # Download and install QuireHut {#install-quirehut}
 
-Choose your computer. QuireHut works offline after installation.
+Choose your computer. After installation, tools work without the internet unless connecting is their purpose.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save drafts and articles as files, then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
+**Updating?** Save your open work and close QuireHut first. [What to do before an update](help.md#updates).
 
 <Downloads />
 
@@ -10,7 +10,7 @@ Choose your computer. QuireHut works offline after installation.
 
 ### Install on Windows {#install-on-windows}
 
-1. Choose your Windows installer above and [check the file](#check-the-download).
+1. Download the Windows installer above and [check the file](#check-the-download).
 2. Double-click the `.exe` file. If SmartScreen shows an unknown publisher warning, follow the [Windows safety steps](download-safety.md#open-on-windows-smartscreen).
 3. Follow setup and open **QuireHut** from the Start menu.
 
@@ -24,8 +24,8 @@ Optional: read the [Mac terminal installer](https://github.com/golam-sorwar/Quir
 
 ### Install on Linux {#install-on-linux}
 
-1. Pick `.deb` (Ubuntu 24.04+ / Debian 13+), **AppImage** (other recent x64 distributions) or the optional graphical `.tar.gz` setup above, and [check the download](#check-the-download).
-2. Install `.deb` with your package installer, or allow execution in **Properties** for the AppImage.
+1. Download the **AppImage** above and [check the file](#check-the-download).
+2. Allow it to run under **Properties**, then open it.
 3. Optional hardware tools on Linux: direct scanning uses **SANE** and screen recording uses **GStreamer “bad” and “libav”** plug-ins. See [Linux troubleshooting](troubleshooting.md#linux-cannot-open-the-package).
 
 ## Does this work on my computer? {#compatibility}
@@ -50,7 +50,7 @@ Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256
 shasum -a 256 QuireHut-macos-apple-silicon.dmg
 
 # Linux
-sha256sum QuireHut-linux-x64.deb
+sha256sum QuireHut-linux-x64.AppImage
 ```
 
 If the checksum differs, stop and [report it privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new).

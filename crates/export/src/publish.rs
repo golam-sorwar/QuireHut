@@ -174,6 +174,29 @@ pub fn publish_noted(
     commit(result, dir, name, conflict, sources, note).map(|(outcome, _)| outcome)
 }
 
+/// Keep unfinished letters in the private workspace when the destination is on the same mount.
+pub fn from_workspace(result: &Path, dir: &Path, name: &str, sources: &[(PathBuf, Identity)]) -> Result<Outcome> {
+    let want = dir.join(name);
+    if want.parent() != Some(dir) || Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(FfError::invalid("the output name must be a plain file name"));
+    }
+    let workspace = result.parent().ok_or(FfError::PermissionDenied)?;
+    let staged = verified_copy(result, workspace, sources, None, true)?;
+    match move_new(&staged.0, &want) {
+        Ok(()) => {
+            sync_dir(dir);
+            Ok(Outcome::Saved(want))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Outcome::Skipped),
+        // A rename cannot cross mounts. Verify a fresh copy on the destination drive instead.
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let local = verified_copy(&staged.0, dir, sources, None, true)?;
+            place(&local.0, dir, name, Conflict::Skip)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The same as `publish`, for a file that is saved again later. What it looks like is taken before it gets its name.
 /// Asking the name afterwards could describe a change that another program made in between.
 /// Nothing was saved when there is no identity.
@@ -205,8 +228,34 @@ fn commit(
     if conflict == Conflict::Ask && want.symlink_metadata().is_ok() {
         return Err(FfError::DestinationExists);
     }
+    let staged = verified_copy(result, dir, sources, note, false)?;
+    if conflict == Conflict::Replace {
+        if let Ok(m) = want.symlink_metadata() {
+            let _ = fs::set_permissions(&staged.0, m.permissions());
+        }
+    }
+    let known = Identity::of(&staged.0)?;
+    let outcome = place(&staged.0, dir, name, conflict)?;
+    let known = matches!(outcome, Outcome::Saved(_)).then_some(known);
+    Ok((outcome, known))
+}
+
+fn verified_copy(
+    result: &Path,
+    dir: &Path,
+    sources: &[(PathBuf, Identity)],
+    note: Option<Note>,
+    _private: bool,
+) -> Result<Staged> {
     let temp = dir.join(staged_name());
-    let mut out = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    if _private {
+        // A file moved from another directory does not inherit the destination's access rules.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options.write(true).create_new(true).open(&temp)?;
     // Only the file we just created belongs to this save. Recovery can now note its identity.
     let staged = Staged(temp);
     if let Some(note) = note {
@@ -235,16 +284,7 @@ fn commit(
     for (p, id) in sources {
         id.check(p)?;
     }
-
-    if conflict == Conflict::Replace {
-        if let Ok(m) = want.symlink_metadata() {
-            let _ = fs::set_permissions(&staged.0, m.permissions());
-        }
-    }
-    let known = Identity::of(&staged.0)?;
-    let outcome = place(&staged.0, dir, name, conflict)?;
-    let known = matches!(outcome, Outcome::Saved(_)).then_some(known);
-    Ok((outcome, known))
+    Ok(staged)
 }
 
 /// Gives a finished file its name. Only `Replace` ever takes the place of another file.
@@ -336,6 +376,7 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
 fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => fs::remove_file(from),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => Err(e),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
         // Last resort without links: reserve the name exclusively, then rename over our own empty file.
         Err(_) => {

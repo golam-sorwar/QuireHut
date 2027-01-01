@@ -260,6 +260,48 @@ describe('closing while something is under way', () => {
     expect(store.hasUnsaved(store.tabs[1]!)).toBe(true);
     w.unmount();
   });
+
+  it('gives recovered fields to their own form only, also when another one is chosen too early', async () => {
+    const { packForm } = await import('@/lib/formDraft');
+    const added = { key: 1, was: null, page: 0, area: { x: 1, y: 1, w: 9, h: 9 }, kind: 'text' as const, name: 'from-first' };
+    const rest = { options: [], required: false, tooltip: '', rule: {}, spots: [], extra: [], initial: '' };
+    const data = packForm({ items: [{ ...added, ...rest }], gone: [] })!;
+    const files = [file('first.pdf', pdf), file('other.pdf', pdf)];
+    let read: (v: unknown) => void = () => undefined;
+    bridge.reply.open = () => ({ session: 's', version: 0, dirty: false, bytes: 10, info: pdf });
+    bridge.reply.page = () => new Promise((r) => (read = r));
+    bridge.reply.unsaved = () => [];
+    const show = async (first: OpenedFile) => {
+      store.recoveredForms.set('b', { id: 'run/one', file: files[0]!.handle, data });
+      const w = mount(FormBuilder, {
+        props: { id: 'b', files: [first] },
+        global: { stubs: { TileSurface: { template: '<div><slot /></div>' }, FileList: true } },
+      });
+      await flushPromises();
+      return w;
+    };
+    const page = { kind: 'text', fields: [], blocks: [], runs: [] };
+    const own = await show(files[0]!);
+    read(page);
+    await flushPromises();
+    expect(own.text()).toContain('from-first');
+    own.unmount();
+    const w = await show(files[0]!);
+    const late = read;
+    bridge.calls.length = 0;
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Use another file')!
+      .trigger('click');
+    w.findComponent({ name: 'FileList' }).vm.$emit('update:modelValue', [files[1]!]);
+    await flushPromises();
+    late(page);
+    read(page);
+    await flushPromises();
+    expect(w.text()).not.toContain('from-first');
+    expect(bridge.calls.map((c) => c[0])).toContain('unsaved');
+    w.unmount();
+  });
 });
 
 describe('text typed in Add text and not put on a page', () => {

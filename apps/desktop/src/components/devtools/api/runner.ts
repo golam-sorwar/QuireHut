@@ -25,7 +25,6 @@ export function rearrange(project: ApiProject, from: number, to?: number) {
     if (to !== undefined) list.splice(to, 0, item!);
   }
   move(project.folders, () => []);
-  move(project.checks, () => []);
   move(project.requests, () => {
     throw Error('Missing request');
   });
@@ -116,7 +115,7 @@ export function dependencies(
   const first = new Map<string, number>(),
     prior = new Map<string, number>();
   const outputs = indices.map((index) =>
-    (project.checks?.[index] ?? [])
+    (project.requests[index]!.checks ?? [])
       .filter((c) => c.kind === 'capture')
       .map(({ field, value }) => {
         if (!visible(value) || !publicCheck(field, '', known) || (fresh && chainNames.has(value))) return;
@@ -200,7 +199,7 @@ export function reviewRun(
   fresh = false,
 ) {
   limits(rows, indices, 1);
-  const issue = projectProblem(project, secrets);
+  const issue = projectProblem(project, secrets, true);
   if (issue) throw Error(issue);
   const env = project.environments[environment]!;
   const conflict = 'Choose a different name for existing variables, columns or captures, or turn off fresh values.';
@@ -234,7 +233,7 @@ export function reviewRun(
         throw Error('The server uses a secret. Set a public server address and keep secrets in the request.');
       hosts.add(origin);
       if (env.protected && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) changes.add(request.method);
-      for (const rule of project.checks?.[index] ?? [])
+      for (const rule of request.checks ?? [])
         if (rule.kind === 'capture') {
           if (fresh && chainNames.has(rule.value)) throw Error(conflict);
           if (!rule.value || slots.has(rule.value) || sensitive(rule.value))
@@ -338,7 +337,7 @@ export async function runRows(
         const request = readyRequest(project, index);
         const skip = options.skip?.has(row + ':' + index);
         const input = skip ? undefined : prepare(request, scope, secrets, reader());
-        const rules = project.checks?.[index] ?? [];
+        const rules = request.checks ?? [];
         for (const rule of rules)
           if (rule.kind === 'capture')
             scope.variables = scope.variables.filter((field) => field.kind === 'secret' || field.name.trim() !== rule.value);

@@ -26,8 +26,15 @@ const always = ref(false);
           ></span
         >
       </button>
-      <button v-if="names.length > 1" type="button" class="btn way" @click="emit('pick', 'notes', false)">
+      <button type="button" class="btn way" @click="emit('pick', 'copy', always)">
         <AppIcon name="copy" :size="20" />
+        <span
+          ><strong>{{ names.length === 1 ? 'Copy it into the notebook' : 'Copy them into the notebook' }}</strong
+          ><span class="muted">The copy moves with the notes and goes into backups. The original stays as it is.</span></span
+        >
+      </button>
+      <button v-if="names.length > 1" type="button" class="btn way" @click="emit('pick', 'notes', false)">
+        <AppIcon name="note" :size="20" />
         <span><strong>One note for each file</strong><span class="muted">This note stays as it is</span></span>
       </button>
       <label class="row"><input v-model="always" type="checkbox" /> Always do this. You can change it in Settings.</label>

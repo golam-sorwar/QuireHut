@@ -189,6 +189,10 @@ watch([mode, source, secondary, () => o.value.recipe], () => {
   diff.value = 0;
   note.value = 0;
 });
+const cancelled = 'Cancelled. The input is unchanged.';
+watch(busy, (on) => {
+  if (on && status.value === cancelled) status.value = '';
+});
 watch(source, () => {
   o.value.scope = -1;
 });
@@ -318,7 +322,7 @@ async function load(files: OpenedFile[]) {
   }
   const id = ++loadId;
   const suffix = f.name.split('.').pop()?.toLowerCase();
-  if (f.bytes > limit && (suffix === 'jsonl' || suffix === 'ndjson')) {
+  if (f.bytes > limit && ['jsonl', 'ndjson', 'json', 'geojson', 'topojson'].includes(suffix ?? '')) {
     status.value = '';
     inspection.value = { id, file: f };
     return;
@@ -669,6 +673,7 @@ function replaceAll() {
           @click="
             cancel();
             stale = true;
+            status = cancelled;
           "
         >
           Cancel
@@ -971,7 +976,7 @@ function replaceAll() {
             busy ? 'Processing…' : stale ? 'Preview paused' : r.error ? 'Check the input' : 'Ready for your data'
           }}</b>
           <template v-if="!source">
-            <span>Drop a UTF-8 file or paste text. Nothing leaves this computer.</span>
+            <span>Drop a UTF-8 file or paste text. It stays on this computer.</span>
             <span class="starts">
               <button class="accent" @click="open"><AppIcon name="open" :size="15" />Choose a file…</button>
               <button class="framed" @click="example"><AppIcon name="doc" :size="15" />Try an example</button>
@@ -989,8 +994,9 @@ function replaceAll() {
       </div>
     </div>
     <footer class="bar status" role="status" aria-live="polite" aria-atomic="true" data-testid="devtools-status">
-      <span v-if="status">{{ status }}</span>
-      <span v-else-if="busy">Processing…</span><span v-else-if="stale">Preview paused</span>
+      <span v-if="busy"><progress aria-label="Processing" /> Processing…</span>
+      <span v-else-if="status">{{ status }}</span>
+      <span v-else-if="stale">Preview paused</span>
       <span v-else-if="r.valid && !r.error" class="valid"
         >✓ {{ isFormat && o.schema ? 'Matches local schema' : 'Valid JSON' }}</span
       ><span v-else-if="r.error" class="invalid">1 error</span><span v-else>UTF-8</span>

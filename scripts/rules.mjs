@@ -64,6 +64,27 @@ if (process.argv[2] === '--message') {
   if (!read('CHANGELOG.md').includes(`## ${version}`)) wrong.push(`CHANGELOG.md has no entry for ${version}.`);
   for (const [, v] of read('docs/release-notes.md').matchAll(/releases\/download\/v([^/]+)\//g))
     if (v !== version) wrong.push(`docs/release-notes.md links to version ${v}, not ${version}.`);
+
+  // One download for each system. The other files of a release are for updates and older installations.
+  const offered = [
+    'QuireHut-linux-x64.AppImage',
+    'QuireHut-macos-apple-silicon.dmg',
+    'QuireHut-macos-intel.dmg',
+    'QuireHut-windows-x64-setup.exe',
+  ];
+  for (const f of ['README.md', 'docs/release-notes.md']) {
+    const text = read(f);
+    const linked = [...text.matchAll(/\/releases\/(?:latest\/download|download\/v[^/]+)\/([^)\s]+)/g)].map((m) => m[1]);
+    const files = linked.filter((name) => name !== 'SHA256SUMS.txt').sort();
+    if (files.join() !== offered.join()) wrong.push(`${f} must offer exactly one download for each system: ${offered.join(', ')}.`);
+    if (/standard-setup|linux-x64\.deb|linux-x64-setup|\.app\.tar\.gz|full offline|standard (?:setup|installer)/i.test(text))
+      wrong.push(`${f} names a file that nobody has to choose.`);
+  }
+  // The README is about the newest version, so it needs no numbers. Advice for older ones is in the help and the changelog.
+  for (const [v] of read('README.md').matchAll(/\b\d+\.\d+\.\d+\b/g))
+    wrong.push(`README.md names version ${v}. Notes about one version belong in CHANGELOG.md or docs/help.md.`);
+  for (const [, v] of read('docs/release-notes.md').matchAll(/^## New in (.+)$/gm))
+    if (v !== version) wrong.push(`docs/release-notes.md describes version ${v}. Older versions belong in CHANGELOG.md.`);
 }
 
 for (const w of new Set(wrong)) console.error(`- ${w}`);

@@ -79,6 +79,18 @@ pub enum Ask {
         input: Input,
         max: u32,
     },
+    /// Writes the small stored picture of a finished capture take.
+    TakePreview {
+        input: Input,
+        kind: String,
+        to: PathBuf,
+    },
+    /// Renders capture marks into a new PNG file without modifying the source.
+    RenderMarks {
+        input: Input,
+        operations: Vec<Operation>,
+        to: PathBuf,
+    },
     /// Opens a document and replays the first `at` edits.
     Open {
         id: String,

@@ -46,7 +46,7 @@ const technicalPages = [
 
 export default defineConfig({
   title: 'QuireHut',
-  description: 'Learn to edit PDFs, work with images and data, capture a screen and publish Markdown on your computer.',
+  description: 'Guides for QuireHut, one free app for everyday files: each tool, its steps and its limits.',
   base: '/',
   router: { prefetchLinks: false },
   lang: 'en',
@@ -57,7 +57,7 @@ export default defineConfig({
     ? [['meta', { name: 'robots', content: 'noindex' }]]
     : [],
   head: [['link', { rel: 'icon', href: '/quirehut.png' }]],
-  srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md'],
+  srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md', 'open-checks.md'],
   // Render repository Markdown as text and code, including examples of template syntax.
   markdown: {
     theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },

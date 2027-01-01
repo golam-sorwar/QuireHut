@@ -301,23 +301,13 @@ impl Default for Sound {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 #[ts(export, optional_fields)]
 pub struct Subtitle {
     pub text: String,
     pub from: u64,
     pub to: u64,
-}
-
-impl Default for Subtitle {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            from: 0,
-            to: 0,
-        }
-    }
 }
 
 /// A saved project: names and digests, not full paths.

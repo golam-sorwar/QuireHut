@@ -229,7 +229,7 @@ impl Change {
         if src
             .split('"')
             .step_by(2)
-            .any(|t| without_errors(t).contains(['[', ']', '!', '\'']))
+            .any(|t| without_errors(t).contains(['!', '\'']))
         {
             return Err(unsupported());
         }

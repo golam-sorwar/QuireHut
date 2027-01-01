@@ -6,7 +6,7 @@ import type { MenuEntry } from '@/components/work/action';
 import { label } from '@/lib/shortcuts';
 import AreaList from './AreaList.vue';
 import { useSession } from './session';
-import type { TreeRow } from './tree';
+import { canRelocate, treeRows, type TreeRow } from './tree';
 /** The requests of the project in their folders. */
 const {
   project,
@@ -65,7 +65,8 @@ function rowKeys(event: KeyboardEvent, row: TreeRow) {
   const current = event.currentTarget as HTMLElement;
   const button = [...current.parentElement!.querySelectorAll<HTMLButtonElement>('[data-tree]')];
   const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-  if (event.key === 'F2') {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) treeMenu(event, row);
+  else if (event.key === 'F2') {
     if (row.index >= 0) {
       choose(row.index);
       edit();
@@ -80,8 +81,37 @@ function rowKeys(event: KeyboardEvent, row: TreeRow) {
   else return;
   event.preventDefault();
 }
+/** The way to a folder without dragging: every folder of the project, and out of all of them. */
+function folderMenu(source: TreeRow): MenuEntry {
+  const own = source.index < 0 ? source.parts.slice(0, -1) : source.parts;
+  const top: TreeRow = { index: -1, depth: 0, path: '[]', parts: [], name: '', count: 0 };
+  // A search or a closed folder must not hide a place to go.
+  const places = [top, ...treeRows(project.value, new Set(), '').filter((r) => r.index < 0)];
+  return {
+    label: 'Move to folder',
+    icon: 'folder',
+    items: places.map((place, i) => {
+      const here = place.path === JSON.stringify(own);
+      return {
+        label: place.parts.join(' / ') || 'Top level',
+        ...(here ? { checked: true } : {}),
+        divide: i === 1,
+        disabled: here || (source.index < 0 && !canRelocate(project.value, source.parts, [...place.parts, source.name])),
+        run: () => void moveInto(source, place),
+      };
+    }),
+  };
+}
+async function moveInto(source: TreeRow, place: TreeRow) {
+  drop(source, place);
+  await nextTick();
+  // The row stands somewhere else now, and the keyboard goes with it.
+  const path = source.index < 0 ? JSON.stringify([...place.parts, source.name]) : source.path;
+  const at = groups.value.findIndex((r) => r.path === path);
+  area.value?.box?.querySelectorAll<HTMLElement>('[data-tree]')[at]?.focus();
+}
 const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
-function treeMenu(event: MouseEvent, row: TreeRow) {
+function treeMenu(event: MouseEvent | KeyboardEvent, row: TreeRow) {
   const at = row.index,
     last = project.value.requests.length - 1;
   const chosen = (run: () => void) => () => {
@@ -92,14 +122,16 @@ function treeMenu(event: MouseEvent, row: TreeRow) {
     at < 0
       ? [
           { label: 'Rename folder…', icon: 'pen', keys: 'F2', run: () => folderDialog(row) },
-          { label: 'New folder…', icon: 'folder', run: () => folderDialog() },
+          folderMenu(row),
+          { label: 'New folder…', icon: 'plus', divide: true, run: () => folderDialog() },
         ]
       : [
           { label: 'Open', icon: 'code', run: () => choose(at) },
           { label: 'Rename…', icon: 'pen', keys: 'F2', divide: true, run: chosen(edit) },
           { label: 'Duplicate', icon: 'copy', keys: label('Mod+D'), run: () => duplicate(at) },
-          { label: 'Move up', icon: 'up', disabled: !at, run: chosen(() => move(-1)) },
-          { label: 'Move down', icon: 'down', disabled: at === last, run: chosen(() => move(1)) },
+          { ...folderMenu(row), divide: true },
+          { label: 'Move up', icon: 'up', keys: label('Alt+↑'), disabled: !at, run: chosen(() => move(-1)) },
+          { label: 'Move down', icon: 'down', keys: label('Alt+↓'), disabled: at === last, run: chosen(() => move(1)) },
           { label: 'Remove', icon: 'trash', divide: true, disabled: !last, run: chosen(removeRequest) },
         ];
   void rowMenu.value?.show(event, entries);

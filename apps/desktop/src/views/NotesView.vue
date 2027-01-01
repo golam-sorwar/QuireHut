@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
-import { call } from '@/lib/bridge';
+import { AppError, call } from '@/lib/bridge';
 import AppIcon from '@/components/AppIcon.vue';
 import type { MenuEntry, WorkAction } from '@/components/work/action';
 import ContextMenu from '@/components/work/ContextMenu.vue';
@@ -17,7 +17,8 @@ import { useShortcuts, useVisible } from '@/lib/shortcuts';
 import DrawingDialog from '@/markdown/DrawingDialog.vue';
 import PasteTable from '@/markdown/PasteTable.vue';
 import Planner from '@/notes/board/Planner.vue';
-import { today } from '@/notes/board/tasks';
+import { readTasks, today } from '@/notes/board/tasks';
+import { saveCalendar } from '@/notes/calendar/save';
 import TaskTools from '@/notes/board/TaskTools.vue';
 import QuickNote from '@/notes/capture/QuickNote.vue';
 import ImportNotes from '@/notes/import/ImportNotes.vue';
@@ -43,6 +44,9 @@ import { folderOf } from '@/notes/organize';
 import QuietStart from '@/notes/QuietStart.vue';
 import VersionHistory from '@/notes/VersionHistory.vue';
 import BackupNotes from '@/notes/share/BackupNotes.vue';
+import RestoreNotes from '@/notes/share/RestoreNotes.vue';
+import StoppedRestore from '@/notes/share/StoppedRestore.vue';
+import TwoVersions from '@/notes/share/TwoVersions.vue';
 import ShareNotes from '@/notes/share/ShareNotes.vue';
 import { fresh, nextMeeting, own } from '@/notes/templates';
 import { contents, useDropped } from '@/notes/write/dropped';
@@ -274,6 +278,8 @@ function switchFolder() {
 }
 function refreshed() {
   void run(async () => {
+    // A restore can have changed the open note itself.
+    await draft.look();
     const listing = await notebook<NoteList>({ act: 'list' });
     books.value = listing;
     if (note.value?.id && !listing.notes.some((n) => n.id === note.value?.id)) close();
@@ -337,14 +343,29 @@ function template(title: string, text: string, tags: string[] = []) {
     relinked.value = 'The filled template is too long. Shorten its title or text and try again.';
     return;
   }
+  void run(() => begin(title, text, tags), true);
+}
+async function begin(title: string, text: string, tags: string[] = []) {
+  await show();
+  reset();
+  region.value = 'editor';
+  desk.value?.edit(put(0, 0, text));
+  draft.tags.value = tags.join(', ');
+  change({ title, tags });
+}
+/** The dated tasks of this note, such as those of a meeting, for a calendar on this computer. */
+function noteCalendar() {
   void run(async () => {
-    await show();
-    reset();
-    region.value = 'editor';
-    desk.value?.edit(put(0, 0, text));
-    draft.tags.value = tags.join(', ');
-    change({ title, tags });
-  }, true);
+    const own = note.value;
+    if (!own?.id) return;
+    try {
+      const file = await notebook<NoteFile>({ act: 'read', id: own.id });
+      const same = async () => (await notebook<NoteFile>({ act: 'read', id: own.id })).revision === file.revision;
+      relinked.value = (await saveCalendar(readTasks(file), nameOf(file) + '.ics', same)) ?? '';
+    } catch (e) {
+      relinked.value = e instanceof Error && !(e instanceof AppError) ? e.message : problem(e);
+    }
+  });
 }
 async function like(id: string, date?: string) {
   let from: ReturnType<typeof fresh> | undefined;
@@ -377,9 +398,25 @@ function daily() {
 }
 function meeting() {
   const text = desk.value && nextMeeting(desk.value.lines);
-  if (text) template('Meeting · ' + today(), text);
-  else relinked.value = 'No open actions. Add unchecked items under an Actions heading first.';
+  const title = 'Meeting · ' + today();
+  if (!text) {
+    relinked.value = 'No open actions. Add unchecked items under an Actions heading first.';
+    return;
+  }
+  void run(async () => {
+    // Asking twice must not bring every action a second time.
+    const wanted = tasksIn(text);
+    for (const { id } of books.value?.notes.filter((n) => n.title === title) ?? []) {
+      const there = tasksIn((await notebook<NoteFile>({ act: 'read', id })).text);
+      if (!wanted.every((t) => there.includes(t))) continue;
+      if (id !== note.value?.id) await show(id);
+      relinked.value = 'These actions are already in the meeting note of today.';
+      return;
+    }
+    await begin(title, text);
+  }, true);
 }
+const tasksIn = (text: string) => readTasks({ id: '', title: '', revision: '', text }).map((t) => t.title);
 function quickNote() {
   quickOpen.value = true;
   void nextTick(() => capture.value?.focus());
@@ -504,6 +541,29 @@ const share = (pages: boolean, ids?: string[]) =>
     if (list.length) sharing.value = { notes: list, pages };
   });
 const backingUp = ref(false);
+const restorer = useTemplateRef<InstanceType<typeof RestoreNotes>>('restorer');
+/** Notes that another program left a second file of. One pair at a time is looked at. */
+const pairs = computed(() => {
+  const list = books.value;
+  return Object.entries(list?.doubles ?? {}).flatMap(([second, first]) => {
+    const found = list?.notes.find((n) => n.id === first);
+    return found && list?.notes.some((n) => n.id === second) ? [{ first, second, title: nameOf(found) }] : [];
+  });
+});
+/** A restore that was stopped is said until a person has seen it. */
+const stopped = computed(() => books.value?.restore);
+const stoppedKey = computed(() => JSON.stringify(stopped.value));
+const seenRestore = ref<string>();
+const pair = shallowRef<{ first: string; second: string }>();
+function chosenVersion(id: string) {
+  pair.value = undefined;
+  void run(async () => {
+    books.value = await notebook<NoteList>({ act: 'list' });
+    if (query.value) find();
+    await show(id);
+    region.value = 'editor';
+  });
+}
 const studio: Studio = {
   like,
   templates: () => own(books.value?.notes ?? []).map((n) => ({ id: n.id, title: nameOf(n) })),
@@ -512,6 +572,9 @@ const studio: Studio = {
     void run(async () => {
       if (!error.value) backingUp.value = true;
     }),
+  restore: (undo) => restorer.value?.open(undo),
+  undoRestore: () => !!restorer.value?.batch,
+  calendar: noteCalendar,
   create: () => create(),
   quick: quickNote,
   history,
@@ -656,6 +719,37 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
       message="This note was changed in another program. Your words here are not saved yet."
       :action="{ label: 'Compare', run: () => (comparing = true) }"
     />
+    <StoppedRestore
+      v-if="stopped && stoppedKey !== seenRestore"
+      :restore="stopped"
+      :busy="busy"
+      @again="refreshed"
+      @left="refreshed"
+      @seen="seenRestore = stoppedKey"
+    />
+    <NoticeLine
+      v-if="pairs[0] && !pair"
+      tone="check"
+      :message="
+        'Two versions of “' +
+        pairs[0].title +
+        '” are in the notebook. Both are kept until you choose.' +
+        (pairs.length > 1 ? ' ' + (pairs.length - 1) + ' more to look at.' : '')
+      "
+      :action="{
+        label: 'Compare versions',
+        run: () => run(async () => void (pair = pairs[0])),
+        disabled: busy,
+      }"
+    />
+    <TwoVersions
+      v-if="pair"
+      :first="pair.first"
+      :second="pair.second"
+      :names="books?.fileNames ?? {}"
+      @close="pair = undefined"
+      @done="chosenVersion"
+    />
     <NoticeLine v-if="relinked" tone="info" :message="relinked" :action="{ label: 'Dismiss', run: () => (relinked = '') }" />
     <ReviewLinks v-if="titles.review.value" :review="titles.review.value" />
     <Backlinks v-if="backlinks && note" :note="note" @close="backlinks = false" @jump="jump" />
@@ -670,6 +764,8 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
     >
       <p v-if="howSaved" role="status">
         Your notes are normal files. Choose where to keep them. Try a folder called <strong>QuireHut Notes</strong> in Documents.
+        A folder that another program keeps the same on your computers works too. Your files stay on your computer unless you
+        choose to send them. When a note was changed on two computers, QuireHut keeps both versions until you choose.
       </p>
     </StudioScene>
     <EmptyScreen v-else-if="!books && busy" kind="loading" sentence="Opening notes…" />
@@ -685,6 +781,14 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
       />
       <PasteTable v-if="pasteText" :text="pasteText" @close="pasteText = ''" @words="putPaste(pasteText)" @table="putTable" />
       <ImportNotes :key="notebookGeneration" ref="organizer" :save="save" @changed="refreshed" />
+      <RestoreNotes
+        :key="'restore-' + notebookGeneration"
+        ref="restorer"
+        :book="of.notebookKey.value"
+        :save="save"
+        @started="seenRestore = undefined"
+        @changed="refreshed"
+      />
       <Teleport to="body">
         <BackupNotes
           v-if="backingUp"
@@ -920,7 +1024,11 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           <span class="clip notebook-status">Markdown files in {{ books?.folderName || 'your notebook' }}</span></span
         >
         <span v-else>Tasks come from your notes. A tick here is a tick there.</span>
-        <template #right><span class="clip">Reminders arrive only while QuireHut is running.</span></template>
+        <template #right
+          ><span class="clip"
+            >Reminders arrive only while QuireHut is running. Nothing appears while it is closed.</span
+          ></template
+        >
       </StatusBar>
     </template>
   </section>

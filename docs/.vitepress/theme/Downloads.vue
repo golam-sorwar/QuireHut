@@ -49,7 +49,7 @@ async function shareDownloadPageLink() {
   try {
     await navigator.share({
       title: 'Download QuireHut for Windows, macOS or Linux',
-      text: 'Free, open-source offline desktop tools for PDFs, images, spreadsheets and media.',
+      text: 'Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.',
       url
     })
   } catch (err) {
@@ -60,7 +60,6 @@ async function shareDownloadPageLink() {
 }
 
 const sizeOf = file => release.assets[file]?.size || ''
-const hasStandardWindows = computed(() => Boolean(sizeOf('QuireHut-windows-x64-standard-setup.exe')))
 const sizeRange = computed(() => {
   const sizes = Object.values(release.assets).map(asset => Math.round(asset.bytes / 1_000_000))
   return `${Math.min(...sizes)}–${Math.max(...sizes)} MB`
@@ -72,19 +71,12 @@ const platforms = computed(() => [
     name: 'Windows',
     requirements: 'Windows 10 or 11 · 64-bit (x64)',
     icon: 'M3 4l8-1v8H3zm10-1 8-1v9h-8zM3 13h8v8l-8-1zm10 0h8v9l-8-1z',
-    note: hasStandardWindows.value
-      ? 'Not sure, or no internet on that PC? Choose Full offline. Standard is smaller and works on Windows 11, and on Windows 10 with Microsoft WebView2.'
-      : `Release ${release.tag} ships one complete Windows installer (Full offline) with everything included.`,
+    note: 'One installer with everything included. Set-up needs no internet.',
     files: [
       {
-        label: 'Windows Standard',
-        file: 'QuireHut-windows-x64-standard-setup.exe',
-        steps: 'Uses Microsoft WebView2 already on your PC. Setup checks first and changes nothing if missing.'
-      },
-      {
-        label: 'Windows Full offline',
+        label: 'for Windows',
         file: 'QuireHut-windows-x64-setup.exe',
-        steps: 'Run the installer and follow the steps. Works offline without downloading extra components.'
+        steps: 'Open the file and follow the steps.'
       }
     ]
   },
@@ -112,26 +104,14 @@ const platforms = computed(() => [
     name: 'Linux',
     requirements: '64-bit (x64)',
     icon: 'M2 3h20v18H2zM6 8l4 4-4 4m7 0h5',
-    note: 'Use .deb on Ubuntu 24.04+ or Debian 13+, or the AppImage on other recent 64-bit distributions.',
+    note: 'One file for Ubuntu, Debian and other recent distributions.',
     files: [
       {
-        label: 'Ubuntu / Debian (.deb)',
-        file: 'QuireHut-linux-x64.deb',
-        steps: 'Ubuntu 24.04 or Debian 13 and later. Open with your software installer.'
-      },
-      {
-        label: 'Linux AppImage',
+        label: 'for Linux (AppImage)',
         file: 'QuireHut-linux-x64.AppImage',
-        steps: 'Other recent 64-bit distributions. Allow execution in Properties, then open.'
+        steps: 'Allow the file to run under Properties, then open it.'
       }
-    ],
-    optional: sizeOf('QuireHut-linux-x64-setup.tar.gz')
-      ? {
-          label: 'Optional graphical setup (.tar.gz)',
-          file: 'QuireHut-linux-x64-setup.tar.gz',
-          steps: 'Self-contained setup archive for 64-bit Linux with GTK 3 and Python 3 (PyGObject). Extract and run the installer inside.'
-        }
-      : null
+    ]
   }
 ])
 
@@ -282,16 +262,6 @@ onBeforeUnmount(() => {
           <code class="filename">{{ item.file }}</code>
           <p v-if="item.steps">{{ item.steps }}</p>
         </div>
-      </div>
-      <div v-if="os.optional" class="optional-option">
-        <div class="optional-copy">
-          <strong>{{ os.optional.label }}</strong>
-          <p>{{ os.optional.steps }}</p>
-          <code class="filename optional-filename">{{ os.optional.file }}</code>
-        </div>
-        <a class="optional-link" :href="downloadBase + os.optional.file" :aria-label="`Download archive · ${sizeOf(os.optional.file)} — ${os.optional.label}`">
-          Download archive · {{ sizeOf(os.optional.file) }}
-        </a>
       </div>
       <p v-if="os.name === 'macOS'" class="platform-footnote">Open the disk image and drag QuireHut to <strong>Applications</strong>, then launch it from there.</p>
     </section>
@@ -482,35 +452,6 @@ onBeforeUnmount(() => {
 .dark .size { background: #0e162624 }
 .filename { display: block; font-family: var(--q-mono); font-size: 12px; margin-top: 5px; padding: 0; background: transparent; color: var(--qh-ink-muted); overflow-wrap: anywhere; text-align: center }
 
-.optional-option {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--qh-border);
-}
-.optional-copy { flex: 1 1 240px }
-.optional-copy strong { color: var(--qh-ink); font-size: 13.5px }
-.optional-copy p { margin: 3px 0 0; font-size: 13px }
-.optional-filename { text-align: left; margin-top: 4px }
-.optional-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid var(--qh-accent);
-  border-radius: var(--qh-radius-pill);
-  color: var(--qh-accent);
-  font-weight: 650;
-  font-size: 13px;
-  text-decoration: none;
-  text-align: center;
-}
-.optional-link:hover { background: var(--qh-accent-soft); text-decoration: underline }
 
 .testing-note {
   margin: 12px 0 0;
@@ -551,7 +492,6 @@ onBeforeUnmount(() => {
   .platform-jump { gap: 6px }
   .platform-jump a { min-height: 76px; font-size: 14px }
   .platform small { margin-left: 0 }
-  .optional-link { width: 100% }
   .mobile-btn { flex: 1 1 120px }
   .mobile-notice { padding: 14px }
 }

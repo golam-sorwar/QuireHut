@@ -1,6 +1,6 @@
 //! N-up, booklet and poster sheets. Pages are reused as vector forms.
 use crate::{
-    annot,
+    annot, attachments,
     doc::{name, rect, Doc},
     geom::Matrix,
     pages,
@@ -61,6 +61,7 @@ fn forms(doc: &mut Doc) -> Result<Vec<(ObjectId, f64, f64)>> {
     // Comments and field values are painted into the sheets.
     annot::draw_missing(doc)?;
     annot::flatten(doc, true, true)?;
+    attachments::unpin(doc, true)?;
     doc.page_ids().into_iter().map(|p| as_form(doc, p)).collect()
 }
 pub(crate) fn finish(doc: &mut Doc, sheets: &[ObjectId]) -> Result<()> {
@@ -168,18 +169,22 @@ fn place_cell(
     }
 }
 
-pub fn n_up(
-    doc: &mut Doc,
-    cols: u32,
-    rows: u32,
-    w: f64,
-    h: f64,
-    gap: f64,
-    background: Option<&str>,
-    radius: f64,
-    slots: &[ff_core::PageSlot],
-    placements: &[ff_core::PagePlacement],
-) -> Result<()> {
+pub struct NUpStyle<'a> {
+    pub gap: f64,
+    pub background: Option<&'a str>,
+    pub radius: f64,
+    pub slots: &'a [ff_core::PageSlot],
+    pub placements: &'a [ff_core::PagePlacement],
+}
+
+pub fn n_up(doc: &mut Doc, cols: u32, rows: u32, w: f64, h: f64, style: &NUpStyle<'_>) -> Result<()> {
+    let NUpStyle {
+        gap,
+        background,
+        radius,
+        slots,
+        placements,
+    } = *style;
     let bg = bg_colour(background);
     let radius = radius.clamp(0.0, 500.0);
     let f = forms(doc)?;
@@ -357,6 +362,8 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
     {
         return Err(FfError::invalid("the paper size is out of range"));
     }
+    // The sheets stand for the document, so its files stay whichever pages are chosen.
+    attachments::unpin(doc, true)?;
     crate::pages::arrange(doc, &pick)?;
     if s.grey {
         crate::compress::grayscale(doc)?;
@@ -528,8 +535,12 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
     }
     finish(doc, &sheets)?;
     // Printing changes nothing about the document, so notes about lost structure would only puzzle.
-    doc.warnings
-        .retain(|w| !matches!(w.code.as_str(), "labels-removed" | "tags-removed" | "bookmarks-removed"));
+    doc.warnings.retain(|w| {
+        !matches!(
+            w.code.as_str(),
+            "labels-removed" | "tags-removed" | "bookmarks-removed" | "attachments-moved"
+        )
+    });
     Ok(())
 }
 

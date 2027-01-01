@@ -13,15 +13,24 @@ const FILE: &[Item] = &[
     ("New Private Tab", "n", true),
     ("Reopen Closed Tab", "t", true),
     ("Close Tab", "w", false),
+    ("Print…", "p", false),
 ];
 // The toolbar can undo a rewrite itself, so these two go there first.
 const UNDO: &[Item] = &[("Undo", "z", false), ("Redo", "z", true)];
-const FIND: &[Item] = &[("Find", "f", false)];
+const FIND: &[Item] = &[
+    ("Find", "f", false),
+    ("Find Next", "g", false),
+    ("Find Previous", "g", true),
+];
 const VIEW: &[Item] = &[
+    ("Back", "[", false),
+    ("Forward", "]", false),
     ("Go to Address", "l", false),
     ("Reload", "r", false),
+    ("Reload Without Cache", "r", true),
     ("Bookmark Page", "d", false),
     ("Bookmarks and History", "y", false),
+    ("Downloads", "j", false),
     ("Tabs and Resources", "a", true),
     ("Split View", "s", true),
     ("Zoom In", "+", false),
@@ -113,6 +122,27 @@ pub(super) fn install(proxy: tao::event_loop::EventLoopProxy<Action>) -> super::
     Ok(menu)
 }
 
+/// Undo and Redo of a page that has the keyboard. The toolbar does its own, and then this says false.
+#[cfg(target_os = "macos")]
+pub(super) fn undo_in_page(again: bool) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
+    let action = if again { sel!(redo:) } else { sel!(undo:) };
+    // SAFETY: Called from the event loop on the main thread. Every receiver is checked or may be null, and the types
+    // are those of NSApplication, NSWindow and NSObject.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let window: *mut AnyObject = msg_send![app, keyWindow];
+        let first: *mut AnyObject = msg_send![window, firstResponder];
+        let Some(first) = first.as_ref() else { return false };
+        let toolbar = objc2::runtime::AnyClass::get(c"WryWebView");
+        if toolbar.is_none_or(|toolbar| msg_send![first, isKindOfClass: toolbar]) {
+            return false;
+        }
+        let none: *mut AnyObject = std::ptr::null_mut();
+        msg_send![app, sendAction: action, to: none, from: none]
+    }
+}
+
 #[cfg(target_os = "macos")]
 objc2::define_class!(
     // SAFETY: NSObject has no rules for its subclasses, and this one has no Drop.
@@ -160,18 +190,30 @@ mod tests {
 
     #[test]
     fn every_menu_item_has_its_own_shortcut_and_reaches_its_own_action() {
-        let items: Vec<&Item> = [std::slice::from_ref(&QUIT), FILE, UNDO, FIND, VIEW, TABS]
-            .into_iter()
-            .flatten()
-            .collect();
-        for item in &items {
-            assert_eq!(find(&accelerator(item)), Some((item.1, item.2)), "{}", item.0);
+        let mut used = std::collections::HashSet::new();
+        let items = [std::slice::from_ref(&QUIT), FILE, UNDO, FIND, VIEW, TABS];
+        for item in items.into_iter().flatten() {
+            let id = accelerator(item);
+            assert_eq!(find(&id), Some((item.1, item.2)), "{}", item.0);
             #[cfg(target_os = "macos")]
-            assert!(accelerator(item).parse::<KeyAccelerator>().is_ok(), "{}", item.0);
+            assert!(id.parse::<KeyAccelerator>().is_ok(), "{}", item.0);
+            assert!(used.insert(id), "Duplicate shortcut for {}", item.0);
         }
-        // Cut, Copy, Paste, Select All and Minimise keep the keys every Mac app uses.
         assert_eq!(find("cmd+y"), Some(("y", false)));
-        for taken in ["cmd+x", "cmd+c", "cmd+v", "cmd+a", "cmd+m", "cmd+h"] {
+        assert_eq!(find("cmd+shift+n"), Some(("n", true)));
+        assert_eq!(find("ctrl+Tab"), Some(("Tab", false)));
+        assert_eq!(find("ctrl+shift+Tab"), Some(("Tab", true)));
+        // Leave editing, Minimise, Hide and the app switcher to macOS.
+        for taken in [
+            "cmd+x",
+            "cmd+c",
+            "cmd+v",
+            "cmd+a",
+            "cmd+m",
+            "cmd+h",
+            "cmd+Tab",
+            "cmd+shift+Tab",
+        ] {
             assert_eq!(find(taken), None);
         }
     }

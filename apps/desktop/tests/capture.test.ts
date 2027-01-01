@@ -167,6 +167,10 @@ function store(most = 1000) {
         _info: { durationMs?: number; width?: number; height?: number; label?: string; bookmarks?: number[] },
       ) => {},
     ),
+    note: vi.fn(async (_take: string, _kind: string, _body: unknown) => null),
+    notes: vi.fn(async (_take: string, _kind: string): Promise<unknown> => null),
+    picture: vi.fn(async (take: string) => picture(`${take}.png`, `picture-${take}`)),
+    forgetWords: vi.fn(async () => 0),
   };
   return sink satisfies Sink;
 }
@@ -186,6 +190,41 @@ afterEach(() => {
   tabs.splice(0);
   unsaved.clear();
 });
+
+function watchable() {
+  const video = document.createElement('video');
+  video.play = vi.fn(async () => undefined);
+  Object.defineProperties(video, {
+    srcObject: { value: null, writable: true },
+    readyState: { value: 2 },
+    videoWidth: { value: 400, writable: true },
+    videoHeight: { value: 200, writable: true },
+  });
+  const context = { fillStyle: '', fillRect: vi.fn(), drawImage: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => context as never);
+  const oldCapture = HTMLCanvasElement.prototype.captureStream;
+  const capture = vi.fn(() => new Stream([new Track('video')]) as unknown as MediaStream);
+  HTMLCanvasElement.prototype.captureStream = capture;
+  const ticks: { onmessage: (() => void) | null; postMessage: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }[] =
+    [];
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage: (() => void) | null = null;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        ticks.push(this);
+      }
+    },
+  );
+  const cleanup = () => {
+    HTMLCanvasElement.prototype.captureStream = oldCapture;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  };
+  return { video, ticks, capture, cleanup };
+}
 
 describe('what the web view offers', () => {
   it('keeps each control unavailable with a reason when its part is missing', () => {
@@ -560,11 +599,12 @@ describe('an area of the screen', () => {
       return context as never;
     });
     HTMLCanvasElement.prototype.captureStream = () => new Stream([track]) as unknown as MediaStream;
-    const ticks: { onmessage: (() => void) | null; terminate: () => void }[] = [];
+    const ticks: { onmessage: (() => void) | null; postMessage: ReturnType<typeof vi.fn>; terminate: () => void }[] = [];
     vi.stubGlobal(
       'Worker',
       class {
         onmessage: (() => void) | null = null;
+        postMessage = vi.fn();
         terminate = vi.fn();
         constructor() {
           ticks.push(this);
@@ -573,6 +613,7 @@ describe('an area of the screen', () => {
     );
     const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, video);
     const part = screen.cut({ x: 11, y: 20, w: 101, h: 51 });
+    expect(ticks[0]!.postMessage).toHaveBeenCalledWith(30);
     expect([made!.width, made!.height]).toEqual([100, 50]);
     const before = drawn.length;
     await vi.advanceTimersByTimeAsync(1000);
@@ -588,6 +629,40 @@ describe('an area of the screen', () => {
     expect(track.readyState).toBe('ended');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('a framed recording never uses a timer of the page', async () => {
+    const w = watchable();
+    const interval = vi.spyOn(window, 'setInterval');
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const part = screen.frame!({ width: 320, height: 180, fps: 24, fit: 'fit' });
+    expect(interval).not.toHaveBeenCalled();
+    expect(w.ticks[0]!.postMessage).toHaveBeenCalledWith(24);
+    part.close();
+    w.cleanup();
+  });
+
+  it('a chosen rate of 60 reaches the worker', async () => {
+    const w = watchable();
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const framed = screen.frame!({ width: 320, height: 180, fps: 60, fit: 'fit' });
+    expect(w.ticks[0]!.postMessage).toHaveBeenCalledWith(60);
+    expect(w.capture).toHaveBeenCalledWith(60);
+    const cut = screen.cut({ x: 0, y: 0, w: 100, h: 100 }, 60);
+    expect(w.ticks[1]!.postMessage).toHaveBeenCalledWith(60);
+    expect(w.capture).toHaveBeenCalledWith(60);
+    framed.close();
+    cut.close();
+    w.cleanup();
+  });
+
+  it('closing ends the worker', async () => {
+    const w = watchable();
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const part = screen.frame!({ width: 320, height: 180, fps: 30, fit: 'fit' });
+    part.close();
+    expect(w.ticks[0]!.terminate).toHaveBeenCalled();
+    w.cleanup();
   });
 });
 
@@ -706,6 +781,9 @@ describe('the page', () => {
     // The stand-in stream is not a real one, which the test browser would refuse.
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, writable: true, value: null });
     settings.ocrLanguages = ['eng'];
+    settings.capture.searchText = false;
+    settings.capture.storeTitles = true;
+    settings.capture.cleanAfterDays = 0;
     bridge.call.mockReset().mockImplementation(async (name: string) => {
       if (name === 'pickFiles') return [picture('photo.png')];
       if (name === 'open') return { session: 's1', info: { type: 'image' }, warnings: [] };
@@ -871,6 +949,141 @@ describe('the page', () => {
     await settle();
     await button(w, 'Make a GIF').trigger('click');
     expect(tabs.at(-1)).toMatchObject({ tool: 'convert-video', values: { format: 'gif' } });
+  });
+
+  it('starts and stops recording from the shortcut while the tab is not in front', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('recording');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('done');
+    w.unmount();
+  });
+
+  it('stops a paused recording from the shortcut', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    await at(w, 'record-pause').trigger('click');
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('paused');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('done');
+    w.unmount();
+  });
+
+  it('cancels a recording countdown from the shortcut', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    await at(w, 'record-countdown').setValue('3');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('countdown');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('idle');
+    expect(Recorder.made).toHaveLength(0);
+    expect(sink.start).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it('keeps a recording alive when its view closes', async () => {
+    const { host } = world(),
+      sink = store();
+    const first = page(host, sink);
+    await go(first, 'Record video');
+    await at(first, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(first, 'recording-state').attributes('data-phase')).toBe('recording');
+    first.unmount();
+    expect(dispatchCaptureAction('pause')).toBe(true);
+    await settle();
+    expect(dispatchCaptureAction('resume')).toBe(true);
+    await settle();
+    const again = page(host, sink);
+    await settle();
+    await go(again, 'Record video');
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(again, 'record-stop').trigger('click');
+    await settle();
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(sink.keep).toHaveBeenCalledWith('take1');
+    expect(again.find('video').attributes('src')).toBe('/ffmedia/take1');
+    await at(again, 'save-recording').trigger('click');
+    await settle();
+    expect(sink.saved).toEqual(['take1']);
+    again.unmount();
+  });
+
+  it('shows the same recording in two views', async () => {
+    const { host } = world(),
+      sink = store();
+    const a = page(host, sink),
+      b = page(host, sink);
+    await settle();
+    await go(a, 'Record video');
+    await go(b, 'Record video');
+    await at(a, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('recording');
+    expect(at(b, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(b, 'record-pause').trigger('click');
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('paused');
+    await at(a, 'record-resume').trigger('click');
+    await settle();
+    expect(at(b, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(b, 'record-stop').trigger('click');
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(a.find('video').attributes('src')).toBe('/ffmedia/take1');
+    expect(b.find('video').attributes('src')).toBe('/ffmedia/take1');
+    expect(sink.meta).toHaveBeenCalledTimes(1);
+    a.unmount();
+    b.unmount();
+  });
+
+  it('keeps a finished take when its view was closed before stopping', async () => {
+    const { host } = world(),
+      sink = store();
+    const first = page(host, sink);
+    await go(first, 'Record video');
+    await at(first, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    first.unmount();
+    expect(dispatchCaptureAction('stop')).toBe(true);
+    await settle();
+    expect(sink.keep).toHaveBeenCalledWith('take1');
+    const again = page(host, sink);
+    await settle();
+    await go(again, 'Record video');
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(again.find('video').attributes('src')).toBe('/ffmedia/take1');
+    await at(again, 'save-recording').trigger('click');
+    await settle();
+    expect(sink.saved).toEqual(['take1']);
+    again.unmount();
   });
 
   it('never applies a delayed save to a later recording', async () => {
@@ -1268,6 +1481,609 @@ describe('the page', () => {
     expect(row.text()).toContain('partial');
     w.unmount();
     expect(sink.drop).not.toHaveBeenCalledWith('take-partial-1');
+  });
+
+  it('offers the Notes-style page with library filters, favourites and tags', async () => {
+    const w = page(world().host);
+    await settle();
+    expect(w.find('[data-studio=capture]').exists()).toBe(true);
+    expect(w.findAll('.studio-head .titles button[data-title]').map((b) => b.text())).toEqual([
+      'File',
+      'Edit',
+      'Capture',
+      'Record',
+      'View',
+    ]);
+    expect(w.text()).toContain('New capture');
+    for (const name of ['All', 'Pictures', 'Videos', 'Scrolling', 'Favourites', 'Unsaved'])
+      expect(w.findAll('.capture-places button').some((b) => b.text().startsWith(name))).toBe(true);
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).toEqual(
+      expect.arrayContaining(['Area', 'Window', 'Screen', 'Scrolling', 'Text', 'Colour', 'Record']),
+    );
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).not.toContain('Guide');
+
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    await go(w, 'Screenshot');
+    await settle();
+    const item = at(w, 'take-take1');
+    expect(item.exists()).toBe(true);
+    await item.find('.pick').trigger('click');
+    await settle();
+    await w.find('[aria-label="Add to favourites"]').trigger('click');
+    await settle();
+    await w
+      .findAll('.capture-places button')
+      .find((b) => b.text().startsWith('Favourites'))!
+      .trigger('click');
+    await settle();
+    expect(at(w, 'take-take1').exists()).toBe(true);
+
+    await at(w, 'take-take1').find('.pick').trigger('click');
+    await settle();
+    await w.find('input[aria-label="Add a tag to this capture"]').setValue('work');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Add')!
+      .trigger('click');
+    await settle();
+    await w
+      .findAll('.capture-places button')
+      .find((b) => b.text().startsWith('work'))!
+      .trigger('click');
+    await settle();
+    expect(at(w, 'take-take1').exists()).toBe(true);
+
+    await at(w, 'take-take1').find('.pick').trigger('click');
+    await settle();
+    await w.find('[aria-label="Remove from favourites"]').trigger('click');
+    await w.find('[aria-label="Remove tag work"]').trigger('click');
+    await settle();
+  });
+
+  it('draws only the tiles on the screen when there are a thousand takes', async () => {
+    const entries: TakeEntry[] = Array.from({ length: 1000 }, (_, i) => ({
+      take: `t${i}`,
+      kind: i === 0 ? 'recording' : 'screenshot',
+      made: 'png',
+      status: 'unsaved',
+      createdAt: 1000 - i,
+      bytes: 128,
+      segments: 1,
+      durationMs: i === 0 ? 62_000 : 0,
+      width: 160,
+      height: 90,
+      label: `Shot ${i}`,
+      preview: true,
+    }));
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    const w = page(world().host, sink);
+    await settle();
+    const tiles = w.findAll('.tray-item');
+    expect(tiles.length).toBeGreaterThan(0);
+    expect(tiles.length).toBeLessThan(100);
+    expect(at(w, 'take-t0').text()).toContain('01:02');
+    // Scrolling far keeps only the tiles in view.
+    const pane = w.find('.pane');
+    (pane.element as HTMLElement).scrollTop = 40 * 156;
+    await pane.trigger('scroll');
+    await settle();
+    expect(w.findAll('.tray-item').length).toBeLessThan(100);
+    expect(w.findAll('.tray-item').some((t) => t.attributes('data-testid') !== 'take-t0')).toBe(true);
+    w.unmount();
+  });
+
+  it('gives an old take a preview one at a time and only while the page is visible', async () => {
+    const old = (take: string): TakeEntry => ({
+      take,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'unsaved',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: take,
+      preview: false,
+    });
+    const entries = [old('old1'), old('old2')];
+    let resolveFirst!: () => void;
+    const asked: string[] = [];
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(
+        (take: string) =>
+          new Promise<void>((ok) => {
+            asked.push(take);
+            if (take === 'old1') resolveFirst = ok;
+            else ok();
+          }),
+      ),
+    };
+    const own = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let visible = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visible });
+    const w = page(world().host, sink);
+    await settle();
+    expect(asked).toEqual([]);
+    visible = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(asked).toEqual(['old1']);
+    resolveFirst();
+    await settle();
+    expect(asked).toEqual(['old1', 'old2']);
+    expect(at(w, 'take-old1').find('img').attributes('src')).toBe('/ffmedia/take/old1/preview');
+    expect(at(w, 'take-old2').find('img').attributes('src')).toBe('/ffmedia/take/old2/preview');
+    if (own) Object.defineProperty(document, 'visibilityState', own);
+    else delete (document as unknown as { visibilityState?: string }).visibilityState;
+    w.unmount();
+  });
+
+  it('shows a plain sign for a damaged preview and repairs it', async () => {
+    const entry: TakeEntry = {
+      take: 'old',
+      kind: 'recording',
+      made: 'webm',
+      status: 'unsaved',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 4000,
+      width: 320,
+      height: 180,
+      label: 'Kept recording',
+      preview: true,
+    };
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => [entry]),
+      preview: vi.fn(async () => undefined),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    const tile = at(w, 'take-old');
+    await tile.find('img').trigger('error');
+    await settle();
+    expect(tile.find('img').exists()).toBe(false);
+    expect(tile.find('.mark.damaged').exists()).toBe(true);
+    const repair = tile.findAll('button').find((b) => b.text() === 'Repair');
+    expect(repair).toBeDefined();
+    await repair!.trigger('click');
+    await settle();
+    expect(sink.preview).toHaveBeenCalledWith('old');
+    expect(tile.find('.mark.damaged').exists()).toBe(false);
+    expect(tile.find('img').attributes('src')).toBe('/ffmedia/take/old/preview');
+    w.unmount();
+  });
+
+  it('moves with arrow keys, opens with Enter, discards with Delete and picks several', async () => {
+    const old = (take: string): TakeEntry => ({
+      take,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'recoverable',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: take,
+      preview: true,
+    });
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => [old('k0'), old('k1'), old('k2')]),
+      preview: vi.fn(async () => undefined),
+      recover: vi.fn(async (take: string) => ({ take, file: picture('picture.png', take) })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-k0').find('.pick').trigger('keydown', { key: 'ArrowRight' });
+    await settle();
+    expect(at(w, 'take-k1').find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k0').find('.pick').trigger('click', { ctrlKey: true });
+    await settle();
+    expect(at(w, 'take-k0').find('.pick').attributes('aria-pressed')).toBe('true');
+    expect(at(w, 'take-k1').find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k2').find('.pick').trigger('click', { shiftKey: true });
+    await settle();
+    for (const take of ['k0', 'k1', 'k2']) expect(at(w, `take-${take}`).find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k1').find('.pick').trigger('keydown', { key: 'Enter' });
+    await settle();
+    expect(sink.recover).toHaveBeenCalledWith('k1');
+    await at(w, 'take-k2').find('.pick').trigger('keydown', { key: 'Delete' });
+    await settle();
+    expect(w.text()).toContain('Discard this capture?');
+    w.unmount();
+  });
+
+  it('hides tools this system cannot do yet', async () => {
+    const w = page({ ...world().host, devices: undefined, Recorder: undefined });
+    await settle();
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).toEqual(['Text', 'Colour']);
+  });
+
+  it('shows the recording sound meter and recording time', async () => {
+    const w = page(world().host);
+    await go(w, 'Record video');
+    await at(w, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(w, 'recording-meter').find('[role=meter]').exists()).toBe(true);
+    expect(at(w, 'recording-timer').text()).toMatch(/^\d\d:\d\d$/);
+  });
+  it('keeps title, tags and favourite in details.json and searches by title, tag, kind and date', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'named',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 160,
+        height: 90,
+        label: 'Screenshot (area)',
+        preview: true,
+      },
+      {
+        take: 'other',
+        kind: 'recording',
+        made: 'webm',
+        status: 'saved',
+        createdAt: 1767312000,
+        bytes: 256,
+        segments: 1,
+        durationMs: 4000,
+        width: 320,
+        height: 180,
+        label: 'Screen recording',
+        preview: true,
+      },
+    ];
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-named').find('.pick').trigger('click');
+    await settle();
+    await w.find('input[aria-label="Title for this capture"]').setValue('Quarterly invoice');
+    await w.find('input[aria-label="Title for this capture"]').trigger('change');
+    await w.find('[aria-label="Add to favourites"]').trigger('click');
+    await w.find('input[aria-label="Add a tag to this capture"]').setValue('work');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Add')!
+      .trigger('click');
+    await settle();
+
+    const details = sink.note.mock.calls.filter((call) => call[1] === 'details').at(-1)?.[2] as Record<string, unknown>;
+    expect(details).toMatchObject({ version: 1, title: 'Quarterly invoice', tags: ['work'], favourite: true });
+    expect(entries[0]!.title).toBe('Quarterly invoice');
+
+    const search = w.find('input[aria-label="Search captures"]');
+    for (const [query, expected] of [
+      ['invoice', ['take-named']],
+      ['work', ['take-named']],
+      ['recording', ['take-other']],
+      ['picture', ['take-named']],
+      ['2026-01-01', ['take-named']],
+      ['2026-01-02', ['take-other']],
+    ] as const) {
+      await search.setValue(query);
+      await settle();
+      const shown = w.findAll('.tray-item').map((tile) => tile.attributes('data-testid'));
+      expect(shown).toEqual(expected);
+    }
+    w.unmount();
+  });
+
+  it('finds a word in a made-up picture and reads pictures one at a time', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'shot-a',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Screenshot (area)',
+        preview: true,
+        words: false,
+      },
+      {
+        take: 'shot-b',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225601,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Screenshot (area)',
+        preview: true,
+        words: false,
+      },
+    ];
+    let release!: (page: unknown) => void;
+    const calls: string[] = [];
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    bridge.call.mockImplementation(async (name: string, arg?: unknown) => {
+      if (name === 'setSettings') return null;
+      if (name === 'recognise') {
+        const handle = (arg as { handle?: string })?.handle ?? '';
+        calls.push(handle);
+        if (handle === 'picture-shot-a') {
+          return new Promise((ok) => (release = ok));
+        }
+        return { words: [{ text: 'receipt', block: 0, line: 0, space: true, confidence: 0.99 }] };
+      }
+      return null;
+    });
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    const ours = () => calls.filter((handle) => handle.startsWith('picture-'));
+    expect(ours()).toEqual(['picture-shot-a']);
+    release({ words: [{ text: 'invoice', block: 0, line: 0, space: true, confidence: 0.99 }] });
+    await settle();
+    await settle();
+    expect(ours()).toEqual(['picture-shot-a', 'picture-shot-b']);
+    expect(sink.note).toHaveBeenCalledWith(
+      'shot-a',
+      'words',
+      expect.objectContaining({ words: [expect.objectContaining({ text: 'invoice' })] }),
+    );
+
+    const search = w.find('input[aria-label="Search captures"]');
+    await search.setValue('invoice');
+    await settle();
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-shot-a']);
+    await search.setValue('receipt');
+    await settle();
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-shot-b']);
+    w.unmount();
+  });
+
+  it('offers to delete every stored words file when search text is turned off', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'shot-a',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Shot',
+        preview: true,
+        words: true,
+      },
+    ];
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(async () => {}),
+      notes: vi.fn(async () => ({ words: [{ text: 'stored word' }] })),
+    };
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    await w.find('.studio-head .titles button[data-title="View"]').trigger('click');
+    const item = w.findAll('[role="menuitem"], .menu button, button').find((b) => b.text().includes('Search text in pictures'));
+    expect(item).toBeDefined();
+    await item!.trigger('click');
+    await settle();
+    expect(w.text()).toContain('Delete stored words?');
+    await at(w, 'delete-words').trigger('click');
+    await settle();
+    expect(sink.forgetWords).toHaveBeenCalledTimes(1);
+    expect(settings.capture.searchText).toBe(false);
+    expect(w.text()).not.toContain('Delete stored words?');
+    w.unmount();
+  });
+
+  it('keeps search responsive with a thousand takes while it reads stored words', async () => {
+    const entries: TakeEntry[] = Array.from({ length: 1000 }, (_, i) => ({
+      take: `t${i}`,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'saved',
+      createdAt: 1767225600 + i,
+      bytes: 64,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: `Shot ${i}`,
+      title: i === 750 ? 'Needle in a haystack' : `Capture ${i}`,
+      tags: i === 750 ? ['urgent'] : [],
+      favourite: false,
+      preview: true,
+      words: true,
+    }));
+    let pending = 0;
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(async () => {}),
+      notes: vi.fn(
+        () =>
+          new Promise<unknown>((ok) => {
+            pending++;
+            if (pending === 1) setTimeout(() => ok({ words: [{ text: 'slow' }] }), 0);
+          }),
+      ),
+    };
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    const search = w.find('input[aria-label="Search captures"]');
+    const started = performance.now();
+    await search.setValue('needle');
+    const elapsed = performance.now() - started;
+    await settle();
+    expect(elapsed).toBeLessThan(250);
+    expect((search.element as HTMLInputElement).value).toBe('needle');
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-t750']);
+    w.unmount();
+  });
+
+  it('stores a window title only when that setting is on', async () => {
+    const shared = new Stream([new Track('video')]);
+    Object.defineProperty(shared.getTracks()[0]!, 'label', { value: 'Tax return - Window' });
+    const host = { ...world().host, devices: { getDisplayMedia: vi.fn(async () => shared as unknown as MediaStream) } };
+    const withTitle = store();
+    const w1 = page(host, withTitle);
+    await settle();
+    await w1
+      .findAll('.tool-row .tool')
+      .find((b) => b.attributes('aria-label') === 'Window')!
+      .trigger('click');
+    await settle();
+    await at(w1, 'take-picture').trigger('click');
+    await settle();
+    expect(
+      withTitle.note.mock.calls.some((c) => c[1] === 'details' && (c[2] as { title?: string }).title === 'Tax return - Window'),
+    ).toBe(true);
+    w1.unmount();
+
+    const sharedAgain = new Stream([new Track('video')]);
+    Object.defineProperty(sharedAgain.getTracks()[0]!, 'label', { value: 'Tax return - Window' });
+    const host2 = { ...world().host, devices: { getDisplayMedia: vi.fn(async () => sharedAgain as unknown as MediaStream) } };
+    settings.capture.storeTitles = false;
+    const withoutTitle = store();
+    const w2 = page(host2, withoutTitle);
+    await settle();
+    await w2
+      .findAll('.tool-row .tool')
+      .find((b) => b.attributes('aria-label') === 'Window')!
+      .trigger('click');
+    await settle();
+    await at(w2, 'take-picture').trigger('click');
+    await settle();
+    expect(
+      withoutTitle.note.mock.calls.some(
+        (c) => c[1] === 'details' && (c[2] as { title?: string }).title === 'Tax return - Window',
+      ),
+    ).toBe(false);
+    w2.unmount();
+  });
+
+  it('shows the space captures use in the status bar', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      status: vi.fn(async () => ({
+        freeBytes: 100_000,
+        spareBytes: 200,
+        segmentLimit: 512,
+        takesCount: 2,
+        unsavedCount: 0,
+        usedBytes: 123_456,
+      })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    expect(at(w, 'space-used').text()).toBe('123 KB used');
+    w.unmount();
+  });
+
+  it('shows what clean-up will remove before the first clean-up and saves the age', async () => {
+    const plan = { items: [{ take: 'old', title: 'Old report', kind: 'screenshot', bytes: 2048 }], count: 1, bytes: 2048 };
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      cleanPreview: vi.fn(async () => plan),
+      clean: vi.fn(async () => ({ ...plan, removed: 1 })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    await w.find('.studio-head .titles button[data-title="View"]').trigger('click');
+    const group = w.findAll('button').find((b) => b.text().includes('Clean up captures after'));
+    expect(group).toBeDefined();
+    await group!.trigger('click');
+    const seven = w.findAll('button').find((b) => b.text() === '7 days');
+    expect(seven).toBeDefined();
+    await seven!.trigger('click');
+    await settle();
+    expect(sink.cleanPreview).toHaveBeenCalledWith(7);
+    expect(w.text()).toContain('Remove old captures?');
+    expect(w.text()).toContain('Old report');
+    expect(settings.capture.cleanAfterDays).toBe(0);
+    await at(w, 'confirm-cleanup').trigger('click');
+    await settle();
+    expect(sink.clean).toHaveBeenCalledWith(7);
+    expect(settings.capture.cleanAfterDays).toBe(7);
+    expect(w.text()).not.toContain('Remove old captures?');
+    w.unmount();
+  });
+
+  it('offers undo for ten seconds after a discard and restores the capture', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      restore: vi.fn(async () => undefined),
+      purgeDiscarded: vi.fn(async () => 1),
+    };
+    sink.keep.mockResolvedValue(picture('Screen picture.png', 'shot'));
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    await at(w, 'discard-picture').trigger('click');
+    await settle();
+    expect(sink.drop).toHaveBeenCalledWith('take1');
+    expect(at(w, 'undo-discard').exists()).toBe(true);
+    await at(w, 'undo-discard').find('button').trigger('click');
+    await settle();
+    expect(sink.restore).toHaveBeenCalledWith('take1');
+    expect(at(w, 'undo-discard').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it('removes a discarded capture after the ten second undo window', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      purgeDiscarded: vi.fn(async () => 1),
+    };
+    sink.keep.mockResolvedValue(picture('Screen picture.png', 'shot'));
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    vi.useFakeTimers();
+    await at(w, 'discard-picture').trigger('click');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(at(w, 'undo-discard').exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sink.purgeDiscarded).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(sink.purgeDiscarded).toHaveBeenCalledTimes(1);
+    expect(at(w, 'undo-discard').exists()).toBe(false);
+    vi.useRealTimers();
+    w.unmount();
   });
 });
 

@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
+import { settings } from '@/lib/store';
+import DuplicateReview from '@/components/system-care/storage/DuplicateReview.vue';
 import StoragePanel from '@/components/system-care/storage/StoragePanel.vue';
 import type { SystemCareContext, SystemCareSnapshot } from '@/lib/system-care/contract';
 import {
@@ -284,11 +286,11 @@ describe('Storage content checks', () => {
     panel.unmount();
   });
 
-  it('cancels the right request and ignores late replies on stop, hiding or refresh', async () => {
+  it('cancels the right request and ignores late replies on stop, refresh or leaving the task', async () => {
     const panel = mount(StoragePanel, { props: { context: context() } });
     await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-copies]').trigger('click');
-    for (const reason of ['stop', 'hide', 'refresh', 'back']) {
+    for (const reason of ['stop', 'refresh', 'back']) {
       await panel.setProps({ context: context() });
       let finish!: (result: CareDuplicates) => void;
       read.mockResolvedValue(null).mockReturnValueOnce(
@@ -302,7 +304,6 @@ describe('Storage content checks', () => {
       expect(args).toEqual({ id: expect.any(String), grant: 'a', recursive: false, photos: false });
       if (reason === 'stop') await panel.get('[data-testid="sc-stop-duplicates"]').trigger('click');
       else if (reason === 'back') await panel.get('[data-testid=sc-task-back]').trigger('click');
-      else if (reason === 'hide') await panel.setProps({ context: { ...context(), visible: false } });
       else await panel.setProps({ context: context(folder, 2) });
       expect(read).toHaveBeenLastCalledWith('cancelSystemCare', { id: args.id });
       finish(matches);
@@ -310,6 +311,108 @@ describe('Storage content checks', () => {
       expect(panel.text()).not.toContain('Archive');
     }
     panel.unmount();
+  });
+
+  it('goes on with the next part of a large library and keeps the last one when that is stopped', async () => {
+    const panel = mount(DuplicateReview, { props: { context: context() } });
+    read.mockResolvedValueOnce({ ...matches, next: 5000 });
+    await panel.get('[data-testid="sc-compare"]').trigger('click');
+    await flushPromises();
+    expect(panel.text()).toContain('Part 1');
+    read.mockResolvedValue(null).mockReturnValueOnce(new Promise(() => {}));
+    await panel.get('[data-testid="sc-next-part"]').trigger('click');
+    expect(read).toHaveBeenLastCalledWith('careDuplicates', {
+      id: expect.any(String),
+      grant: 'a',
+      recursive: false,
+      photos: false,
+      from: 5000,
+    });
+    await panel.get('[data-testid="sc-stop-duplicates"]').trigger('click');
+    expect(panel.text()).toContain('Archive');
+    expect(panel.text()).toContain('Part 1');
+    read.mockResolvedValueOnce({ ...matches, groups: 0, exact: [] });
+    // Moving these copies reads the folder again. The list is old then, but the way to the next part stays.
+    await panel.setProps({ context: context(folder, 2) });
+    expect(panel.text()).not.toContain('Archive');
+    await panel.get('[data-testid="sc-next-part"]').trigger('click');
+    await flushPromises();
+    expect(read).toHaveBeenLastCalledWith('careDuplicates', expect.objectContaining({ from: 5000 }));
+    expect(panel.text()).toContain('Part 2 · No exact matches');
+    expect(panel.text()).not.toContain('Archive');
+    expect(panel.find('[data-testid="sc-next-part"]').exists()).toBe(false);
+    panel.unmount();
+  });
+
+  it('finishes a comparison while another tab is in front and keeps the result, the choice and covered pictures', async () => {
+    const shown = { ...context(), recursive: true };
+    const hidden = { ...shown, visible: false };
+    const panel = mount(DuplicateReview, { props: { context: shown } });
+    await panel.get('[data-testid="sc-photos"]').setValue(true);
+    let finish!: (result: CareDuplicates) => void;
+    read.mockResolvedValue(null).mockReturnValueOnce(new Promise<CareDuplicates>((resolve) => (finish = resolve)));
+    await panel.get('[data-testid="sc-compare"]').trigger('click');
+    await panel.setProps({ context: hidden });
+    finish(matches);
+    await flushPromises();
+    expect(read).toHaveBeenCalledOnce();
+    expect(panel.text()).not.toContain('Archive');
+    await panel.setProps({ context: shown });
+    expect(panel.text()).toContain('Archive');
+    await panel.get('input[type="range"]').setValue(9);
+    await panel
+      .findAll('label')
+      .find((label) => label.text() === 'Blur previews')!
+      .get('input')
+      .setValue(false);
+    await panel.setProps({ context: hidden });
+    await panel.setProps({ context: shown });
+    expect(panel.findAll('.blurred img')).toHaveLength(2);
+    expect(panel.get<HTMLInputElement>('input[type="range"]').element.value).toBe('9');
+    // A reading of the folder replaces the files that the result speaks about.
+    await panel.setProps({ context: { ...shown, revision: 2 } });
+    expect(panel.text()).not.toContain('Archive');
+    panel.unmount();
+  });
+
+  it('says that a comparison waits and keeps one of the allowed folders until access is withdrawn', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const before = settings.careFolderChoice;
+    settings.careFolderChoice = true;
+    const panel = mount(DuplicateReview, { props: { context: { ...context(), folder: null } } });
+    try {
+      let waiting = true;
+      let finish!: (result: CareDuplicates) => void;
+      read.mockImplementation(async (name: string) =>
+        name === 'careHomeDuplicates'
+          ? new Promise((resolve) => (finish = resolve))
+          : name === 'careScanProgress'
+            ? { files: 0, directories: 0, skipped: 0, logical: 0, paused: false, ...(waiting ? { waiting } : {}) }
+            : null,
+      );
+      const asked = () => read.mock.calls.filter(([name]) => name === 'careScanProgress').length;
+      await panel.get('[data-testid="sc-compare-home"]').trigger('click');
+      await vi.advanceTimersByTimeAsync(450);
+      expect(panel.text()).toContain('Waiting for other checks to finish');
+      waiting = false;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(panel.text()).toContain('Comparing files locally');
+      const count = asked();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(asked()).toBe(count);
+      // Refreshing the overview says nothing about these folders.
+      await panel.setProps({ context: { ...context(), folder: null, revision: 2 } });
+      finish(matches);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(panel.text()).toContain('Archive');
+      settings.careFolderChoice = false;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(panel.text()).not.toContain('Archive');
+    } finally {
+      panel.unmount();
+      settings.careFolderChoice = before;
+      vi.useRealTimers();
+    }
   });
 
   it('does not disclose a failure path or start when hidden', async () => {

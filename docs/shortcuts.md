@@ -87,27 +87,33 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
-Public releases after 1.3.1 disable Browser on every system. The table covers [Browser in 1.3.0 and 1.3.1](help.md#browser-and-writing-assistant) and compatible local trials on Linux and Windows.
+Turn on [Browser](help.md#browser-and-writing-assistant) in **Settings → Manage Features** to use these shortcuts.
 
-These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
+These shortcuts apply only while the separate **QuireHut Browser** window has focus. They also work while a website has the keyboard. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and Ctrl+H for **Markdown: replace**.
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
-| Focus address bar | ⌘L | Ctrl+L |
+| Go to the address bar | ⌘L | Ctrl+L |
 | New tab | ⌘T | Ctrl+T |
-| New private tab | ⌘⇧P | Ctrl+Shift+P |
+| New private tab | ⌘⇧N | Ctrl+Shift+N or Ctrl+Shift+P |
 | Close current tab | ⌘W | Ctrl+W |
 | Reopen closed tab | ⌘⇧T | Ctrl+Shift+T |
 | Switch to tab 1–8 / last tab | ⌘1–⌘8 / ⌘9 | Ctrl+1–Ctrl+8 / Ctrl+9 |
 | Next / previous tab | Ctrl+Tab / Ctrl+⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Move focus across tabs | ← / → / Home / End | ← / → / Home / End |
-| Reload page | ⌘R | Ctrl+R |
-| Find in page (or filter tabs/library) | ⌘F | Ctrl+F |
+| Back / forward | ⌘[ / ⌘] | Alt+← / Alt+→ |
+| Reload page | ⌘R | Ctrl+R or F5 |
+| Reload everything afresh | ⌘⇧R | Ctrl+Shift+R |
+| Find in page (or filter tabs and bookmarks) | ⌘F | Ctrl+F |
+| Next / previous match | ⌘G / ⌘⇧G | Ctrl+G / Ctrl+Shift+G |
 | Bookmark page | ⌘D | Ctrl+D |
-| Open Library (bookmarks and history) | ⌘H | Ctrl+H |
+| Open bookmarks and history | ⌘Y | Ctrl+H |
+| Open downloads | ⌘J | Ctrl+J |
+| Print page | ⌘P | Ctrl+P |
 | Open Tabs and resources | ⌘⇧A | Ctrl+Shift+A |
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
+| Move between the toolbar and the page | F6 in the toolbar | F6 / Shift+F6 |
 | Close panel, find bar, or cancel review | Escape | Escape |
 
 ### API Studio {#request-editor}

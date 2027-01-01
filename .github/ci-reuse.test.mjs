@@ -228,19 +228,25 @@ test('a Windows fix in Rust code that every system compiles runs everything agai
   strictEqual(entry(decided, testLinux).reason, `the change can reach every system since ${h1.slice(0, 8)}`);
 });
 
-test('a Linux failure in a workflow of the page followed by a fix of that workflow keeps the Mac, Windows and the lints', () => {
+test('a fix confined to a failed browser flow reruns the browser and keeps the passing native jobs', () => {
   const first = run(10, h1);
   const decided = decide(h2, [[first, jobsOf(first, { [browser]: 'failure' })]], { [h1]: pageWorkflows }, [h2, h1]);
   deepStrictEqual(actions(decided), {
     [lintLinux]: 'reuse',
     [lintWindows]: 'reuse',
-    [testLinux]: 'run',
+    [testLinux]: 'reuse',
     [testMac]: 'reuse',
     [testWindows]: 'reuse',
     [browser]: 'run',
   });
-  // The Linux tests passed before, but the changed workflows can reach them.
-  strictEqual(entry(decided, testLinux).rule, 'page');
+  strictEqual(entry(decided, testLinux).rule, 'flows');
+  strictEqual(entry(decided, testMac).page, false);
+  strictEqual(entry(decided, testWindows).page, false);
+  const mixed = { ...pageWorkflows, files: [...pageWorkflows.files, 'apps/desktop/src/App.vue'] };
+  const wider = decide(h2, [[first, jobsOf(first)]], { [h1]: mixed }, [h2, h1]);
+  strictEqual(entry(wider, testLinux).action, 'run');
+  strictEqual(entry(wider, testMac).page, true);
+  strictEqual(entry(wider, browser).action, 'run');
 });
 
 test('a Mac failure followed by a fix of a Mac check runs only the Mac', () => {
@@ -470,7 +476,7 @@ test('what a change reaches follows the jobs that a pull request with the same f
   deepStrictEqual(rows(documents), all('reuse'));
   deepStrictEqual(rows(everySystem), all('run'));
   deepStrictEqual(rows(pageTests), all('reuse'));
-  deepStrictEqual(rows(pageWorkflows), { ...all('reuse'), [testLinux]: 'run', [browser]: 'run' });
+  deepStrictEqual(rows(pageWorkflows), { ...all('reuse'), [browser]: 'run' });
   deepStrictEqual(rows(macChecks), { ...all('reuse'), [testMac]: 'run' });
   // Rust code that the selection has proven to be the same on every system: Linux tests and both lints run.
   const portable = {
@@ -549,6 +555,7 @@ test('the real selection gives answers that this file reads', () => {
   };
   deepStrictEqual(rows('docs/help.md'), all('reuse'));
   deepStrictEqual(rows('tests/ui/run.mjs'), { ...all('reuse'), [testLinux]: 'run', [browser]: 'run' });
+  deepStrictEqual(rows('tests/ui/flows/notes-share.mjs'), { ...all('reuse'), [browser]: 'run' });
   deepStrictEqual(rows('tests/fixtures/check_mac_install.sh'), { ...all('reuse'), [testMac]: 'run' });
   // Code behind the page that every system compiles, and a file that no longer exists.
   deepStrictEqual(rows('crates/core/src/ops.rs'), all('run'));

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { copyText } from '@/lib/clipboard';
-import { modals, useVisible } from '@/lib/shortcuts';
+import { label as keyLabel, mac, modals, useVisible } from '@/lib/shortcuts';
+import AppIcon from '@/components/AppIcon.vue';
+import type { WorkAction } from '@/components/work/action';
 import {
   AUTO_FIT_COLUMNS,
   AUTO_FIT_ROWS,
@@ -26,6 +28,9 @@ const props = withDefaults(
     freezable?: boolean;
     rows: number;
     columns: number;
+    /** Empty rows and columns after the last ones. They can be selected, but no whole row, column or sheet has them. */
+    roomRows?: number;
+    roomColumns?: number;
     cell: (row: number, column: number) => string;
     // Windowed grids can resolve jumps outside the loaded rows in their worker.
     nextFilled?: (row: number, column: number, direction: string) => Promise<{ row: number; column: number } | undefined>;
@@ -38,11 +43,21 @@ const props = withDefaults(
     zoom?: number;
     /** What lies on the cells. The grid scrolls far enough to reach all of it. */
     floats?: readonly (Spot & { width: number; height: number })[];
-    menu?: readonly { label: string; run: () => void }[];
+    menu?: readonly WorkAction[];
     /** Room that the heading of each row keeps for its `rail`, in pixels. */
     rail?: number;
   }>(),
-  { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0, rail: 0 },
+  {
+    label: 'Table',
+    rowLabel: String,
+    columnLabel: columnName,
+    zoom: 100,
+    frozenRows: 0,
+    frozenColumns: 0,
+    rail: 0,
+    roomRows: 0,
+    roomColumns: 0,
+  },
 );
 const emit = defineEmits<{
   freeze: [rows: number, columns: number];
@@ -62,12 +77,14 @@ const fontSize = computed(() => Math.max(12, Math.round(13 * scale.value)));
 const line = computed(() => Math.max(24, Math.round(28 * scale.value)));
 /** The width of a column that is only there because something lies past the last one. */
 const blank = computed(() => Math.round(120 * scale.value));
+const lastRow = computed(() => props.rows + props.roomRows),
+  lastColumn = computed(() => props.columns + props.roomColumns);
 const deep = computed(() =>
-  Math.max(props.rows, ...(props.floats ?? []).map((f) => f.row + Math.ceil(((f.y + f.height) * scale.value) / line.value))),
+  Math.max(lastRow.value, ...(props.floats ?? []).map((f) => f.row + Math.ceil(((f.y + f.height) * scale.value) / line.value))),
 );
 const vertical = computed(() => {
   const all = rowWindow(deep.value, line.value, height.value, top.value, props.frozenRows);
-  return { ...all, rows: all.rows.filter((r) => r <= props.rows) };
+  return { ...all, rows: all.rows.filter((r) => r <= lastRow.value) };
 });
 const sizes = ref<Record<number, number>>({});
 let measureCtx: CanvasRenderingContext2D | null | undefined;
@@ -112,8 +129,8 @@ const autoWidths = computed(() => {
   return result;
 });
 const edges = computed(() => {
-  const offsets = [props.rail + Math.max(52, Math.ceil(String(props.rows).length * fontSize.value * 0.68) + 16)];
-  for (let c = 1; c <= props.columns; c++) {
+  const offsets = [props.rail + Math.max(52, Math.ceil(String(lastRow.value).length * fontSize.value * 0.68) + 16)];
+  for (let c = 1; c <= lastColumn.value; c++) {
     const fileWidth = props.widths?.[c - 1];
     const base = fileWidth != null && Number.isFinite(fileWidth) && fileWidth > 0 ? fileWidth : (autoWidths.value[c - 1] ?? 120);
     const initial = base * scale.value;
@@ -122,12 +139,12 @@ const edges = computed(() => {
   return offsets;
 });
 const start = (c: number) => {
-  const past = c - 1 - props.columns;
-  return c < 1 ? 0 : past > 0 ? edges.value[props.columns]! + past * blank.value : edges.value[c - 1]!;
+  const past = c - 1 - lastColumn.value;
+  return c < 1 ? 0 : past > 0 ? edges.value[lastColumn.value]! + past * blank.value : edges.value[c - 1]!;
 };
 const fullWidth = computed(() =>
   Math.max(
-    edges.value[props.columns]!,
+    edges.value[lastColumn.value]!,
     ...(props.floats ?? []).map((f) => Math.round(start(f.column) + (f.x + f.width) * scale.value) + 16),
   ),
 );
@@ -137,7 +154,7 @@ const horizontal = computed(() => {
   const fixed = Math.min(props.columns, clamp(props.frozenColumns, 0, columnAt(edges.value, width.value - 56) - 1));
   const cols = Array.from({ length: fixed + 1 }, (_, i) => i);
   const first = Math.max(fixed + 1, columnAt(edges.value, offset + edges.value[fixed]!) - 1);
-  const last = Math.min(props.columns, columnAt(edges.value, offset + width.value) + 1);
+  const last = Math.min(lastColumn.value, columnAt(edges.value, offset + width.value) + 1);
   for (let c = first; c <= last; c++) cols.push(c);
   return { offset, fixed, cols };
 });
@@ -234,19 +251,21 @@ onMounted(() => {
   reveal();
 });
 onBeforeUnmount(() => observer?.disconnect());
-const populated = computed(() => props.rows > 0 && props.columns > 0);
-const point = (r: number, c: number) => ({ r: clamp(r, 1, props.rows), c: clamp(c, 1, props.columns) });
+const populated = computed(() => lastRow.value > 0 && lastColumn.value > 0);
+const point = (r: number, c: number) => ({ r: clamp(r, 1, lastRow.value), c: clamp(c, 1, lastColumn.value) });
 const anchor = ref(point(1, 1)),
   active = ref(point(1, 1));
 const mode = ref<'cells' | 'rows' | 'columns' | 'all'>('cells');
+/** The last row and column of a whole column, row or sheet. */
+const end = computed(() => ({ r: Math.max(1, props.rows), c: Math.max(1, props.columns) }));
 const region = computed<GridRange>(() => {
   const allRows = mode.value === 'all' || mode.value === 'columns';
   const allColumns = mode.value === 'all' || mode.value === 'rows';
   return {
     firstRow: allRows ? 1 : Math.min(anchor.value.r, active.value.r),
-    lastRow: allRows ? props.rows : Math.max(anchor.value.r, active.value.r),
+    lastRow: allRows ? end.value.r : Math.max(anchor.value.r, active.value.r),
     firstColumn: allColumns ? 1 : Math.min(anchor.value.c, active.value.c),
-    lastColumn: allColumns ? props.columns : Math.max(anchor.value.c, active.value.c),
+    lastColumn: allColumns ? end.value.c : Math.max(anchor.value.c, active.value.c),
   };
 });
 function same(a: GridRange | undefined, b: GridRange) {
@@ -275,8 +294,8 @@ function selected(r: number, c: number) {
       populated.value &&
       area.firstRow === 1 &&
       area.firstColumn === 1 &&
-      area.lastRow === props.rows &&
-      area.lastColumn === props.columns
+      area.lastRow === end.value.r &&
+      area.lastColumn === end.value.c
     );
   return (
     populated.value &&
@@ -288,11 +307,12 @@ function selected(r: number, c: number) {
 function cellAt(x: number, y: number): Spot {
   const right = Math.max(edges.value[0]!, x),
     low = Math.max(line.value, y);
-  const over = right + (right < edges.value[horizontal.value.fixed]! ? 0 : horizontal.value.offset) - edges.value[props.columns]!;
+  const over =
+    right + (right < edges.value[horizontal.value.fixed]! ? 0 : horizontal.value.offset) - edges.value[lastColumn.value]!;
   const c =
     over < 0
-      ? Math.max(1, columnAt(edges.value, over + edges.value[props.columns]!))
-      : props.columns + 1 + Math.floor(over / blank.value);
+      ? Math.max(1, columnAt(edges.value, over + edges.value[lastColumn.value]!))
+      : lastColumn.value + 1 + Math.floor(over / blank.value);
   const above = low < (vertical.value.fixed + 1) * line.value ? 0 : vertical.value.top;
   const r = Math.max(1, Math.floor((low + above) / line.value));
   return {
@@ -347,9 +367,9 @@ function reveal() {
 function select(row: number, column: number, extend = false) {
   if (!populated.value) return;
   const nextMode = row ? (column ? 'cells' : 'rows') : column ? 'columns' : 'all';
-  const end = point(row || active.value.r, column || active.value.c);
-  if (!extend) anchor.value = end;
-  active.value = end;
+  const to = point(row || active.value.r, column || active.value.c);
+  if (!extend) anchor.value = to;
+  active.value = to;
   mode.value = nextMode;
   notice.value = '';
   if (!same(selection.value, region.value)) selection.value = region.value;
@@ -367,7 +387,7 @@ watch(
   { immediate: true },
 );
 watch(
-  () => [props.rows, props.columns],
+  () => [props.rows, props.columns, lastRow.value, lastColumn.value],
   () => {
     anchor.value = point(anchor.value.r, anchor.value.c);
     active.value = point(active.value.r, active.value.c);
@@ -449,8 +469,9 @@ function key(event: KeyboardEvent) {
       }
       const filled = props.cell(r, c) !== '';
       let inside: boolean | undefined;
+      const most = ctrl ? { r: Math.max(r, end.value.r), c: Math.max(c, end.value.c) } : point(Infinity, Infinity);
       do {
-        const next = point(r + dr, c + dc);
+        const next = { r: clamp(r + dr, 1, most.r), c: clamp(c + dc, 1, most.c) };
         if (next.r === r && next.c === c) break;
         const here = !ctrl || props.cell(next.r, next.c) !== '';
         // From inside a filled block to its end, and otherwise to the next filled cell.
@@ -461,9 +482,10 @@ function key(event: KeyboardEvent) {
         if (here && !inside) break;
       } while (ctrl);
     } else if (key === 'Home' || key === 'End') {
-      c = key === 'Home' ? 1 : props.columns;
+      c = key === 'Home' ? 1 : c > end.value.c ? lastColumn.value : end.value.c;
       if (ctrl) {
-        r = key === 'Home' ? 1 : props.rows;
+        r = key === 'Home' ? 1 : end.value.r;
+        if (key === 'End') c = end.value.c;
         // A frozen cell is already visible even when the rest of the sheet is at the far end.
         if (key === 'Home' && grid.value) {
           grid.value.scrollTop = 0;
@@ -482,13 +504,29 @@ function key(event: KeyboardEvent) {
 
 const menuAt = ref<{ x: number; y: number }>();
 const menuBox = ref<HTMLElement>();
-const actions = computed(() => [
+const actions = computed((): WorkAction[] => [
   ...(props.menu ?? []),
-  { label: 'Copy', run: requestCopy },
-  { label: props.nextFilled ? 'Fit column to loaded rows' : 'Fit column to content', run: () => fit(active.value.c) },
-  { label: 'Select row', run: () => select(active.value.r, 0) },
-  { label: 'Select column', run: () => select(0, active.value.c) },
-  { label: 'Select all', run: () => select(0, 0) },
+  { label: 'Copy', icon: 'copy', keys: keyLabel('Mod+C'), divide: true, run: requestCopy },
+  {
+    label: props.nextFilled ? 'Fit column to loaded rows' : 'Fit column to content',
+    icon: 'spread-x',
+    run: () => fit(active.value.c),
+  },
+  {
+    label: 'Select row',
+    icon: 'edge-middle',
+    keys: keyLabel('Shift+Space'),
+    divide: true,
+    run: () => select(active.value.r, 0),
+  },
+  // A Mac keeps Control and Space, and Command and Space, for itself.
+  {
+    label: 'Select column',
+    icon: 'edge-centre',
+    ...(mac ? {} : { keys: 'Ctrl+Space' }),
+    run: () => select(0, active.value.c),
+  },
+  { label: 'Select all', icon: 'grid', keys: keyLabel('Mod+A'), run: () => select(0, 0) },
 ]);
 async function showMenu(x: number, y: number) {
   if (!populated.value) return;
@@ -618,8 +656,8 @@ function move(e: PointerEvent) {
     :aria-readonly="!editable"
     aria-multiselectable="true"
     :aria-label="label"
-    :aria-rowcount="rows + 1"
-    :aria-colcount="columns + 1"
+    :aria-rowcount="lastRow + 1"
+    :aria-colcount="lastColumn + 1"
     :aria-activedescendant="currentId"
     :aria-describedby="id + '-help'"
     @scroll="measure"
@@ -642,7 +680,7 @@ function move(e: PointerEvent) {
           fontSize: fontSize + 'px',
           '--line-height': line + 'px',
           '--offset': (-vertical.top % line) + 'px',
-          '--end': edges[columns]! - horizontal.offset + 'px',
+          '--end': edges[lastColumn]! - horizontal.offset + 'px',
           '--empty': blank + 'px',
           '--edges': lines,
         }"
@@ -761,19 +799,24 @@ function move(e: PointerEvent) {
           :style="{ left: menuAt.x + 'px', top: menuAt.y + 'px' }"
           @keydown.stop="menuKey"
         >
-          <button
-            v-for="item in actions"
-            :key="item.label"
-            role="menuitem"
-            type="button"
-            tabindex="-1"
-            @click="
-              closeMenu();
-              item.run();
-            "
-          >
-            {{ item.label }}
-          </button>
+          <template v-for="(item, i) in actions" :key="item.label">
+            <hr v-if="item.divide && i" />
+            <button
+              role="menuitem"
+              type="button"
+              tabindex="-1"
+              :aria-label="item.label"
+              :aria-describedby="item.keys ? `${id}-key-${i}` : undefined"
+              @click="
+                closeMenu();
+                item.run();
+              "
+            >
+              <span class="mark"><AppIcon v-if="item.icon" :name="item.icon" :size="18" /></span>
+              <span class="words">{{ item.label }}</span>
+              <kbd v-if="item.keys" :id="`${id}-key-${i}`">{{ item.keys }}</kbd>
+            </button>
+          </template>
         </div>
         <span :id="id + '-help'" class="sr"
           >Arrows move. Hold Shift to select. Shift and Space selects a row, Control and Space a column. Alt and left or right
@@ -987,11 +1030,36 @@ function move(e: PointerEvent) {
   box-shadow: var(--shadow-2);
   padding: 4px;
 }
+.grid-menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.grid-menu .mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+}
+.grid-menu .words {
+  flex: 1;
+}
+.grid-menu kbd {
+  margin-left: 16px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
 .grid-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
   background: transparent;
   color: var(--ink);
   text-align: left;
-  padding: 8px 12px;
+  padding: 4px 12px 4px 8px;
   border: 0;
   border-radius: var(--r-s);
   font-size: 13px;

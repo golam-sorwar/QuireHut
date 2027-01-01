@@ -685,3 +685,356 @@ fn a_heading_in_two_tiers_on_painted_bands_stays_with_its_table() {
     ];
     assert_eq!(tables::rows(&t[0]), want);
 }
+
+/// Lines of a page, each with its font, size and place.
+fn set_page(lines: &[(&str, f32, f32, f32, &str)]) -> layout::PageLayout {
+    let ink = |(font, size, x, y, t): &(&str, f32, f32, f32, &str)| {
+        format!("BT 0 g /{font} {size} Tf {x} {y} Td ({t}) Tj ET\n")
+    };
+    let page = drawn_page(&lines.iter().map(ink).collect::<String>());
+    layout::pages(&page).unwrap().remove(0)
+}
+const BODY: [&str; 3] = [
+    "The members met in the hall and spoke about the plans for spring.",
+    "Nobody was missing, and the minutes were read out before the vote.",
+    "A new roof is paid for by the sale of the old bus and by donations.",
+];
+fn heads(p: &[layout::PageLayout]) -> (Vec<String>, Vec<String>) {
+    let r = layout::running(p);
+    let said = |v: Vec<layout::Block>| v.iter().map(layout::Block::text).collect();
+    (said(r.header), said(r.footer))
+}
+
+#[test]
+fn a_heading_at_the_top_of_a_page_is_not_a_header() {
+    let pages = |head: &dyn Fn(usize) -> (&'static str, f32, f32, String)| -> Vec<layout::PageLayout> {
+        (1..=3)
+            .map(|n| {
+                let (font, size, y, t) = head(n);
+                let foot = format!("Page {n}");
+                set_page(&[
+                    ("F", 8.0, 60.0, 806.0, "School news"),
+                    (font, size, 60.0, y, &t),
+                    ("F", 10.0, 60.0, 748.0, BODY[n - 1]),
+                    ("F", 10.0, 60.0, 736.0, BODY[n % 3]),
+                    ("F", 10.0, 60.0, 600.0, BODY[0]),
+                    ("F", 8.0, 270.0, 30.0, &foot),
+                ])
+            })
+            .collect()
+    };
+    let real = (vec!["School news".to_owned()], vec!["Page 1".to_owned()]);
+    let part = pages(&|n| ("B", 18.0, 768.0, format!("Part {n}")));
+    assert_eq!(heads(&part), real);
+    // Larger, only bold, only near, without a word, the same on every page, or with much room under it.
+    assert_eq!(heads(&pages(&|n| ("F", 13.0, 768.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 10.0, 768.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("F", 10.0, 763.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 24.0, 774.0, format!("{n}")))), real);
+    assert_eq!(heads(&pages(&|_| ("B", 16.0, 765.0, "Invoice".into()))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 18.0, 790.0, format!("Part {n}")))), real);
+
+    let made = word::flowing(&part, &mut |_| unreachable!()).unwrap();
+    assert_eq!(made.running, ["School news", "Page 1"]);
+    python(
+        r#"
+import sys,zipfile,re
+z=zipfile.ZipFile(sys.argv[1]+'/a.docx')
+said=lambda n:re.sub('<[^>]+>','',z.read(n).decode())
+body=said('word/document.xml')
+for t in ('Part 1','Part 2','Part 3'): assert body.count(t)==1,(t,body)
+assert 'School news' not in body and 'Page' not in body,body
+heads=''.join(said(n) for n in z.namelist() if 'header' in n or 'footer' in n or n.endswith(('hd.xml','ft.xml')))
+assert 'School news' in heads and 'Part' not in heads,heads
+"#,
+        &[("a.docx", &made.bytes)],
+    );
+}
+
+#[test]
+fn lines_printed_on_every_page_still_become_the_header() {
+    let pages = |lines: &dyn Fn(usize) -> Vec<(&'static str, f32, f32, String)>| -> Vec<layout::PageLayout> {
+        (1..=3)
+            .map(|n| {
+                let made = lines(n);
+                let mut all: Vec<_> = made.iter().map(|l| (l.0, l.1, 60.0, l.2, l.3.as_str())).collect();
+                all.extend([740.0, 728.0, 600.0].map(|y| ("F", 10.0, 60.0, y, BODY[n - 1])));
+                set_page(&all)
+            })
+            .collect()
+    };
+    let head = |lines: &dyn Fn(usize) -> Vec<(&'static str, f32, f32, String)>| heads(&pages(lines)).0;
+    // The number of the page, plain, bold and close to the text.
+    assert_eq!(head(&|n| vec![("F", 10.0, 790.0, n.to_string())]), ["1"]);
+    assert_eq!(head(&|n| vec![("B", 10.0, 756.0, format!("Page {n}"))]), ["Page 1"]);
+    assert_eq!(
+        head(&|n| vec![("B", 12.0, 756.0, format!("Year book, page {n} of 3"))]),
+        ["Year book, page 1 of 3"]
+    );
+    assert_eq!(
+        head(&|n| vec![("F", 10.0, 790.0, format!("Year book {n}"))]),
+        ["Year book 1"]
+    );
+    // Two lines in bold, one close under the other and both apart from the text.
+    let two = |_| {
+        vec![
+            ("B", 12.0, 800.0, "River School".into()),
+            ("B", 12.0, 786.0, "Year book".into()),
+        ]
+    };
+    let got = head(&two).join(" ");
+    assert_eq!(got, "River School Year book");
+}
+
+#[test]
+fn text_near_a_ruled_table_does_not_become_its_rows() {
+    // A painted heading and lines around every cell, the text 6 to 20 points away.
+    for gap in [6.0f32, 12.0, 20.0] {
+        let mut page = "0.1 0.2 0.4 rg 60 738 340 22 re f\n".to_owned() + &order_row(0, 745.0, "1 g", false);
+        for r in 0..4 {
+            let y = 760.0 - 22.0 * r as f32;
+            if r > 0 {
+                page += &order_row(r, y - 15.0, "0 g", false);
+            }
+            page += &(level(y) + &level(y - 22.0));
+            for x in EDGES {
+                page += &format!("0.7 G {x} {y} m {x} {} l S\n", y - 22.0);
+            }
+        }
+        let low = 672.0 - gap - 8.0;
+        let around = [
+            ("B", 12.0, 60.0, 763.0 + gap, "Section 1.1 Costs of the office"),
+            (
+                "F",
+                10.0,
+                60.0,
+                low,
+                "First a remark that runs along under the whole table.",
+            ),
+            ("F", 10.0, 60.0, low - 16.0, "1"),
+            ("F", 10.0, 80.0, low - 16.0, "Buy new microscopes"),
+        ];
+        for (font, size, x, y, t) in around {
+            page += &format!("BT 0 g /{font} {size} Tf {x} {y} Td ({t}) Tj ET\n");
+        }
+        order_read(&page);
+        let said = text::plain(&layout::pages(&drawn_page(&page)).unwrap());
+        let place = |t: &str| said.find(t).unwrap_or_else(|| panic!("{gap} {t}: {said}"));
+        assert!(place("Section 1.1") < place("Quantity") && place("122.00") < place("First a remark"));
+        assert!(place("First a remark") < place("Buy new microscopes"));
+    }
+}
+
+#[test]
+fn a_sentence_under_a_table_without_lines_ends_it() {
+    let rows = [
+        ["Department", "2024", "2025", "Change"],
+        ["Science", "12,400.50", "13,100.00", "5.6%"],
+        ["Languages", "8,200.00", "7,900.25", "3.7%"],
+        ["Sports", "3,150.75", "3,150.75", "0.0%"],
+    ];
+    let mut lines = vec![];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, t) in row.iter().enumerate() {
+            lines.push(("F", 10.0, [60.0, 180.0, 270.0, 360.0][c], 700.0 - 15.0 * r as f32, *t));
+        }
+    }
+    let table = |lines: &[_]| {
+        let p = set_page(lines);
+        let found = tables::collect(std::slice::from_ref(&p), &TableOptions::default());
+        (tables::rows(&found[0]), text::plain(&[p]))
+    };
+    // The last word of the first sentence stands a little apart, as in justified or recognised text.
+    let mut under = lines.clone();
+    under.push((
+        "F",
+        10.0,
+        60.0,
+        638.0,
+        "First a remark that runs along under the table with a",
+    ));
+    under.push(("F", 10.0, 360.0, 638.0, "link."));
+    under.push(("F", 10.0, 60.0, 623.0, "Buy new microscopes"));
+    under.push(("F", 10.0, 180.0, 623.0, "soon"));
+    let (read, said) = table(&under);
+    assert_eq!(read, rows.map(|r| r.map(str::to_owned).to_vec()));
+    assert!(said.contains("microscopes") && said.contains("link."), "{said}");
+    // A last row whose name is long, or that has no figures, belongs to the table.
+    let mut long = lines.clone();
+    long.push(("F", 10.0, 60.0, 640.0, "All the departments of the school"));
+    long.push(("F", 10.0, 270.0, 640.0, "24,151.00"));
+    assert_eq!(table(&long).0.len(), 5);
+    lines.push(("F", 10.0, 60.0, 640.0, "Music"));
+    lines.push(("F", 10.0, 180.0, 640.0, "none"));
+    assert_eq!(table(&lines).0.len(), 5);
+}
+
+#[test]
+fn lines_beside_a_column_that_stands_lower_keep_their_words_apart() {
+    // The column between them makes the two lines on the left look like one.
+    let page = set_page(&[
+        ("F", 7.0, 60.0, 700.0, "agreed that the office should"),
+        ("F", 7.0, 330.0, 696.2, "The other column"),
+        ("F", 7.0, 60.0, 692.4, "remain open for longer hours"),
+    ]);
+    let said = text::plain(&[page]);
+    for t in ["should", "remain", "column", "agreed"] {
+        assert!(said.split_whitespace().any(|w| w == t), "{t}: {said}");
+    }
+}
+
+#[test]
+fn a_bold_line_over_every_part_of_a_table_does_not_part_it() {
+    let titles: [&dyn Fn(usize) -> String; 4] = [
+        &|n| format!("Stock list {n} / 3"),
+        &|n| format!("Sheet {n}"),
+        &|n| format!("Blatt {n}"),
+        &|_| "Stock list".into(),
+    ];
+    for title in titles {
+        let mut sum = 0;
+        let pages: Vec<_> = (1..=3)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, title(n))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Article", "Shelf", "Pieces"].map(str::to_owned));
+                for r in 1..=48 {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    sum += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Part no {n}x{r}"), place.into(), count.to_string()]);
+                }
+                if n == 3 {
+                    row(49, ["Total".into(), "all".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines.iter().map(|l| (l.0, l.1, l.2, l.3, l.4.as_str())).collect();
+                set_page(&lines)
+            })
+            .collect();
+        // It stays in the text.
+        assert_eq!(heads(&pages), (vec![], vec![]), "{}", title(1));
+        assert!(text::plain(&pages).contains(&title(2)));
+        let found = tables::collect(&pages, &TableOptions::default());
+        let parts: Vec<usize> = found.iter().map(|t| t.parts.len()).collect();
+        assert_eq!(parts, [3], "{}", title(1));
+        assert_eq!(tables::rows(&found[0]).len(), 1 + 3 * 48 + 1);
+        let notes = &found[0].notes;
+        assert!(!notes.iter().any(|n| n.contains("add up")), "{notes:?}");
+    }
+}
+
+#[test]
+fn letters_drawn_upside_down_in_the_file_are_not_turned_text() {
+    // Visible or not, they run to the right on the page.
+    for mode in [0, 3] {
+        let mut page = format!("{mode} Tr\n");
+        for (r, row) in [
+            ["Place", "Old", "New"],
+            ["Hall", "12", "13"],
+            ["Roof", "8", "7"],
+            ["Yard", "3", "4"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, t) in row.iter().enumerate() {
+                let (x, y) = (60 + 120 * c, 700 - 15 * r);
+                page += &format!("BT /F 10 Tf 1 0 0 -1 {x} {y} Tm ({t}) Tj ET\n");
+            }
+        }
+        let p = layout::pages(&drawn_page(&page)).unwrap();
+        assert!(p[0].segs.iter().all(|s| s.turn == 0), "{mode}");
+        let found = tables::collect(&p, &TableOptions::default());
+        assert_eq!(found.len(), 1, "{mode}");
+        assert_eq!(tables::rows(&found[0])[1], ["Hall", "12", "13"]);
+    }
+}
+
+#[test]
+fn a_table_whose_title_counts_the_pages_goes_on_however_its_pages_end() {
+    // Pages that end above their foot, and pages with a total of their own.
+    for (rows, own) in [(40, false), (47, true)] {
+        let mut sum = 0;
+        let pages: Vec<_> = (1..=3)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, format!("Stock list {n} / 3"))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Article", "Shelf", "Pieces"].map(str::to_owned));
+                let mut page = 0;
+                for r in 1..=rows {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    page += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Part no {n}x{r}"), place.into(), count.to_string()]);
+                }
+                sum += page;
+                if own {
+                    row(rows + 1, ["Page total".into(), "all".into(), page.to_string()]);
+                } else if n == 3 {
+                    row(rows + 1, ["Total".into(), "all".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines.iter().map(|l| (l.0, l.1, l.2, l.3, l.4.as_str())).collect();
+                set_page(&lines)
+            })
+            .collect();
+        let found = tables::collect(&pages, &TableOptions::default());
+        let parts: Vec<usize> = found.iter().map(|t| t.parts.len()).collect();
+        assert_eq!(parts, [3], "{rows}");
+        let notes = &found[0].notes;
+        assert!(!notes.iter().any(|n| n.contains("add up")), "{notes:?}");
+    }
+}
+
+#[test]
+fn tables_of_their_own_under_numbered_lines_stay_apart() {
+    // Short tables, and long ones that end with their own total.
+    for (name, rows, total) in [
+        ("Class", 9, true),
+        ("Invoice", 5, true),
+        ("Quarter", 6, false),
+        ("Class", 47, true),
+        ("Quarter", 30, false),
+    ] {
+        let pages: Vec<_> = (1..=4)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, format!("{name} {n}"))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Name", "Place", "Points"].map(str::to_owned));
+                let mut sum = 0;
+                for r in 1..=rows {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    sum += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Line {n}x{r}"), place.into(), count.to_string()]);
+                }
+                if total {
+                    row(rows + 1, ["Total".into(), "".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines
+                    .iter()
+                    .filter(|l| !l.4.is_empty())
+                    .map(|l| (l.0, l.1, l.2, l.3, l.4.as_str()))
+                    .collect();
+                set_page(&lines)
+            })
+            .collect();
+        let found = tables::collect(&pages, &TableOptions::default());
+        assert_eq!(found.len(), 4, "{name} {rows}");
+        for t in &found {
+            assert_eq!(tables::rows(t).len(), 1 + rows + usize::from(total), "{name} {rows}");
+            assert!(!t.notes.iter().any(|n| n.contains("add up")), "{name}: {:?}", t.notes);
+        }
+    }
+}

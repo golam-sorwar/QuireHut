@@ -15,19 +15,30 @@ import LanguageManager from '@/components/LanguageManager.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
-import { asError, call, quickKey } from '@/lib/bridge';
+import CaptureSettingsSection from '@/capture/settings/CaptureSettingsSection.vue';
+import { asError, call, globalKey, globalShortcutInfo, nativeCaptureCapabilities, type GlobalShortcutInfo } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
 import { features, otherServers } from '@/lib/features';
 import { bytes, notesLocked, plural } from '@/lib/format';
 import { usualWay } from '@/notes/write/dropped';
 import type { IconName } from '@/lib/icons';
 import { languages, refreshLanguages } from '@/lib/languages';
-import { combo, commands, label, pressed, type CommandName } from '@/lib/shortcuts';
+import {
+  combo,
+  commands,
+  globalCommands,
+  globalCombo,
+  label,
+  pressed,
+  type CommandName,
+  type GlobalCommandName,
+} from '@/lib/shortcuts';
 import { capabilities, notify, refreshHistory, report, saveSettings, settings } from '@/lib/store';
 import { forgetAll } from '@/lib/tiles';
 const ManageFeatures = defineAsyncComponent(() => import('../components/ManageFeatures.vue'));
 const sections = [
     'General',
+    'Capture',
     'Privacy',
     'Shortcuts',
     'Text recognition',
@@ -42,14 +53,14 @@ const sections = [
   author = ref(settings.author);
 const info: Record<(typeof sections)[number], { icon: IconName; summary: string }> = {
   General: { icon: 'sliders', summary: 'Appearance, measurements and the defaults for your files.' },
+  Capture: { icon: 'crop', summary: 'The screen overlay and the small card after a picture.' },
   Privacy: { icon: 'shield', summary: 'Check what stays here and when QuireHut can connect.' },
   Shortcuts: { icon: 'cursor', summary: 'Change the keys you use most so they fit the way you work.' },
   'Text recognition': { icon: 'scan-text', summary: 'Choose the languages QuireHut reads in scans and pictures.' },
   Extras: { icon: 'layers', summary: 'Optional translation and picture models, and fonts you have added.' },
   'Manage Features': {
     icon: 'apps',
-    summary:
-      'Enable or disable built-in optional features (Browser and Writing Assistant), or remove, reinstall, and repair the offline Browser guide.',
+    summary: 'Enable or disable built-in optional features, or remove, reinstall and repair the built-in Browser guide.',
   },
   Updates: { icon: 'updates', summary: 'Check for new versions and choose when to download them.' },
   About: { icon: 'info', summary: 'Version, licence and what this app stands for.' },
@@ -260,10 +271,34 @@ onMounted(() => {
     scratch.value = s;
   }, report);
   void refreshLanguages().catch(report);
+  void globalShortcutInfo()
+    .then((info) => {
+      shortcutInfo.value = info;
+    })
+    .catch(() => undefined);
+  void nativeCaptureCapabilities().then((can) => (overlayByItself.value = !!can?.overlayByItself));
   author.value = settings.author;
 });
-const taking = ref<CommandName | null>(null);
-async function take(e: KeyboardEvent, c: CommandName) {
+const overlayByItself = ref(false);
+const taking = ref<CommandName | GlobalCommandName | null>(null);
+const shortcutInfo = ref<GlobalShortcutInfo | null>(null);
+const globalKeys = Object.entries(globalCommands).filter(([id]) => id !== 'global-capture-print-screen') as [
+  GlobalCommandName,
+  readonly [string, string],
+][];
+const isWindows = computed(() =>
+  (shortcutInfo.value?.platform || capabilities.value?.platform || '').toLowerCase().includes('windows'),
+);
+function isGlobal(c: CommandName | GlobalCommandName): c is GlobalCommandName {
+  return c in globalCommands;
+}
+function takenBy(p: string, c: CommandName | GlobalCommandName): string | undefined {
+  const local = (Object.keys(commands) as CommandName[]).find((x) => x !== c && combo(x) === p);
+  if (local) return commands[local][0];
+  const global = (Object.keys(globalCommands) as GlobalCommandName[]).find((x) => x !== c && globalCombo(x) === p);
+  return global ? globalCommands[global][0] : undefined;
+}
+async function take(e: KeyboardEvent, c: CommandName | GlobalCommandName) {
   if (taking.value !== c || ['Control', 'Shift', 'Alt', 'Meta', 'Tab'].includes(e.key)) return;
   e.preventDefault();
   e.stopPropagation();
@@ -271,29 +306,91 @@ async function take(e: KeyboardEvent, c: CommandName) {
     taking.value = null;
     return;
   }
-  const p = pressed(e),
-    clash = (Object.keys(commands) as CommandName[]).find((x) => x !== c && combo(x) === p);
+  const p = pressed(e);
+  if (isGlobal(c)) {
+    if (shortcutInfo.value?.mode === 'manual') {
+      taking.value = null;
+      return;
+    }
+    if (!/^(Mod|Alt)\+/.test(p)) {
+      notify('Add Ctrl or Alt', 'These keys work in every program.', 'error');
+      return;
+    }
+    const used = takenBy(p, c);
+    if (used) {
+      notify('Already in use', `${label(p)} belongs to ${used}.`, 'error');
+      return;
+    }
+    if (!(await globalKey(c, p))) {
+      taking.value = null;
+      void globalKey(c, settings.shortcuts[c] ?? null);
+      notify(
+        'These keys can’t be used',
+        'Another program may have them, or this computer doesn’t allow it. Choose another key.',
+        'error',
+      );
+      return;
+    }
+    taking.value = null;
+    void saveSettings({ shortcuts: { ...settings.shortcuts, [c]: p } });
+    return;
+  }
   if (!/^(Mod|Alt)\+/.test(p) && !/^(F\d+|Delete)$/.test(p)) {
     notify('Add Ctrl or Command', 'Single letters would get in the way of typing.', 'error');
     return;
   }
-  if (clash) {
-    notify('Already in use', `${label(p)} belongs to ${commands[clash][0]}.`, 'error');
+  const used = takenBy(p, c);
+  if (used) {
+    notify('Already in use', `${label(p)} belongs to ${used}.`, 'error');
     return;
-  }
-  if (c === 'quick-note') {
-    if (!/^(Mod|Alt)\+/.test(p)) return notify('Add Ctrl or Alt', 'These keys work in every program.', 'error');
-    if (!(await quickKey(p))) {
-      taking.value = null;
-      void quickKey(settings.shortcuts[c] ?? null);
-      return notify('These keys can’t be used', 'Another program may have them, or this computer doesn’t allow it.', 'error');
-    }
   }
   const next = { ...settings.shortcuts };
   if (p === commands[c][1]) delete next[c];
   else next[c] = p;
   taking.value = null;
   void saveSettings({ shortcuts: next });
+}
+async function resetGlobal(id: GlobalCommandName) {
+  const next = { ...settings.shortcuts };
+  delete next[id];
+  void globalKey(id, null);
+  void saveSettings({ shortcuts: next });
+}
+async function useSuggestedKeys() {
+  if (shortcutInfo.value?.mode === 'manual') return;
+  const next = { ...settings.shortcuts };
+  let changed = false;
+  for (const [id, c] of globalKeys) {
+    if (!c[1] || next[id]) continue;
+    if (await globalKey(id, c[1])) {
+      next[id] = c[1];
+      changed = true;
+    } else {
+      notify('These keys can’t be used', `${label(c[1])} is used by another program. Choose another key for “${c[0]}”.`, 'error');
+      break;
+    }
+  }
+  if (changed) void saveSettings({ shortcuts: next });
+}
+async function togglePrintScreen(on: boolean) {
+  if (shortcutInfo.value?.mode === 'manual') return;
+  const id: GlobalCommandName = 'global-capture-print-screen';
+  if (on) {
+    if (!(await globalKey(id, 'PrintScreen'))) {
+      notify(
+        'Print Screen can’t be used',
+        'Windows may already use it for its own screenshots. Choose another key or leave it off.',
+        'error',
+      );
+      return;
+    }
+    void saveSettings({ shortcuts: { ...settings.shortcuts, [id]: 'PrintScreen' } });
+  } else {
+    void globalKey(id, null);
+    const next = { ...settings.shortcuts };
+    delete next[id];
+    void saveSettings({ shortcuts: next });
+  }
 }
 const parts = computed(() => {
   const c = capabilities.value;
@@ -358,7 +455,7 @@ const parts = computed(() => {
           </div>
           <div class="nav-foot">
             <AppIcon name="shield" :size="18" />
-            <p>File tools work offline. Review connections in Privacy.</p>
+            <p>Tools that connect say so before they do. Review connections in Privacy.</p>
           </div>
         </aside>
         <section class="body" role="tabpanel" :aria-label="section">
@@ -453,6 +550,7 @@ const parts = computed(() => {
                         { value: 'ask', label: 'Ask' },
                         { value: 'content', label: 'Put the content in' },
                         { value: 'attach', label: 'Attach' },
+                        { value: 'copy', label: 'Copy in' },
                       ]"
                     />
                   </div>
@@ -482,6 +580,13 @@ const parts = computed(() => {
                   </div>
                 </div>
               </div>
+            </template>
+            <template v-else-if="section === 'Capture'">
+              <CaptureSettingsSection
+                :model-value="settings.capture"
+                :overlay-by-itself="overlayByItself"
+                @update:model-value="saveSettings({ capture: $event })"
+              />
             </template>
             <template v-else-if="section === 'Privacy'">
               <section class="group" aria-label="Network and privacy">
@@ -514,10 +619,10 @@ const parts = computed(() => {
               <div v-if="features?.browser === 'ready'" class="callout">
                 <span class="callout-ic"><AppIcon name="shield" :size="20" /></span>
                 <p>
-                  File tools work offline. In Browser, typing stays local. Opening a destination shares your request with the site
-                  or search engine, which may keep it. Interactive sites can also contact other services and set cookies. Markdown
-                  rewrites use offline rules. If you choose Local Ollama in Browser, Generate and Regenerate send the selection
-                  and writing instructions to that local service. Use a trusted service that keeps requests on this device.
+                  In Browser, typing sends nothing. Opening a destination shares your request with the site or search engine,
+                  which may keep it. Interactive sites can also contact other services and set cookies. Markdown rewrites use
+                  rules on this computer. If you choose Local Ollama in Browser, Generate and Regenerate send the selection and
+                  writing instructions to that local service. Use a trusted service that keeps requests on this device.
                 </p>
               </div>
               <div class="group">
@@ -598,6 +703,45 @@ const parts = computed(() => {
                 <span class="callout-ic"><AppIcon name="cursor" :size="20" /></span>
                 <p>Click a shortcut, then press the new keys. Escape leaves it unchanged.</p>
               </div>
+              <div v-if="shortcutInfo?.message" class="callout soft" data-testid="shortcut-mode-note">
+                <p>{{ shortcutInfo.message }}</p>
+              </div>
+              <div class="group-name">In every program</div>
+              <div class="keys" data-testid="global-shortcuts">
+                <div v-for="[id, c] in globalKeys" :key="id" class="key">
+                  <span class="grow"
+                    >{{ c[0] }}
+                    <small v-if="!settings.shortcuts[id] && c[1]" class="suggestion">Suggested: {{ label(c[1]) }}</small>
+                  </span>
+                  <button v-if="settings.shortcuts[id]" type="button" class="link" @click="resetGlobal(id)">Reset</button>
+                  <button
+                    type="button"
+                    class="combo num"
+                    :class="{ on: taking === id }"
+                    :disabled="shortcutInfo?.mode === 'manual'"
+                    :aria-label="`Change shortcut for ${c[0]}`"
+                    @click="taking = id"
+                    @keydown="take($event, id)"
+                    @blur="taking = null"
+                  >
+                    {{ taking === id ? 'Press keys' : label(globalCombo(id)) || 'Off' }}
+                  </button>
+                </div>
+              </div>
+              <div class="row">
+                <button type="button" class="btn" :disabled="shortcutInfo?.mode === 'manual'" @click="useSuggestedKeys">
+                  Use suggested keys
+                </button>
+              </div>
+              <div v-if="isWindows" class="group block" data-testid="print-screen-choice">
+                <ToggleSwitch
+                  :model-value="!!settings.shortcuts['global-capture-print-screen']"
+                  label="Use Print Screen for a screen capture"
+                  hint="Windows may already use this key for its own screenshots. If it does, QuireHut cannot use it and this stays off."
+                  @update:model-value="togglePrintScreen"
+                />
+              </div>
+              <div class="group-name">In this app</div>
               <div class="keys">
                 <div
                   v-for="[id, c] in Object.entries(commands) as [CommandName, readonly [string, string]][]"
@@ -612,7 +756,6 @@ const parts = computed(() => {
                       (() => {
                         const n = { ...settings.shortcuts };
                         delete n[id];
-                        if (id === 'quick-note') void quickKey(null);
                         void saveSettings({ shortcuts: n });
                       })()
                     "
@@ -685,15 +828,23 @@ const parts = computed(() => {
                   <div class="about-mark"><BrandMark :size="64" /></div>
                   <div>
                     <h2>QuireHut</h2>
-                    <p class="muted">Free PDF and image tools that work offline.</p>
+                    <p class="muted">One free app for everyday files</p>
                     <span class="version num">Version {{ capabilities?.version }}</span>
                   </div>
                 </div>
                 <ul class="pledges">
-                  <li><AppIcon name="shield" :size="15" />Works offline</li>
-                  <li><AppIcon name="lock" :size="15" />No account</li>
-                  <li><AppIcon name="save" :size="15" />Originals stay unless you choose Replace</li>
+                  <li><AppIcon name="shield" :size="15" />Works offline by default</li>
+                  <li><AppIcon name="save" :size="15" />Originals stay safe</li>
+                  <li><AppIcon name="info" :size="15" />Honest about limits</li>
                 </ul>
+              </div>
+              <div class="group block legal">
+                <p>
+                  <strong>Works offline by default.</strong> Tools work without the internet unless connecting is their purpose.
+                  Nothing connects until you ask or turn it on.
+                </p>
+                <p><strong>Originals stay safe.</strong> Results are saved as a copy unless you choose Replace.</p>
+                <p><strong>Honest about limits.</strong> QuireHut tells you what it can’t do and what a result could not keep.</p>
               </div>
               <div class="group block legal">
                 <p>© 2026 QuireHut. Licensed under the Apache License 2.0.</p>
@@ -1065,6 +1216,12 @@ const parts = computed(() => {
 }
 .key .grow {
   font-size: 13px;
+}
+.key .suggestion {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 .key .link {
   font-size: 12px;

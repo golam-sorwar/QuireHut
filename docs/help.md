@@ -1,6 +1,12 @@
 # QuireHut help
 
-Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
+QuireHut is one free app for everyday files. It keeps three promises:
+
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
+
+See [what connects and when](privacy.md) and [what QuireHut can’t do yet](limitations.md).
 
 This manual can be ahead of your version. If a tool is missing, compare your version with [What’s new](whats-new.md).
 
@@ -58,7 +64,7 @@ Choosing **Lossless** for WebP clears any size limit. A saved size with format s
 
 **Use these settings on many images** starts from the originals. Covered, blurred and pixelated areas are visible again in the batch. Cancel and save each picture separately if those areas must stay hidden.
 
-For offline image compression without cropping, start with a JPG, PNG or WebP picture.
+To compress a picture without cropping, start with a JPG, PNG or WebP picture.
 
 1. Open **Compress image**, add the picture and choose a **Format** the recipient accepts.
 2. Select **Size limit** and enter the **Largest file allowed**. For a limit below 200 KB, choose **Under** and enter 200 KB. The result then stays just below 200 KB.
@@ -86,12 +92,20 @@ Under **Background**, **Remove the background** finds the subject with a model o
 
 ## Capture and record
 
-Search for **Capture and record**. Try _screenshot_, _screen recorder_, _scrolling screenshot_ or _eyedropper_. [Check recording support on your system](#capture) before you start.
+Search for **Capture and record**. Try *screenshot*, *screen recorder*, *scrolling screenshot* or *eyedropper*. [Check recording support on your system](#capture) before you start.
 
-- **Screenshot:** Choose **Area**, **Window** or **Display**, set an optional delay (3, 5 or 10 seconds), and pick PNG, JPEG or WebP. On macOS, QuireHut hides briefly and lets you select directly over other apps, with optional pointer and window shadow. **Guided scrolling capture** stitches frames you scroll yourself while skipping sticky headers and unchanged frames.
+- **Screenshot:** Choose **Area**, **Window** or **Display**, set an optional delay (3, 5 or 10 seconds), and pick PNG, JPEG or WebP. On macOS, QuireHut hides briefly and lets you select directly over other apps, with optional pointer and window shadow. **Guided scrolling capture** stitches frames you scroll yourself while skipping sticky headers and unchanged frames. It says when it can't tell where a part belongs.
+- **Screen overlay (Mac):** **Capture → Capture area** and **Capture screen** show a still picture of the screen. Drag an area, adjust its edges or type a size, then press **Enter**. **Escape** cancels, **Space** takes the whole screen and **Colour** copies a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the overlay is off and hasn't been tested. You can turn it on or off in **Settings → Capture**.
+- **Small card:** After a picture from the overlay, a card offers **Copy**, **Save**, **Mark**, **Pin**, **Text** and **Discard**. It closes by itself and the picture stays in the library.
+- **Mark, frame and cover:** Choose a picture in the library, then **Mark**, **Frame** or **Cover private data**. Covering opens **Mark**, where you choose **Hide** and draw over each detail. QuireHut does not look for private details. The original stays in your library until you choose **Remove hidden parts for good**.
+- **Find a capture:** Add a title, tags or a star, then use the search field. **View → Search text in pictures** also searches the words in pictures. It is off until you turn it on.
 - **Record video:** Pick a preset (**Everyday**, **Tutorial**, **Smooth demo**, **Vertical** or **Square**), turn on the microphone or computer sound where your system supports it, and optionally set a countdown or timed stop. While recording, use the persistent status bar, the floating always-on-top recording bar or the **Capture** menu to **Pause**, **Resume**, **Mute mic**, **Add bookmark** or **Stop**. Choose Stop to keep the take, then check playback and save a copy.
-- **Inspect & annotate:** Open or paste any picture to **Copy image**, **Save**, **Annotate or redact** (irreversible redaction in Picture Studio), **Crop**, sample **Colour** values (HEX, RGB, HSL), **Measure** distances in pixels, cut or copy an **Area**, or **Read the text** with offline OCR.
+- **Inspect & annotate:** Open or paste any picture to **Copy image**, **Save**, **Annotate or redact** (irreversible redaction in Picture Studio), **Crop**, sample **Colour** values (HEX, RGB, HSL), **Measure** distances in pixels, cut or copy an **Area**, or **Read the text** with text recognition on this computer.
 - **Recent captures & recovery:** Repeated screenshots and recordings stay independent in the **Recent captures** tray with their own status (**Unsaved**, **Saved**, **Recoverable** or **Incomplete**). When **Keep unfinished work** is on, reopen unsaved takes here after a restart. When it is off, new takes use the temporary working folder and cannot be recovered after closing. Changing the setting leaves earlier takes where they started. Use **Discard** to remove a local capture without deleting an exported file.
+
+![Captures of a made-up garden shop with one picture chosen](screenshots/capture.webp)
+
+To capture from another program, choose keys in **Settings → Shortcuts → In every program**.
 
 ## Convert video or extract audio
 
@@ -105,32 +119,20 @@ Open **All tools → Video Tools → Convert and compress video** or **All tools
 
 More tools are under **All tools → Video Tools** and **Audio Tools**:
 
-| To                                                              | Open                     |
-| --------------------------------------------------------------- | ------------------------ |
-| Divide a file by length, size, chapters, silence or times       | Split video, Split audio |
-| Put clips or songs together                                     | Join videos, Join audio  |
-| Add music or speech                                             | Add sound to a video     |
-| Draw, add, move or save subtitles                               | Subtitles                |
-| Save stills or a contact sheet                                  | Pictures from a video    |
-| Lay a text or logo over a video                                 | Watermark video          |
-| Put a picture or video behind a person in front of a green wall | Replace a green screen   |
-| Save what is left of a damaged file                             | Repair video or audio    |
+| To | Open |
+| --- | --- |
+| Divide a file by length, size, chapters, silence or times | Split video, Split audio |
+| Put clips or songs together | Join videos, Join audio |
+| Add music or speech | Add sound to a video |
+| Draw, add, move or save subtitles | Subtitles |
+| Save stills or a contact sheet | Pictures from a video |
+| Lay a text or logo over a video | Watermark video |
+| Put a picture or video behind a person in front of a green wall | Replace a green screen |
+| Save what is left of a damaged file | Repair video or audio |
 
 **Original** is quick and keeps the full quality, but a cut can begin slightly before the time you chose. The other choices cut exactly.
 
 **Add sound to a video** keeps the picture as it is when the format you choose allows it. A different size, quality or picture setting makes the video again, which takes longer. **Original** can't be used here, because the new sound has to be written.
-
-## Make a video from clips {#video-editor}
-
-Open **All tools → Video Tools → Video editor**. You can also choose **Send to → Video editor** from another video tool.
-
-- **Add clips.** Add video, picture or sound files. Drag them into the order you want.
-- **Change a clip.** Trim the start or end, split a clip, change speed or volume, fade sound in or out, or adjust the picture.
-- **Add words and sound.** Add a title card, extra sound, or captions. You can change caption words and timing, and choose a simple style, place and size.
-- **Preview and export.** Choose a shape, then save a new video. You can make a short sample with the engine to check the result.
-- **Your project.** The project is saved on this computer and can be offered again after a crash. Undo and redo are available.
-
-Transitions and captions can be shown in the preview. In the exported file, transitions are not applied yet and captions are not burned in yet. If that happens, QuireHut shows a warning. To make subtitles from speech, use another tool for now.
 
 ## QuireHut Computer Care
 
@@ -139,13 +141,13 @@ Open **Computer Care** from Home. Searching for the old name still finds the sam
 ### Run a Care Check
 
 1. Choose **Check this computer**. Watch the six steps. **Stop** ends the check. An important gap can show **Not fully checked**. Expand **Detailed** for smaller gaps even when the headline says **All good**. A normal login item alone needs no attention.
-2. Open the review. Check the selected groups. QuireHut can select older compiled scripts that a supported editor makes again. Personal files and downloads start unselected. **Why is this here?** explains a group. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**.
-3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then choose **Clean**. Files that changed during review stay in place. Removing an app always has a separate confirmation.
-4. Choose **Undo move** for one group or **Undo all moves** for several. A cache of npm, pip, Cargo or another package tool stays while the tool runs; the review names the program to close. If only Node, Python or Java is open, QuireHut can’t see whether it is installing something. Look first, then choose **Nothing is installing**, or leave these caches. QuireHut asks again if another such program starts. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
+2. Choose **Review**. Only caches that rebuild themselves can start selected. Personal files and downloads never do. If nothing is selected, keeping everything is fine. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**. Below the groups you can see which places were left out and why: in use, changed recently, no access, too large to check, or files that look private, such as keys.
+3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. The same page says what happens to your selection: what rebuilds itself, what you would have to download again, what you can undo and what needs the Trash. For copies it names the one that stays. If a box asks for it, close the named apps first. Then choose **Move … to Recovery**. **Stop** ends the move before the next file. Files that changed during review stay in place. Removing an app always has a separate confirmation.
+4. The result lists what moved, what stayed and why, and the free space measured before and after. Moving alone frees no space. Choose **Undo move** for one group or **Undo all moves** for several. A cache of npm, pip, Cargo or another package tool stays while the tool runs; the review names the program to close. If only Node, Python or Java is open, QuireHut can’t see whether it is installing something. Look first, then choose **Nothing is installing**, or leave these caches. QuireHut asks again if another such program starts. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
 
-**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. This happens in the background while QuireHut is open, also when all checks are off, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing. It says how many caches were released since you opened QuireHut. If the system does not accept an item for Trash, for example because the Recycle Bin is off, it stays in Recovery. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+**Recovery → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. It covers only what you move while it is on, after the number of days shown at that moment. Older groups wait for you. This happens in the background while QuireHut is open, also when all checks are off, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing. It says how many caches were released since you opened QuireHut. If the system does not accept an item for Trash, for example because the Recycle Bin is off, it stays in Recovery. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
 
-**History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
+**History** in the results or **Recovery** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
 
 Open **Clean up** for grouped results. **Detailed** shows individual choices. For more options, open **All Clean up tools**. Choose **Guide me** for suggestions or **Quick scan** for counts of caches, apps, startup items and background entries. Some locations may be unavailable. A count of installed apps cannot tell you how many are running.
 
@@ -172,14 +174,14 @@ On Windows, try another destination if Controlled folder access blocks a save. K
 
 Open **Space** and let the map finish measuring. A second reading can replace the first. Choose a measured area for its details. Select **Not identified** to see what the check missed. **Hidden space** groups items that are easy to miss, including app data, downloads for development tools, phone backups and virtual disks. These amounts already contribute to the map. **Not identified** is the remaining gap when the readings can be compared. It can include other accounts, snapshots and places that could not be checked. On a Mac, a second estimate can include space your system might release later. Only the free amount is available now.
 
-| Choice                                                    | What to do                                                                                                                |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| **Safe to clear**                                         | Review matching older compiled scripts for VS Code or VSCodium. The editor can rebuild them. Confirm the move separately. |
-| **Your choice**                                           | Check what you might lose, especially backups, downloads and build files.                                                 |
-| **Clear it in its app**                                   | Use the app that manages the data. A large folder may contain something unique.                                           |
-| **Leave it to your Mac** or **Leave it to your computer** | Let the operating system manage these files.                                                                              |
+| Choice | What to do |
+| --- | --- |
+| **Safe to clear** | Review matching older compiled scripts for VS Code or VSCodium. The editor can rebuild them. Confirm the move separately. |
+| **Your choice** | Check what you might lose, especially backups, downloads and build files. |
+| **Clear it in its app** | Use the app that manages the data. A large folder may contain something unique. |
+| **Leave it to your Mac** or **Leave it to your computer** | Let the operating system manage these files. |
 
-Choose a place to see what it holds, the effect of removing it and whether it comes back. A size alone never selects a file. For a goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check the selection before choosing **Review**. A goal can exceed the available selection.
+Choose a place to see what it holds, the effect of removing it and whether it comes back. For phone backups and Xcode support files, **Compare by device** marks the ones that have a newer one for the same device. It covers phone backups on Mac and Windows, and Xcode support files on a Mac. It removes nothing. Delete an older one in the app that made it. A size alone never selects a file. For a goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check the selection before choosing **Review**. A goal can exceed the available selection.
 
 ### Find copies and see what grew
 
@@ -193,12 +195,13 @@ Open **All tools** beside the Space Map for more choices. For a one-folder check
 2. Open **Find copies & similar photos**. Choose **Check allowed folders** to scan your personal folders without picking one, or choose **Compare file contents** for a single folder. Large files are filtered by a quick start-and-end check before full content comparison, and each exact group suggests which copy to keep and why. Turn on **Also look for similar photos and videos** to compare JPEG, PNG, WebP and HEIC pictures (including resized and rotated copies) as well as videos by five pictures from each. Small previews start blurred, and similar media are never preselected. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals. **Same shapes** means that a picture was turned, resized or recoloured.
 3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. For a closer check, choose the archive folder again to compare contents. Review any unchecked files. A match does not prove a backup is complete.
 4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. Repeat for each group you want to include. Changing the search clears selected extras. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
+5. A large library is compared in parts, the largest files first. **Compare the next part** goes on with the smaller files and replaces the list, so finish with the part you see first. Similar photos are compared with others in the same part.
 
 You can also open **Check copies** under **Clean up** to pick a separate set of files. To take files to another computer, use **Copy files safely**. Check the results on the other drive before deciding what to do with the originals.
 
 ### Tidy Downloads
 
-In **Space → All tools → Tidy Downloads**, choose files in Downloads. Tick the ones you want and choose **Review selection**. Check the destination beside each name. Confirm to move them into folders by kind. You can undo the move immediately or use **Safety Net → Open Recovery → Review Downloads moves** later. Choose the files to return and review the names. Empty folders can remain.
+In **Space → All tools → Tidy Downloads**, choose files in Downloads. Tick the ones you want and choose **Review selection**. Check the destination beside each name. Confirm to move them into folders by kind. You can undo the move immediately or use **Recovery → Open Recovery → Review Downloads moves** later. Choose the files to return and review the names. Empty folders can remain.
 
 In **Space → All tools**, choose **Shrink instead of delete** to open compatible files in a tool that can save a smaller copy. Tick files from one folder and choose **Make smaller**. If the check can verify the selection, choose the containing folder once. Otherwise the picker asks for the files again. If they changed or the selection expired, refresh the map and select them again. Use **Compare two previews** or **Compare two file sizes**, then check your saved copy against the original. To copy to another drive or computer, select the files and a destination. Review the result. The originals stay in place.
 
@@ -218,7 +221,7 @@ In **Privacy**, review private names in a folder. You can separately choose a PD
 
 1. Select the items, choose **Preview move…** and check the names. Close any apps using the caches. Confirm **Move to Recovery** only when ready.
 2. Check the result for each item. **Recovery uses the same drive. Moving files there frees no space.**
-3. Choose **Undo move…**, or return to **Safety Net → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
+3. Choose **Undo move…**, or return to **Recovery → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
 
 Only standard and browser cache batches offer **Review deletion…**. Compiled scripts and browser page caches confirm with one button; package downloads still ask you to type **DELETE**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. For extra copies, app leftovers and project builds, Recovery lets you restore files or send them to your system Trash so emptying Trash frees the space.
 
@@ -234,11 +237,11 @@ In **Apps → Compare apps**, select up to eight apps to check for shared helper
 2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer, an app’s own uninstaller and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
-| Platform | What the removal request does                                                                                                                                                                                                                                                                                                 |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS    | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there.                                                                                               |
-| Windows  | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
-| Linux    | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut.                                                                                       |
+| Platform | What the removal request does |
+| --- | --- |
+| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there. |
+| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
+| Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
 
 **Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
 
@@ -258,7 +261,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 - In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
 - In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
 - Not every saved copy loses its hidden details. Picture exports ask what happens to the photo details, and they keep out where a photo was taken unless you keep everything. A video or audio conversion has a choice about the original details too. Documents are different: an edited PDF keeps the names and dates stored in it, a PDF turned into Word or Excel keeps the details of the original document, and a file QuireHut writes itself, such as a Word copy of notes, carries no author name. The cleaning tool works on photos and PDFs only. QuireHut does not yet strip details from every export, so read the saved copy before you share it.
-- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
+- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. The tabs of your last day are cleared with it. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
 - The private document check looks for clues in names in a folder you choose. Read the files yourself before sharing.
 - **Review a site reset** compares your choices with the options your browser shows. Save drafts first. If the browser would affect other accounts or devices, leave the data in place.
 
@@ -351,16 +354,18 @@ Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
+Files attached to the PDFs come along. If two have the same name, the second gets a number. When you split a PDF, every part keeps the files attached to the whole document. The result lists them, so check them before you send a part to someone.
+
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
-| Mode        | Use it to                                                                                                                    |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Read        | Search, select and copy. **Two pages** and **Full screen** are at the bottom right                                           |
-| Edit        | **Edit text** changes what is already on the page, see below. **Add** places new text, shapes, pictures or a drawn signature |
-| Comment     | Highlight, underline or write notes                                                                                          |
-| Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate                                      |
-| Redact      | Mark what must disappear, then **Remove marked content**                                                                     |
-| Pages       | Drag to reorder, rotate, delete or insert                                                                                    |
+| Mode | Use it to |
+| --- | --- |
+| Read | Search, select and copy. **Two pages** and **Full screen** are at the bottom right |
+| Edit | **Edit text** changes what is already on the page, see below. **Add** places new text, shapes, pictures or a drawn signature |
+| Comment | Highlight, underline or write notes |
+| Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate |
+| Redact | Mark what must disappear, then **Remove marked content** |
+| Pages | Drag to reorder, rotate, delete or insert |
 
 **Protect** and **More** beside the modes hold passwords, compression and the other tools for the open document. They work on the document as you see it, also before you save it.
 
@@ -370,15 +375,15 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ### Redact a PDF {#redact-a-pdf}
 
-**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds redacted pages as images and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
+**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds every page of the copy as a picture, not just the marked ones, and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
 
 ### Change what is already on the page
 
-| Choose     | To                                                                                                                                                                                                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Type**   | Click into text and change it where it stands. **Layout: Preserve** keeps every other line and object in place, **Flexible** lets the text wrap. When it doesn't fit, you choose how to continue. Select words to change font, size, colour or style. Drag the handle on the right to change the width |
-| **Select** | Move, resize, turn, flip, copy, recolour, stack or delete text, pictures and shapes. Hold Shift or drag a box to choose several. Double-click text to rewrite it                                                                                                                                       |
-| **Lines**  | Change one line exactly where it stands, for forms and labels                                                                                                                                                                                                                                          |
+| Choose | To |
+| --- | --- |
+| **Type** | Click into text and change it where it stands. **Layout: Preserve** keeps every other line and object in place, **Flexible** lets the text wrap. When it doesn't fit, you choose how to continue. Select words to change font, size, colour or style. Drag the handle on the right to change the width |
+| **Select** | Move, resize, turn, flip, copy, recolour, stack or delete text, pictures and shapes. Hold Shift or drag a box to choose several. Double-click text to rewrite it |
+| **Lines** | Change one line exactly where it stands, for forms and labels |
 
 - **Ctrl+Enter** (⌘ Return) applies a paragraph and **Escape** leaves it unchanged. Arrow keys move a chosen item by one point, or ten with Shift.
 - When a letter is in neither the document nor your computer in the right font, you see a similar one and decide. You can also add the font from a file.
@@ -402,6 +407,10 @@ If a row or column is divided in the wrong place, use **Choose tables in a PDF**
 Under **Other formats**, choose **Markdown with its files** and check the ZIP entries before saving. Pictures, file links, bibliographies and supported chart and map data can be included. Naming a file in a paragraph or ordinary code block does not attach it.
 
 Choose **Markdown Studio** on **Home** or under **All tools**, then a new document, a template or **Open…**. Four buttons switch between reading, the source, both side by side, and the printed pages. Press **Alt+Shift+V** (**⌥⇧V** on Mac) to move to the next view.
+
+The preview recognises many text drawings, folder trees and aligned columns. If a drawing or code block is wider than the preview, choose **Expand** above it. Press **Esc** to return to the same place.
+
+To keep exact spacing and line breaks in other Markdown readers too, select complete lines in the source and choose **Insert → Keep text layout**. This puts a code block around the selection. Use **Undo** to remove it.
 
 If Studio can’t confirm your latest text, it won’t save an older copy. Keep the tab open and try **Save** again. If the problem continues, copy the source into another document and save it before closing the tab.
 
@@ -435,7 +444,7 @@ Saving to another folder asks whether addresses of pictures and links should be 
 2. Under **Pictures and sources the files refer to**, choose the pictures, a .bib or .json file if the text cites sources, and the .csv, .json or .geojson files that charts and maps name. Nothing else on your computer is opened, and nothing is loaded from the internet. A picture that is missing is named in the result.
 3. Choose the paper, and whether to start with a table of contents. **Save these settings…** keeps them under a name, and Batch and folder rules can use them too. Batch asks for these files as well, for all documents together. A recipe never names files, and a folder rule can't have any.
 
-Diagrams, charts and maps in fences such as ` ```mermaid ` are drawn. [Diagrams, charts and maps](diagrams.md) shows an example of each kind and what isn’t supported.
+Diagrams, charts and maps in fences such as ```` ```mermaid ```` are drawn. [Diagrams, charts and maps](diagrams.md) shows an example of each kind and what isn’t supported.
 
 **Make** offers the same other formats as Markdown Studio.
 
@@ -463,9 +472,11 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 [Make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
 
+Scans that lay up to about 3° askew are read line by line. This also works for files that were recognised earlier or by other programs. After PDF to Word, a note names the lines that became the header and footer.
+
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
-To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back.
+To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
 
 Compare the current page with the scan before you send it. Choose **Text** or **Table**. In a table, each line is a row and each word is a cell. The first row contains the headings. Keep codes as text and choose **Numbers** only for columns you want to calculate with. Confirm the preview, then choose **Send to**. Use **Text** if the rows do not line up.
 
@@ -535,7 +546,7 @@ Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find
 
 For a plain text file, choose **Edit as Word**. Check the changes to spacing and page breaks before opening the copy. Each line becomes a paragraph.
 
-Choose **Tools → Check spelling** to review common English typing mistakes one at a time. The short list works offline. It skips tables, links and paragraphs with pending changes. Use **Undo** to reverse a correction.
+Choose **Tools → Check spelling** to review common English typing mistakes one at a time. The short list is built in. It skips tables, links and paragraphs with pending changes. Use **Undo** to reverse a correction.
 
 Comments from Word stay read-only. For a document with ordinary comments, select another editable paragraph to add a separate comment. For a conversation with replies, add comments in Word instead.
 
@@ -546,6 +557,20 @@ Select words with the mouse or with **Shift** and the arrow keys, also across pa
 Choose **Insert → Contents list** for a list of the headings. In page view, the headings and their page numbers update as you write. Choose a heading in the list to jump to it. **Draft without pages** hides the numbers. A contents list that Word made stays as it is. Font differences can move a line onto another page when you open the copy in Word.
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
+
+### Styles, pictures and reusable text
+
+**Format → Change styles** changes the usual text or a heading everywhere at once. Pick the style, set its font, size, colour or spacing and choose **Apply to all**. Words with a look of their own keep it. **Take styles from a document** copies the styles of another DOCX file. Some files keep a style under a name of their own, for example files from Word in another language. Those styles are greyed out and stay as they are.
+
+Click a picture and open **Picture options** to change its width or description. **Words around it** places the words beside the picture, above and below it, or lets the picture stand behind or in front of them. Then choose the side. **PDF preview** shows the result. A picture from the file keeps its full quality, and you see a smaller copy. In a file with many large photos some are not shown. A line in their place says so, and the saved copy keeps them.
+
+**File → Save as template** keeps the whole document as a start for new ones. **Insert → Reusable text** keeps selected words for other documents. Before you save, a list says what can’t go along, such as hidden text and comments. Both stay on this computer until you remove them.
+
+### Details and a check of the copy
+
+**File → Document details** shows the title, author, company and other details that are saved in the file. Change them, or choose **Clear personal details**. The Word copy gets the new details, and the original stays as it is. Names beside comments stay.
+
+After saving a Word copy, **File → Check the saved copy** reads it from the disk again. It lists what is missing, what is different from the original and what was kept. It compares the words and their order, headers and footers, comments, footnotes, links and the size and place of pictures. It doesn’t check fonts, colours, the design of tables or where pages end. Open the copy to check how it looks.
 
 ### Writing across pages
 
@@ -577,9 +602,11 @@ Choose **Insert → Footnote** for a note at the bottom of the page or **Endnote
 
 If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
-Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
+Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file, one letter per person in a folder or a sheet of labels.
 
-The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Keep a logo in line with the text and use an uncropped picture. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
+**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters, or later choose the same list and folder again. A file that is already in the folder is never written over. It counts as the letter of a person only when it has the words that this letter gets now. If you corrected the list, changed the text or edited the letter by hand, the row says **Not saved** and the file stays as it is. Check it, then move it away or choose another folder. **Continue a ZIP** follows the same rule. It saves a new ZIP file with everything from the earlier one and the missing letters.
+
+The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Use an uncropped picture for a logo. Keep it in line with the text, or choose its place under **Picture options**. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
 
 To include a paragraph only for some people, choose the paragraph and **Add paragraph condition**. Choose a column, enter the exact value and select **Set condition**. For example, use a class name to include a trip reminder for one class. Check **Preview row** for someone in the class and someone outside it. The preview lists any paragraphs left out.
 
@@ -591,7 +618,11 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
-Choose **File → Back up notebook…**. Review the saved notes, pictures and omissions, then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, reminders, drafts and files linked from other folders. Unpack it in a new folder before opening the notes.
+Choose **File → Back up notebook…**. Review the saved notes, pictures, attachments, reminders and omissions. Choose **Add API Studio projects…** to include some. Then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, drafts and files linked from other folders.
+
+To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. Restored notes get the date of the restore. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
+
+If a program that synchronises folders left two versions of a note, both stay until you choose. Your files stay on your computer unless you choose to send them.
 
 To reuse a task filter, choose a folder, tag or priority. Choose **Smart lists**, name the list and choose **Save smart list**. Open the same menu to apply or remove it. The list leaves out search words. With recent files off, it lasts only until you leave the task views or clear history.
 
@@ -605,7 +636,7 @@ Choose a folder for your notebook. Use **New note** on Home or in search and sta
 
 You write in the finished look. Click a tick, a table cell or a heading and change it. From the keyboard, **Ctrl+Enter** (**⌘Enter** on Mac) ticks the task in the current line. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line or list item to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
 
-Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is.
+Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is, or choose to copy it into the notebook. The copy still opens after you move the notebook.
 
 In Notes or on a new picture in a Word copy, choose **Crop and compress**. Drag over the area to keep or use the size controls. Check the preview and choose **Use copy**. The original stays unchanged. A moving GIF added to a note becomes a still picture.
 
@@ -647,7 +678,7 @@ Check the warning when you open an Excel workbook with macros, external links or
 
 ### Compare, clean and transform tables {#data-studio-released}
 
-Compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
+Compare two tables (such as a bank export and your own list), filter, clean or join rows. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
 
 1. Under **1. Open**, choose the first and second tables. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
 2. Under **2. Match columns**, tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
@@ -670,7 +701,13 @@ Dates follow the chosen date convention, so `01/02/2025` read as day/month or mo
 
 ### Edit workbooks, formulas and charts {#upcoming-spreadsheet-studio}
 
-To see which formulas refer to a cell, select it and choose **Data → Trace formula → What uses this cell**. The search checks direct references and ranges in the cells of the current sheet, also in rows and columns the view hides. Formulas on other sheets are not checked. Choose a result to go to it. A partial search cannot rule out other uses.
+To see which formulas refer to a cell, select it and choose **Data → Trace formula → What uses this cell**. The search checks direct references and ranges on every sheet, also in hidden rows and columns and in changes you have not saved. Choose a result to go to it. A partial search cannot rule out other uses.
+
+**Data → Check workbook** looks at every column of every sheet and suggests what to clean up. Nothing is changed.
+
+**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. A cell that can’t come back is marked with the reason. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
+
+**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back. New rows are written from the top, so a remark you typed beside them stays in its place and can end up beside another row. If rows were moved since the last refresh, QuireHut asks you to select the cells again.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -679,6 +716,10 @@ Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, T
 ![A garden budget with totals and a chart in Spreadsheet Studio](screenshots/spreadsheet-studio.webp)
 
 Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
+
+Empty rows and columns follow the data. Type or paste there, or use **Go to**. Clear filters and sorting first to type below the last row. Empty rows are not counted, printed or saved.
+
+If a workbook has no results for its formulas, QuireHut calculates them and says how many. Formulas that it can’t calculate stay empty and are named with their cell.
 
 Use the toolbar to format the selected cells. It has number formats, fonts, colours, borders, alignment and wrapping. The currency button follows the region of your computer. Choose **Number format** for dollars, euros, pounds or yen. **Borders** has a line for every side, for the outside of the selection or for the lines between its cells, with its colour and thickness. **Turn text** writes at an angle or upright. To copy a look, select a cell, choose **Paint formatting** and select the cells to change. Press **Escape** to stop. In a narrow window, choose **Show all tools** to see the rest.
 
@@ -698,13 +739,13 @@ Copy cells and choose **Edit → Paste special** to paste only their values, for
 
 The pictures of an Excel file are shown on its sheets. To add one, select a cell and choose **Insert → Picture in this cell…**. A PNG or JPEG picture is fitted into the cell, or into the cells merged with it, and moves and resizes with them. Drag it to move it and drag its corner for another size. With the keyboard, the arrow keys move it, and **Alt** with the arrow keys changes its size. Press **Enter** or double-click it to describe what it shows, and **Delete** to remove it. The original picture is unchanged. Details such as the place and the camera are left out of the workbook, and a very large picture is made smaller.
 
-**File → Print** shows the pages before you print. Choose the paper, the direction, the margins and whether all columns should fit on one page. Fitted pages leave out the page breaks of the file in that direction, as in Excel. Print the selected cells, the whole sheet or all sheets of the file. Choose **Page breaks** and drag the lines to say where a page ends, or move them with the arrow keys. Repeat the heading row or the first column, and write a header or footer with `{page}` and `{pages}`. The first page can have its own. **Comments at the end** adds a list of the comments. In an Excel file, **Keep with the workbook** saves these choices for next time and for Excel. Charts and pictures are not printed.
+**File → Print** shows the pages before you print. Choose the paper, the direction, the margins and whether all columns should fit on one page. Fitted pages leave out the page breaks of the file in that direction, as in Excel. Print the selected cells, the whole sheet or all sheets of the file. Choose **Page breaks** and drag the lines to say where a page ends, or move them with the arrow keys. Repeat the heading row or the first column, and write a header or footer with `{page}` and `{pages}`. The first page can have its own. **Comments at the end** adds a list of the comments. In an Excel file, **Keep with the workbook** saves these choices for next time and for Excel. Charts are printed where they stand. Under **Charts**, put one on its own page or leave it out. Pictures are not printed, and the preview says how many are missing.
 
 In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or freeze rows and columns. **View → Group** puts the selected rows or columns into a group. The small button beside it folds the group away and shows it again. **Edit → More workbook changes** has the rest, such as moving a row. Clear filters and restore the original order first. **Insert → Link** (**Ctrl+K**, **⌘K** on Mac) takes a web address, an email address or a place such as `Sheet2!A1`. **Insert → Comment** (**Shift+F2**) keeps a remark with a cell, which gets a small corner. QuireHut opens a place in the workbook, but only copies the address of a web page. Open the menu beside the name of the current sheet to rename, duplicate, move, hide or delete it, or to show a hidden sheet. **New sheet** is the plus button after the last tab. You can write in a new or duplicated sheet at once. Renaming a sheet also changes its name in formulas, named ranges and links. It is refused when a pivot table or a shape uses the sheet, when the workbook has macros, or when a formula names a sheet in text. A sheet can't be moved or deleted when something else may depend on it, such as a chart, a table, a named range or a formula that points to another sheet. The message says what it is. Some of these changes are unavailable in very large files.
 
 **Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
 
-Use **Send to** to choose a destination. For letters or a folder run, choose selected rows, visible rows or all saved rows. Save and open a copy first if you edited the data. Check the count and hidden columns before continuing. Choose **Back** to return to the source.
+Use **Send to** to choose a destination. For letters or a folder run, choose selected rows, visible rows or all saved rows. Save and open a copy first if you edited the data. Check the count and hidden columns before continuing. Choose **Back** to return to the source. **Undo sending** takes back what you sent, as long as you have not changed it.
 
 Choose **Document with a refreshable table** to review a spreadsheet change in Word. Choose **Refresh**, review the changed cells and choose **Update table**. **Undo** brings back the previous values. **Change source** lets you compare another file. The Word file keeps the values. With recent files on, QuireHut remembers the link privately when you reopen the unchanged copy in the same place. Clearing history removes the link. Choose **Detach and edit** to make an ordinary table.
 
@@ -736,7 +777,7 @@ To change how a file is read after cleaning, undo the cleaning steps first. Choo
 
 ## Updates
 
-**Before upgrading from 1.3.0 or 1.3.1**, [copy your Browser addresses and save important drafts and sent articles as files](#browser-and-writing-assistant). Then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
+**Before upgrading from 1.3.0 or 1.3.1**, [save important Browser drafts and sent articles as files](#browser-and-writing-assistant) and close Browser. Your Browser setting and saved bookmarks carry over across updates.
 
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
@@ -758,14 +799,14 @@ Every change is shown first, and nothing happens until you agree.
 
 - **Rename:** find and replace, numbers, dates or a pattern for many files. **Undo last rename** takes it back. If a rename is cut off, the old names are put back when QuireHut next starts, or before the next rename in that folder. A newer file with an old name is never written over; the other one is kept beside it with a number. At the next start, a message says what was put back.
 - **Compare and sync:** see what differs between two folders, then update the second one or both. Files are only deleted when you ask for it and confirm it again. Changing a folder or a choice clears the preview, so press **Preview** again before **Sync**. A sync preview lists every deletion and conflict; other long lists show more when you ask.
-- **Pack and open** ZIP, TAR and TAR.GZ. 7z can't be read or written. A password is used once and not kept.
+- **Pack and open** ZIP, TAR and TAR.GZ. Files keep the date they were last changed, so whoever gets the archive can see it. 7z can't be read or written. A password is used once and not kept.
 - **Offline transfer:** make a list of files with their checksums, then copy the files to another folder, each checked against the list. **Open a saved list** to use it later or on another computer. Files in the destination that match the list count as verified. To check a folder you received, choose it as both source and destination and press **Review**. A file counted as verified is read again every time. If the copy was changed or deleted, or you choose another folder, it is copied or reported again. The window shows how many files were in conflict, skipped or could not be copied.
 
 To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-safely).
 
 ## Developer Tools
 
-Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
+Open **All tools → Developer Tools** to use tools such as **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
 
 Choose **Pin tools** to put your most useful shortcuts first until you close QuireHut. In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
@@ -797,23 +838,23 @@ To copy a test email into a note or document, open the message and choose **Dev 
 
 ## Capture
 
-Wait for the recording to finish saving before closing the tab. Cancelling discards that take. A new recording starts from the beginning.
+A recording goes on when you close its tab. Wait until it is saved before you close QuireHut. Cancelling discards that take. A new recording starts from the beginning.
 
 - **Screen picture.** Press **Take a screen picture** and choose what to share when the system asks. **Save picture…** keeps it.
 - **Recording.** Turn on **Record the microphone** for your voice, then **Start recording**. You can pause, stop or cancel. A recording is stored in segments and can use the free space on the disk, leaving a reserve. If the finished file cannot be saved, those segments stay so you can try again or discard that take. Save it before closing the application.
 - **Picture.** **Open a picture…**, then **Annotate or redact** (use **Solid** to remove what is underneath), **Read the text**, pick a colour or measure. Choose **Area** to drag a rectangle, then save or annotate only that part.
-- **On Mac**, if a request is refused, check **System Settings → Privacy & Security**. Look under **Microphone** or **Screen & System Audio Recording**. If you cancelled the request yourself, you can simply try again.
+- **On Mac**, a missing permission is the usual reason that no picture arrives. Allow QuireHut under **Screen & System Audio Recording** and open it again. If a request is refused, check **System Settings → Privacy & Security**. Look under **Microphone** or **Screen & System Audio Recording**. If you cancelled the request yourself, you can simply try again.
 - **On Windows**, **Record only an area** lets you draw the area after choosing the screen or window, and **Record computer sound** adds what the computer plays. The page says whether that sound is really being recorded. These two are not available on macOS or Linux.
 - **On Linux**, recording needs the GStreamer “bad” and “libav” plug-ins and the desktop's screen sharing. A recording can't play in the window, and needs **Repair** before trimming or converting.
 
 ## When something is missing
 
-| Message                                    | What to do                                                                                                                                                  |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| This older or rarer format can't be read   | Files ending in .doc, .xls, .ppt or .odp. Save them as .docx, .xlsx or .pptx in the program they were made with                                             |
-| A language for text recognition is missing | Add its file in Settings, Text recognition                                                                                                                  |
-| A video is stored as HEVC                  | Choose Original to copy it into another format, or extract its audio. To convert or trim it, record with the phone's setting for the most compatible format |
-| HEIC can't be opened                       | This computer has no support for iPhone photos in HEIC format. Export the photo as JPG from your phone                                                      |
+| Message | What to do |
+| --- | --- |
+| This older or rarer format can't be read | Files ending in .doc, .xls, .ppt or .odp. Save them as .docx, .xlsx or .pptx in the program they were made with |
+| A language for text recognition is missing | Add its file in Settings, Text recognition |
+| A video is stored as HEVC | Choose Original to copy it into another format, or extract its audio. To convert or trim it, record with the phone's setting for the most compatible format |
+| HEIC can't be opened | This computer has no support for iPhone photos in HEIC format. Export the photo as JPG from your phone |
 
 ## Your data
 
@@ -825,7 +866,7 @@ Closing the main window or choosing **Quit** checks for unsaved work and running
 
 If the main window stops answering when you try to quit, choose **Wait** to give it more time or **Cancel** to stay open. **Force quit** stops running work and can lose unsaved changes. Only existing recovery copies can be restored. If the window starts responding again, quit normally.
 
-An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
+An open Browser asks about its own drafts, downloads and websites with unsaved changes. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Text you typed on a website is not transferred.
 
 If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
@@ -837,6 +878,8 @@ If QuireHut cannot clear all the copies, it tries to restore your previous setti
 
 An unexpected shutdown leaves retained recovery copies for the next start when **Keep unfinished work** is on. Recovery is not a saved file and may not include the latest change. Save important work yourself.
 
+With **Keep unfinished work** on, Home also offers unsaved picture edits and the fields of a form you were building. Choose **Open with changes** or **Discard**. The original has to be where it was and unchanged. **Undo** right after opening returns to the original.
+
 A mirror checks that it can read the source and makes copies before deleting files. Review any skipped files or conflicts. If the folders changed, compare them again. For archives, clearing the selection means **Extract all**.
 
 If the first folder holds only hidden or system files, nothing is deleted from the second. Check the names and reasons in the sync preview. Deleting more than half of either folder needs separate confirmation.
@@ -845,81 +888,99 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on Linux, Mac and Windows. **Settings → Manage Features** shows **Unavailable in this version**.
+Browser is a separate window that opens websites as they are, with tabs, bookmarks, downloads and sign-ins. It is a **Preview**. It works on Linux, and on a Mac with macOS 14 or later. On Windows and on older Macs, Browser keeps your bookmarks and opens websites in your default browser.
+
+New profiles start with Browser **Off**. Open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again.
+
+If you disable Browser in **Settings → Manage Features**, QuireHut removes **Browser** from **All tools** while keeping your bookmarks, tab addresses, site choices, sign-ins and any retained draft on this device. Choose **Enable** anytime to bring it back.
 
 **Before upgrading from 1.3.0 or 1.3.1:**
 
-1. Open **Browser** from **All tools**. Copy the addresses you need from your tabs and **Bookmarks and history** to a file or your usual browser.
-2. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
-3. Close Browser before installing the update.
+1. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
+2. Close Browser before installing the update.
 
-Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser. QuireHut doesn’t transfer them to another browser automatically.
+Your bookmarks and saved tabs stay when you update.
 
-Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite** for offline edits.
+Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The edits use rules on this computer.
 
-### Try Browser on Linux or Windows
+### Open a website {#try-browser-on-linux-or-windows}
 
-The Browser instructions below apply only to compatible local trials. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
+Once Browser is enabled, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
 
-Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Saved bookmarks, tab addresses, site choices and any retained draft stay on this device unless you separately discard them. Downloaded files stay where you saved them. Reset leaves Browser off, returns Writing Assistant to **Setup needed** and restores the built-in guide. Temporary sign-ins and website edits cannot be restored.
+Type an address or a few words into the address bar and press Enter. Typing sends nothing. A website opens at once, and a search sends your words to the search engine you chose. If the words look like a password or a key, Browser asks first, and **Don’t send** is selected.
 
-In an enabled trial build, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
+Use the up and down arrows to move through your bookmarks, recent history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address.
 
-Enter an address or search in the middle of the page or the address bar. Typing sends nothing. Use the up and down arrows to move through local bookmarks, session history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address. Select the information icon beside the site name to check the connection.
+Choose **More → Browser settings** to change the search engine or the theme, or to search for a setting. Use **More → Zoom** to change the size of a page. Browser remembers the size for that site outside private tabs.
 
-Choose **More → Browser settings** to search for a setting, change the search engine or choose a theme. In Reader Mode, use the book beside the address to adjust line spacing and reading width. Use **More → Zoom** to change the size of the text in this tab.
+**What websites can do here.** Websites run as in other browsers. They can store cookies, play media and connect to other services. Browser always blocks the camera, the microphone and reading your clipboard. A site asks before it uses your location or shows notifications. No website can reach your own computer or the devices in your home or office network.
 
-Press Enter and check the destination. Remove private details before continuing.
+**If a website does not work,** choose **More → Open in default browser…**. Check the displayed address first. It may be shorter, because private details are left out. Your sign-ins stay separate there.
 
-- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. When the page marks a single main section or article, Reader tries to show just that part. For example, it skips the language menu on Wikipedia pages it recognises. Some formatting and surrounding text may be missing. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
-- **Open in default browser** uses that browser’s own sign-ins and privacy settings. Review the displayed address; a safer site address may replace private details, so it may not open the exact page. If no safe address is available, the action is unavailable. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
-- **Browse** is missing from the installers on every system. It appears only in the Linux preview, which developers [build themselves](#test-a-local-project-on-linux). It is offered for eligible HTTPS sites. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Real account sign-ins and website compatibility remain unverified.
+These things do not work in Browser yet:
 
-In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
+- Video calls and anything else that needs a camera or microphone.
+- Passkeys on a Mac.
+- Films and series with copy protection, as on most streaming services.
+- Addresses on your own network, such as a router or a printer, and addresses made only of numbers.
 
-### Save a download in the Linux preview
+Nobody has tried signing in to a Google account yet. Google may refuse it. Use your default browser for that.
 
-This needs the Linux preview, which is not in the installers.
+**On Linux,** websites need three parts of your system: WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy. Many desktops have them already. The download does not contain them. If one is missing, Browser names it and offers your default browser. Install it with the software app of your system. On Ubuntu and Debian, this command installs all three: `sudo apt install libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy`.
 
-In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
+### Profiles and private tabs
 
-Select the download indicator to open **Resources**. You can check progress, cancel or switch tabs while the transfer continues. **Saved** means Browser read the file back and checked its size. It does not mean the file is safe to open. To retry a failed transfer, click the link again. Try a different name or local folder if saving fails.
+A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. The round button with a letter, beside **More**, shows the profile. To keep work apart, choose it, then **Add profile…**, and give the profile a name. Choose the button again to open a tab in another profile.
 
-Use **Open in default browser** if no dialog appears. Redirects, generated links, embedded frames, Reader Mode and local development tabs cannot start a download here.
+To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains.
+
+Save your work first. All website tabs in that profile go to sleep and lose unsaved text. Bookmarks, history and downloaded files stay.
+
+Choose **More → New private tab** for a tab that leaves no cookies, history or bookmarks. Private tabs share one temporary session, which ends when you close the last one. Files you download stay. The site and your network can still see your visit. Writing Assistant is not available there.
+
+### Save a download {#save-a-download-in-the-linux-preview}
+
+Files go straight to your **Downloads** folder. An existing file is never replaced; the new one gets a number. Open the download button in the toolbar to see progress, **Cancel** a file or choose **Show in folder**. You can download several files at once.
+
+On Linux, opening a PDF link downloads the file. Look for **PDF saved** in the toolbar. On a Mac, right-click a link or image and choose **Download Linked File** or **Download Image** when offered.
+
+Browser marks the file as coming from the internet, so your system can warn you when you open it. Browser never opens a file by itself, and **Done** does not mean that a file is safe.
+
+If a download stops, choose the link on the page again. Browser cannot continue a half-finished file. Closing Browser during a download asks first.
+
+To give a website a file, use its own upload button. Your system’s file window opens. The site may receive the file as soon as you choose it.
+
+To save a page as a PDF, choose **More → Print…**. On a Mac choose **PDF → Save as PDF**. On Linux choose **Print to File** and **PDF** if your system offers them. The printed page can look different from the website.
 
 ### Tabs and bookmarks
 
-In trial builds, tabs sit in a flat row. An underline marks the selected tab.
+Choose **+** for a new tab. To open a link in another tab, right-click it, or hold Control (Command on a Mac) while you click. The new tab uses the same sign-in. Windows that a site opens for a sign-in also appear as tabs.
 
-Choose **+** for a new tab or **More → New private tab** for a private one. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
+Right-click a tab to duplicate, pin, mute or move it. A small sign shows which tab plays sound. Drag a tab to move it. Choose **Reopen closed tab** to bring one back.
 
-In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
+If a site warns about unsaved changes, Browser asks before it closes the tab or opens another page. **Stay** keeps the page open. Some sites never warn. Save your work on the site first.
 
-To keep a website open while you follow a link in the Linux preview, right-click the link and choose **Open link in new tab…**. You can also use Ctrl+click or middle-click. Check the address, then choose **Browse in new tab** or **Reader Mode**. Escape returns to the original page. The new tab has a separate sign-in. Starting from a private tab keeps the new tab private.
+Use the star to bookmark a page. Choose **More → Bookmarks and history** to search bookmarks and visits. History starts off in each profile. **Record history this session** forgets visits when Browser closes. **Keep history on this device** saves the listed visits and future ones in this profile.
 
-This action appears for eligible public HTTPS links. If a link needs your existing sign-in, follow it normally in the original tab. Some links contain private information or use a format Browser cannot check. Browser leaves those out of the new-tab menu. Review the full address before opening it in another browser.
+Remove one address or all visits to a site, or choose **Clear history** for the last hour, the last 24 hours or all time. Each address appears once, at its last visit. **Clear all history** also removes the saved tab list and recently closed tabs across profiles. **Stop and clear history** turns recording off for this profile and leaves those tabs alone.
 
-If the site warns about unsaved changes, **Stay** keeps the page open. Enter on the default button or Escape also keeps it open. Choose **Leave** only when you are ready to discard changes. Some sites never warn you. Save your draft before you close or reset a session.
+Browser leaves private details out of everything it keeps. An address with a question mark, a long code or a sign-in in it is not kept in full. The star then saves the start page of the site and says so. A tab that Browser offers next time opens that start page too, and a closed tab with such an address cannot be reopened.
 
-In the Linux preview, select **Blocked** or **Load failed** in the address bar for details. **Review site…** shows the current page’s address before you decide whether to open it in your default browser. Check the address first. A blocked link may point somewhere else. You may need to sign in again. Press Escape to dismiss the details.
+If an older bookmark may contain private details, Browser hides it. You can still open the other bookmarks. The list becomes read-only to keep the original intact.
 
-To check the current page with another account, choose **Open another session**. Check the proposed address. Browser leaves out the query and fragment. If the path looks private, it may suggest the site’s home page. No sign-in details are copied.
+On a new tab, **Add shortcut** saves a bookmark. Drag shortcuts to reorder them, or right-click to edit, move or remove one. Choose **Customize new tab** to start with a blank page or to hide favorites and recent pages.
 
-In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.
+To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs are left out. The choice starts off. Turn it off to remove the list and stop saving tabs. Clearing all history removes the list too, but Browser saves open tabs again while the choice stays on.
 
-Use the star to bookmark an eligible public address. Open the Library from **More → Bookmarks and history** to search saved addresses or turn on history for this session. Query strings and fragments are left out, so check an address before reopening it. Some paths cannot be saved. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+If Browser says the saved tabs changed elsewhere, copy any new addresses you need and reopen Browser. Restore or dismiss the previous list before saving a new one.
 
-If an older bookmark may contain private details, **Library** hides it. You can still open the other bookmarks. The list becomes read-only to keep the original intact.
+### When a page doesn’t load
 
-On a new tab, **Add shortcut** saves a bookmark. Drag shortcuts to reorder them, or right-click to edit, move or remove one. Changes also apply to the Library and optional bookmarks bar. Choose **Customize new tab** to start with a blank page or hide favorites and recent pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
-
-To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off.
-
-Clearing history removes the saved list. If the choice stays on, Browser can save eligible open tabs again. Turn it off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
+A bar under the address says what went wrong, such as a typing mistake in the name, no connection or a certificate that is not valid. Browser never opens a page with a bad certificate. If nothing else was open in the tab, choose **Open in default browser…** there. Otherwise the page before stays in view, and **Open in default browser…** under **More** is for that page. Press Escape to close the bar.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
 
 ### Darken a page
 
@@ -927,62 +988,61 @@ Choose **More → Darken page** to darken the current site. Browser remembers th
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+Choose **More → Send to Markdown Studio** to open the text of the page as a new Markdown document in the main window. It is taken from the page you see, without loading the page again. The document includes the address only when that is safe to save. Check the text and the file name before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
-If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for an article. If the tab unloaded, retry while reviewing its original address, before reopening the page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for an article. This returns to the open document without replacing your edits.
+If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for a page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for a page. This returns to the open document without replacing your edits.
 
-If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload an article to send a fresh copy.
+If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload a page to send a fresh copy.
 
-Studio shows plain text pages and preformatted examples as code blocks. It keeps their line breaks, blank lines and indentation. In a short code example within a paragraph, Studio uses a space for a line break so words and numbers stay separate.
+Some pages change shape on the way. Code keeps its line breaks. Table captions appear above the table, and merged cells become blank cells. If a few rows are much wider than the rest, you may see a list instead of a table. Pages without readable text, such as a map or a game, send nothing.
 
-If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
+With **Keep unfinished work** on, Browser reports whether Studio has a recovery copy. With it off, save the document before you close it.
 
-Wait for Browser to confirm that Markdown Studio opened the draft. With **Keep unfinished work** on, Browser reports whether a recovery copy is available. Opening a tab alone is not proof of recovery. If the message asks you to save, save the document before closing. A confirmed transfer can remove the matching Browser recovery copy; newer edits stay separate.
-
-In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
+In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words.
 
 ### Keyboard shortcuts in Browser
 
-Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 or 1.3.1 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
+Use Control on Linux and Windows, and Command on a Mac. They also work while a website has the keyboard.
 
-| Shortcut with Command or Control | Action                                                                |
-| -------------------------------- | --------------------------------------------------------------------- |
-| L                                | Focus the address bar                                                 |
-| T or Shift+P                     | Open a normal or private tab                                          |
-| W or Shift+T                     | Close the current tab or review an eligible closed address            |
-| D                                | Bookmark the page                                                     |
-| H                                | Open Library                                                          |
-| Shift+A                          | Find an open tab in Resources                                         |
-| Shift+S                          | Open or close the split view                                          |
-| F                                | Find text in an interactive or local project tab in the Linux preview |
-| 1 through 8 or 9                 | Select a numbered tab or the last tab                                 |
+| Shortcut with Command or Control | Action |
+| --- | --- |
+| L | Go to the address bar |
+| T or Shift+N | Open a normal or private tab |
+| W or Shift+T | Close the tab or reopen a closed one |
+| R or Shift+R | Reload, or reload everything afresh |
+| F | Find text on the page |
+| D | Bookmark the page |
+| H (Y on a Mac) | Open bookmarks and history |
+| J | Open downloads |
+| P | Print the page |
+| Shift+A | Find an open tab |
+| Shift+S | Open or close the split view |
+| 1 through 8 or 9 | Select a numbered tab or the last tab |
 
-In **Find in page**, press Enter to search and again to move to the next match. Shift+Enter moves back. Escape closes Find and clears the search text.
+On a Mac, press ⌘[ to go back or ⌘] to go forward. To use the trackpad, turn on **Swipe between pages** in **System Settings → Trackpad → More Gestures**.
+
+In **Find in page**, press Enter for the next match and Shift+Enter for the one before. Escape closes it. [All Browser shortcuts](shortcuts.md#browser)
 
 ### Manage memory
 
-Use the down arrow at the end of the tab strip to search open tabs. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+Use the down arrow at the end of the tab strip to search open tabs by name or site. A check mark shows the current tab. Press Enter for the first match or Escape to cancel.
 
-Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
-
-In **Memory settings**, choose **Keep loaded** to turn off automatic unloading. **Balanced** aims for five loaded tabs and considers pages inactive after 15 minutes. **Save memory** aims for two loaded tabs and waits three minutes. On Linux you can also set a soft memory budget. Use zero to turn it off.
-
-Only inactive Reader Mode pages with safe reload addresses can unload automatically. Interactive sites, local sessions, private tabs and the selected tab stay protected. Browser may stay above its target. A background tab can still use CPU and memory.
+Open **More → Tabs and resources** to see all tabs. Right-click a tab and choose **Put to sleep** to free its memory. It opens its page again when you select it, and text you typed there is lost. Browser never puts a tab to sleep by itself, so many open websites can use a lot of memory. A tab that plays sound, downloads a file or is pinned cannot sleep.
 
 ### Test a local project on Linux
 
-This developer preview is not in any public installer, including the Linux ones. It requires a compatible local development build on Linux with the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. Release builds reject Browser trial options. Enable Browser explicitly in **Settings → Manage Features**. If Browser is unavailable, use your usual browser for your project.
+This is for developers and works on Linux only. Enable Browser explicitly in **Settings → Manage Features**.
 
 1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
 2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
 3. In the fixture, choose **Admin**, then **Open another session**. Review the same address again and choose **Student** in the new tab. Use **Reload** on the test page to check the sign-ins. Sign out of Admin and verify Student stays signed in.
 4. Save any work before closing a session. Closing the tab ends its temporary sign-in. Stop the test server with Ctrl+C when finished.
 
-Use fictional accounts. The project header cannot prove the identity of a local service. Close the tabs before you reuse a server port. Same-origin WebSocket connections require the opt-in header on the upgrade response too. A separate hot-reload port is outside the approved origin. End-to-end Vite compatibility remains unverified.
+Use fictional accounts. The project header cannot prove the identity of a local service. Close the tabs before you reuse a server port. Same-origin WebSocket connections require the opt-in header on the upgrade response too. Downloads and file selection stay off in a local project.
 
 ### Rephrase a selection
 
-For offline writing without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
+To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need Browser to be enabled.
 
 1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
@@ -990,8 +1050,8 @@ For offline writing without Browser, enable **Writing Assistant** in **Settings 
 4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
 5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
 
-The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+On Linux you can also select words in a plain text box of a website and right-click to rewrite them. Check the result, because this is new. Rich editors, private tabs and fields for passwords or payment are left out. On a Mac, write in the Browser draft and copy the text to the website.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
+**Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; text you typed on a website is not recovered.
 
-**Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.
+**Manage Features** can disable either tool independently. Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

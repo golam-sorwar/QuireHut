@@ -3,7 +3,7 @@ import { publicCheck } from './checks';
 import { hiddenMessage, knownSecret, type LiveMessage } from './live';
 import { atPath, checkField } from './response';
 
-export const modes = { ws: 'WebSocket', sse: 'Event stream', inbox: 'Webhook inbox' } as const;
+export const modes = { ws: 'WebSocket', sse: 'Event stream', graphql: 'GraphQL', inbox: 'Webhook inbox' } as const;
 export const selectionLimit = 100;
 export const messageChecks = {
   json: 'JSON with unique fields',
@@ -13,7 +13,7 @@ export const messageChecks = {
 };
 export type MessageCheck = keyof typeof messageChecks;
 
-function outcome(message: LiveMessage, check: MessageCheck, field: string, value: string) {
+export function outcome(message: LiveMessage, check: MessageCheck, field: string, value: string) {
   const { text } = message;
   if (text === hiddenMessage || text === '[private message]' || text === '*') return 'Skipped: private';
   if (message.kind === 'binary' || text === '[binary message]') return 'Skipped: binary';
@@ -76,8 +76,9 @@ export function reviewMessages(
 export function messageLines(messages: readonly LiveMessage[]) {
   let remaining = 8 * 1024 * 1024;
   const lines: string[] = [];
-  for (const { id, kind, at, text, method, path } of messages) {
-    const line = JSON.stringify({ id, kind: kind === 'sent' ? 'sent' : 'received', at, text, method, path }) + '\n';
+  for (const { id, kind, at, text, method, path, status, signature } of messages) {
+    const line =
+      JSON.stringify({ id, kind: kind === 'sent' ? 'sent' : 'received', at, text, method, path, status, signature }) + '\n';
     remaining -= bytes(line);
     if (remaining < 0) return;
     lines.push(line);

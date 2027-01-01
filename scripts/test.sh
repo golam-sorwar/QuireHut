@@ -1,7 +1,27 @@
 #!/bin/sh
 # Builds everything first: the end-to-end tests start the real worker binary.
+# Words after the name go to the Rust tests. Then only those run, and not the ones of the page.
 set -e
 cd "$(dirname "$0")/.."
+
+if [ "$1" != --names ]; then
+  # Some Rust tests read and write Office files with Python. Without its packages dozens fail long after the build.
+  python_ready() { "$1" -I -c 'import docx, pptx, openpyxl, PIL, numpy' >/dev/null 2>&1; }
+  if [ -x vendor/test-python/bin/python3 ] && python_ready vendor/test-python/bin/python3; then
+    PATH="$PWD/vendor/test-python/bin:$PATH"
+    export PATH
+  elif ! python_ready python3; then
+    cat >&2 <<'EOF'
+The tests need a Python with python-docx, python-pptx, openpyxl, pillow and numpy:
+
+  python3 -m venv vendor/test-python
+  vendor/test-python/bin/python3 -m pip install python-docx python-pptx openpyxl pillow numpy
+EOF
+    exit 1
+  fi
+  # One build at a time for all checkouts on this computer.
+  if [ -z "$CI$QHEAVY_HELD" ]; then exec bash scripts/heavy sh scripts/test.sh "$@"; fi
+fi
 
 # Tests that hold a fixed fault in place. A fault can come back unnoticed once its test is gone, so one that is
 # removed, renamed or ignored fails the run. They are looked for in the source, as some run on one system only.
@@ -247,20 +267,19 @@ found=$(find crates apps/desktop/src-tauri/src -name '*.rs' -exec awk '
   { if (test && !off && match($0, /fn [a-z0-9_]+/)) print substr($0, RSTART + 3, RLENGTH - 3); test = off = 0 }
 ' {} +)
 # Read the list once. Early exits from grep can break the writer's pipe.
-printf '%s\n' "$found" | awk -v expected="$rust_tests" '
+# The names go through the environment, because awk on a Mac takes no line ends in -v.
+printf '%s\n' "$found" | EXPECTED="$rust_tests" awk '
   { found[$1] = 1 }
   END {
-    n = split(expected, names)
+    n = split(ENVIRON["EXPECTED"], names)
     for (i = 1; i <= n; i++)
       if (!(names[i] in found)) { print "expected test is missing: " names[i]; missing = 1 }
     exit missing
   }
 ' >&2
 
-page_names() (
-  cd apps/desktop
-  # The list leaves out tests that are skipped, so those count as missing too.
-  pnpm exec vitest list >"${TMPDIR:-/tmp}/page-tests.$$"
+# Looks for the names in the file "$1", with one test on each line.
+page_names() {
   printf '%s\n' "$page_tests" | awk -F'|' '
     FILENAME != "-" { listed[++n] = $0; next }
     NF == 2 {
@@ -270,18 +289,47 @@ page_names() (
       if (!found) { print "expected test is missing: " $1 ": " $2; bad = 1 }
     }
     END { exit bad }
-' "${TMPDIR:-/tmp}/page-tests.$$" - >&2 || { rm -f "${TMPDIR:-/tmp}/page-tests.$$"; exit 1; }
-  rm -f "${TMPDIR:-/tmp}/page-tests.$$"
-)
+' "$1" - >&2
+}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 # `--names` only looks whether the tests are still there, without running them.
 if [ "$1" = --names ]; then
-  page_names
+  # The list leaves out tests that are skipped, so those count as missing too.
+  (cd apps/desktop && pnpm exec vitest list) >"$work/names"
+  page_names "$work/names"
   exit
 fi
 
-cargo all
-cargo test-all "$@"
-page_names
-cd apps/desktop
-pnpm test
+# HEIC needs libheif. .cargo/config.toml has the same features, so nothing is compiled twice.
+features="--features ff-worker/heif"
+if command -v pkg-config >/dev/null && ! pkg-config --exists libheif; then
+  echo "libheif is not installed. HEIC pictures are left out." >&2
+  features=
+fi
+# Without this library the window cannot be compiled, and everything else still can. CI must never leave it out.
+if [ -z "$CI" ] && [ "$(uname)" = Linux ] && command -v pkg-config >/dev/null && ! pkg-config --exists webkit2gtk-4.1; then
+  echo "WebKitGTK is not installed. The window is left out." >&2
+  features="--exclude quirehut-desktop $features"
+fi
+# shellcheck disable=SC2086
+cargo build --locked --workspace $features
+if cargo nextest --version >/dev/null 2>&1; then
+  # Each test in a process of its own, those of all packages side by side. It leaves examples in comments out.
+  cargo nextest run --config-file .github/nextest.toml --locked --workspace $features "$@"
+  [ $# -gt 0 ] || cargo test --locked --workspace $features --doc --quiet
+else
+  cargo test --locked --workspace $features "$@"
+fi
+[ $# -eq 0 ] || exit 0
+# The run itself says which tests there were. Listing them first would load every file twice.
+(cd apps/desktop && pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$work/page.json")
+node -e '
+  const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  for (const file of testResults)
+    for (const t of file.assertionResults)
+      if (t.status === "passed")
+        console.log([file.name.replaceAll("\\", "/").replace(/^.*\/apps\/desktop\//, ""), ...t.ancestorTitles, t.title].join(" > "));
+' "$work/page.json" >"$work/names"
+page_names "$work/names"

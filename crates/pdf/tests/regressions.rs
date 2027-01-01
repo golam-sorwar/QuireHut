@@ -779,7 +779,21 @@ fn comments_without_a_drawing_reach_the_sheets_they_are_printed_on() {
     let src = d.save().unwrap();
 
     let mut n = Doc::open(&src, None).unwrap();
-    impose::n_up(&mut n, 2, 1, 600.0, 400.0, 0.0, None, 0.0, &[], &[]).unwrap();
+    impose::n_up(
+        &mut n,
+        2,
+        1,
+        600.0,
+        400.0,
+        &impose::NUpStyle {
+            gap: 0.0,
+            background: None,
+            radius: 0.0,
+            slots: &[],
+            placements: &[],
+        },
+    )
+    .unwrap();
     assert!(
         n.warnings.iter().all(|w| w.code != "comments-without-appearance"),
         "{:?}",
@@ -1180,4 +1194,127 @@ fn right_to_left_description_survives_editing() {
     assert_eq!(after.text, new);
     let seen = Pdfium::get().unwrap().open(out, None).unwrap().text(0).unwrap().plain();
     assert_eq!(seen.split_whitespace().collect::<Vec<_>>().join(" "), new);
+}
+
+/// A document in which only the attached files can be locked. `settings` is what its own settings say about them.
+/// `a.txt` follows those settings, `b.txt` names its lock itself, and `spoil` cuts off a piece of both.
+fn with_locked_files(settings: Option<&str>, locked: bool, spoil: bool) -> Vec<u8> {
+    use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+    use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+    use std::{collections::BTreeMap, sync::Arc};
+    let mut d = blank(1);
+    let mut names = vec![];
+    let mut files = vec![];
+    for (n, own) in [("a.txt", false), ("b.txt", locked)] {
+        let f = d.add_stream(dict([("Type", name("EmbeddedFile"))]), n.repeat(200).into_bytes());
+        if own {
+            let way = dict([("Type", name("CryptFilterDecodeParms")), ("Name", name("StdCF"))]);
+            let Object::Stream(s) = d.d.get_object_mut(f).unwrap() else {
+                panic!()
+            };
+            s.dict
+                .set("Filter", Object::Array(vec![name("Crypt"), name("FlateDecode")]));
+            s.dict.set("DecodeParms", Object::Array(vec![way.into(), Object::Null]));
+        }
+        files.push(f);
+        let spec = dict([
+            ("Type", name("Filespec")),
+            ("F", text(n)),
+            ("EF", dict([("F", f.into())]).into()),
+        ]);
+        names.extend([text(n), d.d.add_object(spec).into()]);
+    }
+    let list = dict([("Names", Object::Array(names))]);
+    let c = d.catalog_mut().unwrap();
+    c.set("Names", dict([("EmbeddedFiles", list.into())]));
+    // The same word in another place says nothing about the lock.
+    c.set("PieceInfo", dict([("X", dict([("EFF", name("StdCF"))]).into())]));
+    let id = Object::String(vec![7; 16], lopdf::StringFormat::Hexadecimal);
+    d.d.trailer.set("ID", Object::Array(vec![id.clone(), id]));
+    d.d.version = "2.0".into();
+    let (key, way) = ([9; 32], Arc::new(Aes256CryptFilter) as Arc<dyn CryptFilter>);
+    let old = Arc::new(lopdf::encryption::crypt_filters::Rc4CryptFilter) as Arc<dyn CryptFilter>;
+    let way = if locked { way } else { old };
+    let state = EncryptionState::try_from(EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), way.clone())]),
+        file_encryption_key: &key,
+        stream_filter: b"Identity".to_vec(),
+        string_filter: b"Identity".to_vec(),
+        owner_password: "boss",
+        user_password: "open",
+        permissions: Permissions::all(),
+    })
+    .unwrap();
+    d.d.encrypt(&state).unwrap();
+    for f in files {
+        let Object::Stream(s) = d.d.get_object_mut(f).unwrap() else {
+            panic!()
+        };
+        if locked {
+            s.set_content(way.encrypt(&key, &s.content).unwrap());
+        }
+        if spoil {
+            s.set_content(s.content[..s.content.len() - 3].to_vec());
+        }
+    }
+    let lock = d.d.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+    if let Some(n) = settings {
+        d.dict_mut(lock).unwrap().set("EFF", name(n));
+    }
+    let mut b = vec![];
+    d.d.save_to(&mut b).unwrap();
+    b
+}
+fn attached(b: &[u8], n: &str) -> Vec<u8> {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.pdf");
+    std::fs::write(&f, b).unwrap();
+    let o = std::process::Command::new("qpdf")
+        .args(["--password=open", &format!("--show-attachment={n}")])
+        .arg(f)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    o.stdout
+}
+
+/// Some programs lock only the attached files. The reader left those locked, so a copy without a password held files
+/// that nobody could open.
+#[test]
+fn files_with_a_lock_of_their_own_are_opened_with_the_document() {
+    let b = with_locked_files(Some("StdCF"), true, false);
+    // qpdf follows only a lock that the file itself names.
+    assert_eq!(attached(&b, "b.txt"), b"b.txt".repeat(200), "the made file itself");
+    let mut d = Doc::open(&b, Some("open")).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let out = d.save().unwrap();
+    for n in ["a.txt", "b.txt"] {
+        assert_eq!(attached(&out, n), n.repeat(200).as_bytes());
+    }
+}
+
+/// A word somewhere in the bytes was taken for the setting, and opening a file that was never locked spoiled it.
+#[test]
+fn files_that_were_never_locked_stay_as_they_are() {
+    for settings in [None, Some("Identity")] {
+        let b = with_locked_files(settings, false, false);
+        let mut d = Doc::open(&b, Some("open")).unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        let out = d.save().unwrap();
+        for n in ["a.txt", "b.txt"] {
+            assert_eq!(attached(&out, n), n.repeat(200).as_bytes(), "{settings:?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_unlocked_is_left_alone_and_named() {
+    let b = with_locked_files(Some("StdCF"), true, true);
+    let d = Doc::open(&b, Some("open")).unwrap();
+    let w = d.warnings.iter().find(|w| w.code == "attachments-locked");
+    assert_eq!(w.map(|w| w.detail.as_str()), Some("a.txt, b.txt"));
+    let kept = |s: &&Stream| s.filters().is_ok_and(|f| f.contains(&&b"Crypt"[..]));
+    let all = d.d.objects.values().filter_map(|o| o.as_stream().ok());
+    assert_eq!(all.filter(kept).count(), 1, "the lock stays named");
 }

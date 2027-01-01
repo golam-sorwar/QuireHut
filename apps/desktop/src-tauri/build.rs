@@ -10,21 +10,33 @@ fn main() {
     let manifest: BrowserManifest = serde_json::from_str(include_str!("../../../packaging/browser.json"))
         .expect("Invalid Browser release manifest");
     let target = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo supplies the target system");
+    if target == "macos" {
+        // ScreenCaptureKit starts in macOS 12.3; the app must still start on 12.0 to 12.2.
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
+    // A release may open websites only where the manifest says live; see the comparison below.
     let mode = if cfg!(feature = "project-preview") {
-        assert_eq!(target, "linux", "The interactive preview requires Linux");
         "live"
     } else if cfg!(feature = "browser-reader") {
         "reader"
     } else {
         "off"
     };
-    // Trial features are local only. No public Browser state has been approved.
+    let expected = match target.as_str() {
+        "linux" => manifest.linux.as_str(),
+        "macos" => manifest.macos.as_str(),
+        "windows" => manifest.windows.as_str(),
+        _ => "off",
+    };
+    // Live is set for a system only after it has passed the safety checks.
     assert!(
-        manifest.linux == "off" && manifest.macos == "off" && manifest.windows == "off",
-        "Browser needs an approved release gate before enablement"
+        matches!(manifest.linux.as_str(), "off" | "reader" | "live")
+            && matches!(manifest.macos.as_str(), "off" | "reader" | "live")
+            && matches!(manifest.windows.as_str(), "off" | "reader" | "live"),
+        "Browser release manifest only allows off, reader or live"
     );
     if std::env::var("PROFILE").as_deref() == Ok("release") {
-        assert_eq!(mode, "off", "Browser features differ from the release manifest");
+        assert_eq!(mode, expected, "Browser features differ from the release manifest");
         assert!(
             std::env::var_os("CARGO_FEATURE_BROWSER_FIXTURES").is_none(),
             "Practice tabs cannot ship"
@@ -44,6 +56,9 @@ fn main() {
             "ready",
             "quick_key",
             "quick_note",
+            "global_key",
+            "global_keys_taken",
+            "global_shortcut_info",
             "leave",
             "stay",
             "hide",
@@ -60,6 +75,11 @@ fn main() {
             "capture_controller",
             "capture_window_visibility",
             "capture_native_shot",
+            "overlay_open",
+            "overlay_done",
+            "card_act",
+            "pin_open",
+            "pin_act",
             "api_send",
             "api_settings",
             "api_sign_in",

@@ -6,7 +6,13 @@ use crate::{
 use ff_core::{recipe::Conflict, ApiProject};
 use ff_core::{FfError, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::{Mutex, MutexGuard},
+};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -75,6 +81,19 @@ pub enum ApiStudioAsk {
     },
     History {},
     ClearHistory {},
+    /// Keeps one reply on this computer, only after a person chose it.
+    KeepAnswer {
+        answer: Box<crate::api_history::ApiAnswer>,
+        // What must not reach the kept reply.
+        secrets: Vec<String>,
+    },
+    KeptAnswers {},
+    KeptAnswer {
+        id: String,
+    },
+    DropAnswer {
+        id: String,
+    },
     Answer {
         id: String,
         offset: usize,
@@ -115,12 +134,24 @@ impl Broker {
                     save_grant: None,
                 })?;
                 file.identity.check(&file.path)?;
+                let Reply::Json(project) = result else {
+                    return Err(FfError::WorkerCrashed);
+                };
+                let mut project: ApiProject = serde_json::from_value(project).map_err(|_| FfError::WorkerCrashed)?;
+                let upgraded = project.upgrade();
+                if upgraded {
+                    older().insert(handle.clone());
+                } else {
+                    older().remove(&handle);
+                }
                 self.history.add(std::slice::from_ref(&file.path), Visit::Opened);
                 self.api_files
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(handle, (file.path, file.identity));
-                Ok(result)
+                let mut answer = serde_json::to_value(project).map_err(|_| FfError::WorkerCrashed)?;
+                answer["upgraded"] = upgraded.into();
+                Ok(Reply::Json(answer))
             }
             ApiStudioAsk::Save { grant, project, copy } => {
                 let Allowed::File(to) = self.allowed(&grant)? else {
@@ -145,19 +176,27 @@ impl Broker {
                     .get_mut(&handle)
                     .ok_or_else(|| FfError::invalid("Open this API project again or save a copy."))?;
                 let project = for_storage(project)?;
-                *identity = match replace_project(&self.scratch, to, &project, Some(identity)) {
+                let earlier = older().contains(&handle);
+                let result = (|| -> Result<_> {
+                    let kept = earlier.then(|| keep_earlier(&self.scratch, to, identity)).transpose()?;
+                    Ok((replace_project(&self.scratch, to, &project, Some(identity))?, kept))
+                })();
+                let (saved_as, kept) = match result {
                     Err(FfError::InputChanged) => return to_json(serde_json::json!({"changed":true})),
                     other => other?,
                 };
+                *identity = saved_as;
+                older().remove(&handle);
                 let saved = to.clone();
                 drop(files);
                 self.history.add(std::slice::from_ref(&saved), Visit::Saved);
                 to_json(
-                    serde_json::json!({"handle":handle,"name":saved.file_name().unwrap_or_default().to_string_lossy()}),
+                    serde_json::json!({"handle":handle,"name":saved.file_name().unwrap_or_default().to_string_lossy(),"earlier":kept}),
                 )
             }
             ApiStudioAsk::CloseProject { handle } => {
                 self.api_files.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+                older().remove(&handle);
                 to_json(true)
             }
             ApiStudioAsk::Recover {} => {
@@ -194,6 +233,13 @@ impl Broker {
             ApiStudioAsk::History {} => to_json(self.api_history.list()),
             ApiStudioAsk::ClearHistory {} => {
                 self.api_history.clear()?;
+                to_json(true)
+            }
+            ApiStudioAsk::KeepAnswer { answer, secrets } => to_json(self.api_history.keep_answer(*answer, &secrets)?),
+            ApiStudioAsk::KeptAnswers {} => to_json(self.api_history.answers()?),
+            ApiStudioAsk::KeptAnswer { id } => to_json(self.api_history.answer(&id)?),
+            ApiStudioAsk::DropAnswer { id } => {
+                self.api_history.drop_answer(&id)?;
                 to_json(true)
             }
             ApiStudioAsk::Answer { id, offset, limit } => {
@@ -261,6 +307,12 @@ impl Broker {
     }
 }
 
+/// Open projects whose file still has an older format. The first save keeps a copy of such a file.
+static OLDER: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+fn older() -> MutexGuard<'static, BTreeSet<String>> {
+    OLDER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A secret field has no value in the storage type. Never persist a resolved request.
 fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<ff_export::Identity> {
     replace_project(scratch, to, &project, None)
@@ -297,10 +349,66 @@ fn replace_project(
     result?.1.ok_or(FfError::DestinationExists)
 }
 
+/// The name of the copy of an older file: `Orders (earlier version).api.json`. A number stands before the whole
+/// ending, because only a name with that ending is a project.
+fn earlier_name(name: &str, n: usize) -> String {
+    let at = name
+        .len()
+        .checked_sub(".api.json".len())
+        .filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".api.json"))
+        .or_else(|| name.rfind('.').filter(|&at| at > 0))
+        .unwrap_or(name.len());
+    let number = if n > 1 { format!(" ({n})") } else { String::new() };
+    format!("{} (earlier version){number}{}", &name[..at], &name[at..])
+}
+
+/// Puts the bytes of an older project beside it, before the file itself takes the new format.
+fn keep_earlier(scratch: &Path, file: &Path, known: &ff_export::Identity) -> Result<String> {
+    let dir = file.parent().ok_or_else(|| FfError::invalid("Choose a folder."))?;
+    let name = file
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| FfError::invalid("Choose a file name."))?;
+    let staged = scratch.join(ff_jobs::id());
+    let result = (|| -> Result<_> {
+        let source = File::open(file)?;
+        // The name can lead to another file by now. Copy only the file that was opened.
+        if ff_export::Identity::of_file(&source)? != *known {
+            return Err(FfError::InputChanged);
+        }
+        let rights = source.metadata()?.permissions();
+        std::io::copy(&mut source.take(4 << 20), &mut File::create(&staged)?)?;
+        let sha = ff_export::sha256_file(&staged)?;
+        let sources = [(file.to_owned(), known.clone())];
+        for n in 1..100_000 {
+            let wanted = earlier_name(name, n);
+            let place = dir.join(&wanted);
+            match ff_export::publish(&staged, dir, &wanted, Conflict::Ask, &sources) {
+                Ok(_) => {
+                    // A private project stays as private in its copy.
+                    std::fs::set_permissions(&place, rights)?;
+                    return Ok(wanted);
+                }
+                // A save that failed after its copy was made must not make another one.
+                Err(FfError::DestinationExists) => {
+                    if place.is_file() && ff_export::sha256_file(&place).is_ok_and(|there| there == sha) {
+                        std::fs::set_permissions(&place, rights)?;
+                        return Ok(wanted);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(FfError::DestinationExists)
+    })();
+    let _ = std::fs::remove_file(staged);
+    result
+}
+
 pub(crate) const DRAFT: &str = "api-draft.json";
 fn for_storage(mut project: ApiProject) -> Result<ApiProject> {
     project.check_storage()?;
-    project.format = Some(2);
+    project.upgrade();
     Ok(project)
 }
 
@@ -326,9 +434,11 @@ fn get_draft(path: &Path) -> Result<Option<ApiProject>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let project = crate::settings::read(path)
+    let mut project: ApiProject = crate::settings::read(path)
         .ok_or_else(|| FfError::invalid("Could not read the API recovery file. Open your saved project."))?;
-    for_storage(project).map(Some)
+    project.check_opening()?;
+    project.upgrade();
+    Ok(Some(project))
 }
 
 #[test]
@@ -383,7 +493,7 @@ mod project_tests {
         fs::write(&file, serde_json::to_vec(&project).unwrap()).unwrap();
         let first = Identity::of(&file).unwrap();
         let current = for_storage(project).unwrap();
-        assert_eq!(current.format, Some(2));
+        assert_eq!(current.format, Some(3));
         first.check(&file).unwrap();
         replace_project(dir.path(), &file, &current, Some(&first)).unwrap();
         let saved: ApiProject = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -424,12 +534,28 @@ mod project_tests {
     }
 
     #[test]
+    fn recovered_work_with_a_token_can_be_read_and_is_not_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("draft.json");
+        let mut project = old();
+        project.requests[0].headers[0] = ff_core::ApiField::Plain {
+            name: "X-Entry".into(),
+            value: ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2ln"].join("."),
+        };
+        fs::write(&draft, serde_json::to_vec(&project).unwrap()).unwrap();
+        let read = get_draft(&draft).unwrap().unwrap();
+        assert_eq!(read.requests[0].headers, project.requests[0].headers);
+        let error = put_draft(&draft, Some(read)).unwrap_err().to_string();
+        assert!(error.contains("from request 1 and"), "{error}");
+    }
+
+    #[test]
     fn projects_and_recovery_only_keep_slots() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = old();
         let draft = dir.path().join("draft.json");
         put_draft(&draft, Some(project.clone())).unwrap();
-        assert_eq!(get_draft(&draft).unwrap().unwrap().format, Some(2));
+        assert_eq!(get_draft(&draft).unwrap().unwrap().format, Some(3));
         project.requests[0].headers[0] = ff_core::ApiField::Plain {
             name: "Authorization".into(),
             value: "Bearer synthetic-value".into(),
@@ -439,7 +565,61 @@ mod project_tests {
         put_draft(&draft, None).unwrap();
         assert_eq!(get_draft(&draft).unwrap(), None);
         let mut future = old();
-        future.format = Some(3);
+        future.format = Some(4);
         assert!(for_storage(future).is_err());
+    }
+
+    #[test]
+    fn an_older_file_is_copied_byte_for_byte_before_it_takes_the_new_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Orders.api.json");
+        // The spaces and the order of the fields are a person's own.
+        let status = |value: &str| json!([{"kind":"status","field":"","value":value}]);
+        let mut project = serde_json::to_value(old()).unwrap();
+        project["format"] = json!(2);
+        project["checks"] = json!([status("200"), status("404")]);
+        let former = format!("  {project}\n\n");
+        fs::write(&file, &former).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let known = Identity::of(&file).unwrap();
+        let copy = dir.path().join("Orders (earlier version).api.json");
+        // Another file with that name is never touched.
+        fs::write(&copy, "mine").unwrap();
+        let kept = keep_earlier(scratch.path(), &file, &known).unwrap();
+        assert_eq!(kept, "Orders (earlier version) (2).api.json");
+        // Trying again finds the copy that was made, and makes it private if that failed before.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path().join(&kept), fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert_eq!(keep_earlier(scratch.path(), &file, &known).unwrap(), kept);
+        assert_eq!(fs::read(&copy).unwrap(), b"mine");
+        assert_eq!(fs::read_to_string(dir.path().join(&kept)).unwrap(), former);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir.path().join(&kept)), 0o600);
+        }
+        let current = for_storage(serde_json::from_value(project).unwrap()).unwrap();
+        replace_project(scratch.path(), &file, &current, Some(&known)).unwrap();
+        let saved: ApiProject = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved.requests[0].checks.as_ref().unwrap()[0].value, "200");
+        assert_eq!(saved.checks.unwrap()[0][0].value, "404");
+        // A file that changed outside is neither copied nor replaced.
+        assert!(matches!(
+            keep_earlier(scratch.path(), &file, &known),
+            Err(FfError::InputChanged)
+        ));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+        assert_eq!(earlier_name("Orders.json", 1), "Orders (earlier version).json");
+        assert_eq!(earlier_name("Orders", 1), "Orders (earlier version)");
     }
 }

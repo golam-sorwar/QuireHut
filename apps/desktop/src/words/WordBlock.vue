@@ -29,7 +29,7 @@ const props = defineProps<{
   /** Why it can't be changed, for a paragraph that is only shown. */
   reason: string;
 }>();
-const emit = defineEmits<{ go: [i: number]; drop: [] }>();
+const emit = defineEmits<{ go: [i: number]; drop: []; caption: [] }>();
 const { typeInto, replace, input, paste, span, choose, index: at, draft, blocks } = props.editor;
 const object = computed(() => !!(props.block.table || props.block.picture || props.block.contents));
 const room = inject(roomKey, () => undefined);
@@ -90,7 +90,9 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
           :picture="block.picture"
           :data-at="index"
           :disabled="disabled"
+          @focusin="focused"
           @change="(picture, typed) => drawn({ ...block, picture }, typed)"
+          @caption="emit('caption')"
         />
         <ContentsList
           v-else
@@ -108,7 +110,7 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
     </div>
     <div v-else data-lines :style="inner">
       <div v-if="block.locked" tabindex="0" :data-at="index" class="locked" :title="reason" :style="display(block, look)">
-        {{ block.text }}
+        {{ block.text || (blockLook?.unseen ? reason : '') }}
       </div>
       <WordLine
         v-else
@@ -132,7 +134,7 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
         {{ j + 1 }} · {{ r.endnote ? 'Endnote' : 'Footnote' }}: {{ note(r) }}
       </small>
     </div>
-    <small v-if="block.locked && !object" class="reason">{{ reason }}</small>
+    <small v-if="block.locked && !object && !blockLook?.unseen" class="reason">{{ reason }}</small>
   </div>
 </template>
 <style scoped>

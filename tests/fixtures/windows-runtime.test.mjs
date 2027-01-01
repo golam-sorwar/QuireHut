@@ -197,7 +197,7 @@ test('a valid machine or user runtime wins over missing or malformed entries and
         if (outdated) {
           assert.ok(result.details[0].includes(version));
           assert.ok(result.details[0].includes(minimum));
-          assert.match(result.details[0], /Offline tools can still be installed/);
+          assert.match(result.details[0], /The other tools can still be installed/);
           assert.match(result.details[0], /Setup will not download or update WebView2/);
           for (const text of [...result.details, ...result.messages]) {
             assert.match(text, /administrator/);

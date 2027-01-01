@@ -122,7 +122,7 @@ pub fn redact(
     }
 
     let mut sanitized_view = None;
-    for p in 0..view.pages {
+    for (p, page_boxes) in boxes.iter_mut().enumerate().take(view.pages) {
         if !rasterized.contains(&p) {
             let s = cleaned_src.as_ref().unwrap();
             let src_ids = src_page_ids.as_ref().unwrap();
@@ -170,7 +170,7 @@ pub fn redact(
                     img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
                 }
             }
-            boxes[p].push(b);
+            page_boxes.push(b);
         }
         // Rebuilding removes the text layer even when a missed word is still readable in the pixels.
         // Look up occurrences in the source while the cleaned image is available. Hidden text on a
@@ -400,12 +400,11 @@ fn verify(
     if v.pages != source.pages {
         return Err(FfError::verify("pages are missing from the redacted copy"));
     }
-    for p in 0..v.pages {
+    for (p, bs) in boxes.iter().enumerate().take(v.pages) {
         if redacted.contains(&p) {
             if !v.text(p)?.plain().trim().is_empty() {
                 return Err(FfError::verify("text survived in the redacted copy"));
             }
-            let bs = &boxes[p];
             if bs.is_empty() {
                 continue;
             }

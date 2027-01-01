@@ -5,20 +5,26 @@ import AppIcon from '@/components/AppIcon.vue';
 import { modals, useVisible } from '@/lib/shortcuts';
 
 /** With a name for its size, the panel can be made wider or narrower and keeps that for the next time. */
-const props = defineProps<{ title: string; size?: string }>();
-const least = 240,
-  most = 520;
+const props = withDefaults(
+  defineProps<{ title: string; size?: string; most?: number; autoFocus?: boolean; resetOnTitle?: boolean }>(),
+  {
+    most: 520,
+    autoFocus: true,
+    resetOnTitle: true,
+  },
+);
+const least = 240;
 const width = props.size ? remembered<number>('size.' + props.size, 320) : undefined;
-const resize = (to: number) => width && (width.value = Math.round(Math.max(least, Math.min(most, to))));
+const resize = (to: number) => width && (width.value = Math.round(Math.max(least, Math.min(props.most, to))));
 function drag(event: PointerEvent) {
   if (!(event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) return;
   resize(panel.value!.getBoundingClientRect().right - event.clientX);
 }
 function arrow(event: KeyboardEvent) {
-  const by = { ArrowLeft: 16, ArrowRight: -16 }[event.key];
-  if (!by) return;
+  const to = { ArrowLeft: width!.value + 16, ArrowRight: width!.value - 16, Home: least, End: props.most }[event.key];
+  if (to === undefined) return;
   event.preventDefault();
-  resize(width!.value + by);
+  resize(to);
 }
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>(),
@@ -53,12 +59,18 @@ function escape(event: KeyboardEvent) {
 }
 onMounted(() => {
   compact.addEventListener('change', layout);
-  enter();
+  if (props.autoFocus) enter();
 });
-watch(() => props.title, enter, { flush: 'post' });
+watch(
+  () => props.title,
+  () => {
+    if (props.autoFocus) enter();
+  },
+  { flush: 'post' },
+);
 onBeforeUnmount(() => {
   compact.removeEventListener('change', layout);
-  if (!visible.value || modals.open) return;
+  if (!props.autoFocus || !visible.value || modals.open) return;
   if (document.activeElement !== document.body && !panel.value?.contains(document.activeElement)) return;
   if (opener?.isConnected) opener.focus();
 });
@@ -100,7 +112,7 @@ onBeforeUnmount(() => {
         <AppIcon name="close" />
       </button>
     </header>
-    <div :key="title" class="scroll"><slot /></div>
+    <div :key="resetOnTitle ? title : undefined" class="scroll"><slot /></div>
   </aside>
 </template>
 <style scoped>
@@ -117,7 +129,7 @@ aside {
   overflow-wrap: anywhere;
 }
 header {
-  padding: 12px 12px 12px 16px;
+  padding: var(--gap-3) var(--gap-3) var(--gap-3) var(--gap-4);
   border-bottom: 1px solid var(--line);
 }
 .edge {
@@ -135,7 +147,17 @@ header {
 }
 .scroll {
   min-height: 0;
-  padding: 16px;
+  padding: var(--gap-4);
+  overflow-x: hidden;
+}
+/* A low window needs its height for the content of the panel. */
+@media (max-height: 420px) {
+  header {
+    padding-block: var(--gap-1);
+  }
+  .scroll {
+    padding-block: var(--gap-2);
+  }
 }
 /* Keep the drawer in its own work area so a hidden tab hides it too. */
 :global(:where(:has(> aside.work-drawer))) {
@@ -148,8 +170,5 @@ aside.work-drawer {
   min-width: min(320px, 100%);
   max-width: min(360px, 100%);
   box-shadow: var(--shadow-2);
-}
-.work-drawer .scroll > :deep([role='separator'][aria-orientation='vertical']) {
-  display: none;
 }
 </style>

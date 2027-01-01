@@ -5,7 +5,7 @@ import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
 import { combo, modals, useShortcuts, useVisible } from '@/lib/shortcuts';
-import { refreshHistory, savers, unsaved, settings } from '@/lib/store';
+import { openFiles, refreshHistory, report, savers, unsaved, settings } from '@/lib/store';
 import { decodeLink, type Place } from '@/notes/links/place';
 import StatusBar from '@/components/work/StatusBar.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
@@ -67,6 +67,12 @@ import RepeatedField from './RepeatedField.vue';
 import Bibliography from './Bibliography.vue';
 import Captions from './Captions.vue';
 import ShareCheck from './ShareCheck.vue';
+import AboutDocument from './AboutDocument.vue';
+import StyleSettings from './StyleSettings.vue';
+import SymbolList from './SymbolList.vue';
+import SavedTexts from './SavedTexts.vue';
+import SavedCopy, { type CopyReport } from '@/components/SavedCopy.vue';
+import { copyReport } from './copied';
 import SpellingReview from './SpellingReview.vue';
 import { wordMenus } from './menus';
 import { allowedLink } from './clipboard';
@@ -205,27 +211,9 @@ const slashItems = computed<WorkAction[]>(() => {
     { label: 'Date', icon: 'calendar', run: () => insertWords(new Date().toLocaleDateString([], { dateStyle: 'long' })) },
   ];
 });
-const symbol = ref(false);
-const symbols = [
-  ['–', 'En dash'],
-  ['—', 'Em dash'],
-  ['…', 'Ellipsis'],
-  ['•', 'Bullet'],
-  ['§', 'Section sign'],
-  ['¶', 'Paragraph sign'],
-  ['©', 'Copyright'],
-  ['®', 'Registered mark'],
-  ['™', 'Trademark'],
-  ['°', 'Degree sign'],
-  ['±', 'Plus or minus'],
-  ['×', 'Multiplication sign'],
-  ['÷', 'Division sign'],
-  ['≠', 'Not equal'],
-  ['≤', 'Less than or equal'],
-  ['≥', 'Greater than or equal'],
-  ['∞', 'Infinity'],
-  ['→', 'Right arrow'],
-] as const;
+const symbol = ref(false),
+  styles = ref(false),
+  keeping = ref<'template' | 'text'>();
 function insertWords(words: string) {
   const s = editor.current(),
     b = selected.value;
@@ -305,6 +293,41 @@ const status = computed(() =>
           : 'New document',
 );
 const savedOnce = ref(false);
+/** The last Word copy that was saved here, and what should be in it. */
+const lastCopy = shallowRef<{ grant: string; name: string; blocks: Block[] }>();
+const inspecting = shallowRef<{ name: string; report?: CopyReport; problem?: string; file?: OpenedFile }>();
+/** Reads the copy from the disk again. Nothing is written. */
+async function inspect() {
+  const copy = lastCopy.value;
+  if (!copy || inspecting.value) return;
+  const now: { name: string; report?: CopyReport; problem?: string; file?: OpenedFile } = { name: copy.name };
+  inspecting.value = { ...now };
+  try {
+    now.file = (await call('runTool', {
+      kind: 'words.draft',
+      handles: [],
+      params: { act: 'saved', grant: copy.grant },
+    })) as OpenedFile;
+    now.name = now.file.name;
+    const doc = (await call('runTool', { kind: 'words.read', handles: [now.file.handle], params: {} })) as Review;
+    now.report = copyReport(copy.blocks, doc, props.file ? loaded.value : undefined);
+  } catch (e) {
+    const problem = explain(asError(e));
+    now.problem = problem.title + ' ' + problem.next;
+  }
+  if (alive && inspecting.value) inspecting.value = now;
+  else dropCopy(now.file);
+}
+const dropCopy = (file?: OpenedFile) => file && void call('forget', { handles: [file.handle] }).catch(() => {});
+function closeCopy() {
+  dropCopy(inspecting.value?.file);
+  inspecting.value = undefined;
+}
+function openCopy() {
+  const file = inspecting.value?.file;
+  inspecting.value = undefined;
+  if (file) void openFiles([file]).catch(report);
+}
 let alive = true;
 type TableSource = Pick<Place, 'id' | 'cells' | 'sheet' | 'reading' | 'name'> & { at: number };
 async function read(file?: OpenedFile) {
@@ -354,7 +377,7 @@ onMounted(async () => {
   }
 });
 const bullet = computed(() => markers(blocks.value));
-const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal);
+const normalLook = looks.normal;
 const sheets = pagesOf(editor, title);
 const { begins, here, papers, open: openEdge, watermark } = sheets;
 /** Pages as they will be printed, or one long sheet to write a draft on. */
@@ -496,7 +519,18 @@ const drawnBy = (b: Block, i: number, inFlow: number) => [
 ];
 function reason(b: Block, i: number) {
   if (b.before !== undefined) return 'Tracked paragraph · Accept or refuse in Review';
+  const unseen = looks.of(b)?.unseen;
+  if (unseen === 'room')
+    return 'This picture is not shown here, because it or all pictures together are too large. The copy keeps it as it is.';
+  if (unseen) return 'This picture is of a kind that cannot be shown here. The copy keeps it as it is.';
   return loaded.value?.blocks[b.source ?? i]?.before !== undefined ? 'Resolved · Read only' : 'Kept as it is';
+}
+/** The dialog begins with the picture whose button was pressed. */
+function captionFor(i: number) {
+  if (!canInsertHere.value) return;
+  index.value = i;
+  span.value = undefined;
+  caption.value = 'caption';
 }
 function noBreak(i: number) {
   // Word also keeps a break as a paragraph with nothing else in it.
@@ -747,6 +781,7 @@ async function save(format = 'docx', selection?: { pages: number[]; pageCount: n
       discard();
       saved.value = snapshot;
       savedOnce.value = true;
+      lastCopy.value = { grant: choice.grant, name: choice.name ?? title.value, blocks: snapshot };
       if (result.tableReceipt && tableSources) {
         // This separate, private write cannot invalidate the saved document.
         await call('rememberTables', { grant: choice.grant, receipt: result.tableReceipt, tables: tableSources }).catch(() => {
@@ -847,6 +882,10 @@ const baseMenus = wordMenus(
     bibliography: () => (bibliography.value = true),
     caption: (reference) => (caption.value = reference ? 'reference' : 'caption'),
     symbol: () => (symbol.value = true),
+    styles: () => (styles.value = true),
+    shelf: (kind) => (keeping.value = kind),
+    inspect: () => void inspect(),
+    canInspect: computed(() => !!lastCopy.value),
     paragraph: () => (settingParagraph.value = true),
     showPages,
     toggleReview,
@@ -1019,7 +1058,10 @@ function toggleReview() {
       </template>
     </StudioHeader>
     <div v-if="issue" class="status" role="status">{{ issue }}</div>
-    <div v-if="message" class="status" role="status">{{ message }}</div>
+    <div v-if="message" class="status" role="status">
+      {{ message }}
+      <button v-if="lastCopy && !dirty && !busy" type="button" class="btn quiet" @click="inspect">Check the saved copy</button>
+    </div>
     <div v-if="loaded?.blocks.some((b) => b.hidden)" class="status">
       Hidden text stays in the Word copy. Letters omit paragraphs with hidden text.
     </div>
@@ -1041,7 +1083,7 @@ function toggleReview() {
         <article
           ref="page"
           :class="['paper-sheet', { several, paged }]"
-          :style="[paperStyle, { zoom: zoom / 100 }]"
+          :style="[paperStyle, { zoom: zoom / 100, '--zoom': zoom / 100 }]"
           @copy="clipboard"
           @cut="clipboard"
           @focusin="leaveEdge"
@@ -1156,6 +1198,7 @@ function toggleReview() {
                 :reason="b.locked ? reason(b, f.first + j) : ''"
                 @go="goTo"
                 @drop="drop(f.first + j)"
+                @caption="captionFor(f.first + j)"
               >
                 <div
                   v-if="begins.has(f.first + j) && (!paged || j)"
@@ -1247,24 +1290,33 @@ function toggleReview() {
         ><button class="btn primary" @click="resume">Recover changes</button>
       </div>
     </ModalDialog>
-    <ModalDialog v-if="symbol" title="Insert symbol" @close="symbol = false">
-      <div class="symbols">
-        <button
-          v-for="[sign, name] of symbols"
-          :key="sign"
-          class="btn"
-          :aria-label="name"
-          :title="name"
-          @click="
-            symbol = false;
-            insertWords(sign);
-          "
-        >
-          {{ sign }}
-        </button>
-      </div>
-      <div class="actions"><button class="btn" @click="symbol = false">Cancel</button></div>
-    </ModalDialog>
+    <SymbolList
+      v-if="symbol"
+      @close="symbol = false"
+      @pick="
+        symbol = false;
+        insertWords($event);
+      "
+    />
+    <StyleSettings v-if="styles" :editor="editor" @close="styles = false" />
+    <SavedTexts
+      v-if="keeping"
+      :editor="editor"
+      :kind="keeping"
+      :name="title"
+      :from-file="!!file"
+      :disabled="!canInsertHere"
+      @close="keeping = undefined"
+    />
+    <SavedCopy
+      v-if="inspecting"
+      :name="inspecting.name"
+      :report="inspecting.report"
+      :problem="inspecting.problem"
+      :can-open="!!inspecting.file"
+      @open="openCopy"
+      @close="closeCopy"
+    />
     <ModalDialog v-if="restoration && earlier" title="Restore paragraph from DOCX" @close="restoration = undefined">
       <strong class="clip">{{ restoration.name }}</strong>
       <select v-model="choice" class="input" aria-label="Paragraph to restore">
@@ -1303,7 +1355,7 @@ function toggleReview() {
         insertWords($event);
       "
     />
-    <ModalDialog v-if="details" title="Document details" @close="details = false">
+    <AboutDocument v-if="details" :editor="editor" @close="details = false">
       <strong class="clip">{{ title }}</strong>
       <p>{{ status }} · {{ papers.length }} {{ papers.length === 1 ? 'section' : 'sections' }}</p>
       <p>
@@ -1317,8 +1369,7 @@ function toggleReview() {
       </p>
       <p v-if="comments || pending">Word keeps comments and suggestions. PDF and text use the proposed wording.</p>
       <p v-if="loaded?.blocks.some((b) => b.hidden)">The Word copy keeps hidden text.</p>
-      <div class="actions"><button class="btn" @click="details = false">Close</button></div>
-    </ModalDialog>
+    </AboutDocument>
     <ModalDialog v-if="adding" :title="adding" @close="closeAnnotation()">
       <form class="annotation" @submit.prevent="annotate">
         <label
@@ -1511,7 +1562,15 @@ article.paged {
   font: 12px var(--font);
   color: var(--muted);
 }
+/* A small page makes the button small too. What can be pressed stays 24 pixels high, and grows away from the page below. */
+.turn .btn::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: max(100%, 24px / var(--zoom, 1));
+}
 .turn .btn {
+  position: relative;
   height: 24px;
   padding: 0 8px;
   font-size: 12px;
@@ -1565,16 +1624,6 @@ article.paged {
   overflow-wrap: anywhere;
   max-height: 18vh;
   overflow: auto;
-}
-.symbols {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
-  gap: 8px;
-}
-.symbols .btn {
-  font-size: var(--text-xl);
-  justify-content: center;
-  min-height: 40px;
 }
 .annotation .input {
   display: block;

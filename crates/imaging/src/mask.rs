@@ -414,7 +414,7 @@ pub fn apply_part(pic: &mut Picture, settings: &ff_core::Adjust, m: &GrayImage) 
     if changed.frames.len() != pic.frames.len() {
         return Err(FfError::invalid("the adjustment changed the picture"));
     }
-    for (orig, adj) in pic.frames.iter_mut().zip(changed.frames.into_iter()) {
+    for (orig, adj) in pic.frames.iter_mut().zip(changed.frames) {
         let mm = if m.dimensions() == (orig.image.width(), orig.image.height()) {
             std::borrow::Cow::Borrowed(m)
         } else {

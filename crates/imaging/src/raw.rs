@@ -59,7 +59,7 @@ fn system_read(bytes: &[u8], pic: &mut Picture) -> Result<()> {
         }
         pic.icc = s.icc;
         pic.frames.push(Frame { image, delay_ms: 0 });
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(all(not(feature = "heif"), any(target_os = "macos", windows))))]
     {

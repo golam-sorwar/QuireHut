@@ -6,21 +6,21 @@ export const guides = ['help', 'whats-new', 'developers', 'developer-tools', 'pr
 const releaseAssets = JSON.parse(readFileSync(new URL('./release-assets.json', import.meta.url), 'utf8'))
 
 const descriptions = {
-  index: 'One private desktop suite for PDFs, spreadsheets, Word documents, notes, images, video, Computer Care and developer tools. Free and open source for Windows, macOS and Linux.',
-  start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, Ubuntu, Debian or AppImage. Verify the checksum, install and update.',
+  index: 'Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.',
+  start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, or Linux. Verify the checksum, install and update.',
   'download-safety': 'Understand Windows SmartScreen and macOS Gatekeeper warnings, check the official source and SHA256 checksum, and know when to stop.',
   tools: 'Find any QuireHut tool by task, file type or operating system, and open guides for PDFs, spreadsheets, documents, notes, media and developer tools.',
   'whats-new': 'See what each version of QuireHut brought, from Spreadsheet Studio, Document Studio, Notes and Reminders and API Studio to the latest fixes.',
-  'guides/pdfs': 'Compress a PDF to 500 KB, edit paragraphs in place, permanently redact sensitive text, fill and sign forms, convert Office files and extract PDF tables to Excel offline.',
-  'guides/spreadsheets': 'Edit multi-sheet Excel workbooks, write formulas, build charts and compare two spreadsheets offline in Spreadsheet Studio.',
+  'guides/pdfs': 'Compress a PDF to 500 KB, edit paragraphs in place, permanently redact sensitive text, fill and sign forms, convert Office files and extract PDF tables to Excel.',
+  'guides/spreadsheets': 'Edit multi-sheet Excel workbooks, write formulas, build charts and compare two spreadsheets in Spreadsheet Studio.',
   'guides/documents': 'Edit Word (.docx) copies in page view with a margin ruler, live contents lists, tracked suggestions, mail-merge letters and PDF preview in Document Studio.',
-  'guides/notes': 'Keep private local Markdown notes with checklists, repeating reminders, document links and Evernote, Keep or Notion imports in Notes and Reminders.',
+  'guides/notes': 'Keep Markdown notes in a folder you choose, with checklists, repeating reminders, document links and Evernote, Keep or Notion imports in Notes and Reminders.',
   'guides/images-scans': 'Make scans searchable with 60 bundled OCR languages, straighten phone photos, resize images and ID photos, remove backgrounds and scan on macOS or Linux.',
-  'guides/markdown': 'Write Markdown beside a live preview with tables, formulas and Mermaid diagrams, then export cleanly to tagged PDF, Word or HTML offline.',
-  'guides/media-capture': 'Take screenshots, record your screen with microphone audio, cut and convert video or extract audio locally, with Windows, macOS and Linux differences.',
+  'guides/markdown': 'Write Markdown beside a live preview with tables, formulas and Mermaid diagrams, then export cleanly to tagged PDF, Word or HTML.',
+  'guides/media-capture': 'Take screenshots, record your screen with microphone audio, cut and convert video or extract audio, with Windows, macOS and Linux differences.',
   'guides/computer-care': 'Explore disk space and hidden storage, find exact duplicate files or similar photos, tidy Downloads and undo moves safely with QuireHut Computer Care.',
-  'guides/files-automation': 'Preview bulk file renames, compare and sync folders, pack ZIP or TAR archives, copy memory cards safely and run batch recipes offline.',
-  help: 'Complete reference manual for PDFs, Spreadsheet Studio, Document Studio, Notes and Reminders, Computer Care, Markdown, pictures, video, batch jobs and Browser.',
+  'guides/files-automation': 'Preview bulk file renames, compare and sync folders, pack ZIP or TAR archives, copy memory cards with a check of every file and run batch recipes.',
+  help: 'Complete reference manual for PDFs, Spreadsheet Studio, Document Studio, Notes and Reminders, Computer Care, Markdown, pictures, video and batch jobs.',
   shortcuts: 'Use keyboard shortcuts to open files, find tools, edit documents and check for updates on Windows, Linux and macOS.',
   troubleshooting: 'Resolve installer warnings, old app versions, Linux package problems, missing recording audio and unsupported files in QuireHut.',
   cli: 'Run QuireHut from the command line to compress PDFs, resize images, export Markdown, recognise text and automate local file processing.',
@@ -33,7 +33,7 @@ const descriptions = {
   'developer-tools': 'Use API Studio to test a local server. Explore JSON, encode text, compare logs and settings, preview HTML, capture test mail and make barcodes.',
   limitations: 'Check what QuireHut can’t do yet with PDFs, pictures, scans, video and spreadsheets, and what to do instead.',
   'limitations-reference': 'Read the technical gaps in QuireHut by area and platform, including video encoders and what was not verified.',
-  privacy: 'Learn what QuireHut saves on your computer, how to control history and recovery, and when optional update checks contact GitHub.',
+  privacy: 'See what connects in QuireHut, when, where to, what is sent and how to turn it off, and what the app saves on your computer.',
   security: 'Understand file handling, worker isolation, signed updates and platform differences. Find the private security reporting channel.',
   developers: 'Start a local SMTP test with Email Sandbox, explore the open-source code, build QuireHut and contribute fixes or guides.',
   architecture: 'Follow a file through the Vue interface, broker, local workers and export layer, and see the engines behind QuireHut.',
@@ -80,7 +80,7 @@ export function metadata(page) {
     ['meta', { property: 'og:title', content: home ? title : title + ' | QuireHut' }],
     ['meta', { property: 'og:description', content: description }],
     ['meta', { property: 'og:image', content: preview }],
-    ['meta', { property: 'og:image:alt', content: 'QuireHut desktop file tools with the PDF editor open' }],
+    ['meta', { property: 'og:image:alt', content: 'QuireHut, one free app for everyday files, with the PDF editor open' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }]
   ]
   if (home) {

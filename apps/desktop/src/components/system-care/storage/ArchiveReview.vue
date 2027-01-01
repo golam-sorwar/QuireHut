@@ -51,7 +51,6 @@ function clear() {
 }
 watch(
   [
-    () => props.context.visible,
     () => props.context.tabId,
     () => props.context.revision,
     () => props.context.folder?.grant,
@@ -75,6 +74,11 @@ async function choose(contents: boolean) {
     if (!chosen) return;
     grant = chosen.grant;
     if (version !== current) return;
+    // A check that runs goes on behind another tab. A new one never starts there.
+    if (!props.context.visible) {
+      message.value = 'The check did not start, because another tab was in front. Choose the folder again.';
+      return;
+    }
     if (!grant || !chosen.folder) {
       message.value = 'Choose a local archive folder.';
       return;

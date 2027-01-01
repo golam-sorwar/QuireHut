@@ -13,6 +13,8 @@ const TOTAL: u64 = 1 << 30;
 const DEPTH: usize = 200;
 
 pub struct Pack<'a> {
+    /// The whole file.
+    pub source: &'a [u8],
     z: zip::ZipArchive<Cursor<&'a [u8]>>,
     names: HashMap<String, usize>,
     left: u64,
@@ -39,7 +41,12 @@ impl<'a> Pack<'a> {
             .enumerate()
             .filter_map(|(i, n)| Some((n.ok()?.to_string().replace('\\', "/").to_lowercase(), i)))
             .collect();
-        Ok(Self { z, names, left: TOTAL })
+        Ok(Self {
+            source: b,
+            z,
+            names,
+            left: TOTAL,
+        })
     }
     pub fn names(&self) -> Vec<String> {
         let mut v: Vec<String> = self.names.keys().cloned().collect();

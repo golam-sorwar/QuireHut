@@ -1,5 +1,6 @@
 //! There are no quotas. Limits that remain protect the computer or belong to a file format, and
 //! docs/limits-reference.md lists them. These tests keep both statements true.
+mod built;
 use ff_broker::*;
 use ff_core::*;
 use serde_json::{json, Value};
@@ -35,9 +36,7 @@ impl Shell for Folder {
     fn emit(&self, _: Event) {}
 }
 fn app(folder: &Path, home: &Path) -> Arc<Broker> {
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+    let worker = built::worker();
     Broker::new(
         Arc::new(Folder(folder.into())),
         Places {

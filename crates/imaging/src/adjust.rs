@@ -116,7 +116,7 @@ pub fn auto_adjust(img: &DynamicImage) -> Adjust {
             let mut idx = 0usize;
             let mut count = 0usize;
             while idx + 3 < buf.len() {
-                if count % step == 0 {
+                if count.is_multiple_of(step) {
                     sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 255.0);
                 }
                 idx += 4;
@@ -128,7 +128,7 @@ pub fn auto_adjust(img: &DynamicImage) -> Adjust {
             let mut idx = 0usize;
             let mut count = 0usize;
             while idx + 3 < buf.len() {
-                if count % step == 0 {
+                if count.is_multiple_of(step) {
                     sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 65535.0);
                 }
                 idx += 4;
@@ -141,7 +141,7 @@ pub fn auto_adjust(img: &DynamicImage) -> Adjust {
             let mut idx = 0usize;
             let mut count = 0usize;
             while idx + 3 < buf.len() {
-                if count % step == 0 {
+                if count.is_multiple_of(step) {
                     sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 255.0);
                 }
                 idx += 4;

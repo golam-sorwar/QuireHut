@@ -1,5 +1,6 @@
 //! Reading order, paragraphs, headings, lists and tables from positioned text.
 use crate::{
+    level::{self, Tilt},
     scene::{centre, inside, shared, Book, Look, Placed, Scene, Seg, Want},
     tables::{self, Grid},
 };
@@ -130,6 +131,8 @@ pub struct PageLayout {
     /// Rectangles and lines, and areas that are only decoration.
     pub shapes: Vec<crate::scene::Drawn>,
     pub skipped: usize,
+    /// The page was made level. Everything here has its place after that.
+    pub tilt: Tilt,
 }
 
 #[derive(Clone)]
@@ -165,8 +168,17 @@ pub fn rank(p: &mut [PageLayout]) {
     }
 }
 
-/// Puts what stands on a page into reading order.
+/// Puts what stands on a page into reading order. A scan that lay at a slight angle is made level first.
 pub fn arrange(mut s: Scene) -> PageLayout {
+    let tilt = level::straighten(&mut s.segs, s.width, s.read, &level::of_layer);
+    s.segs.retain(|s| !s.text.is_empty());
+    PageLayout {
+        tilt,
+        ..arrange_as_seen(s)
+    }
+}
+/// The same with everything where it is on the page.
+pub fn arrange_as_seen(mut s: Scene) -> PageLayout {
     // Colour behind the whole page says nothing about a single paragraph.
     s.fills.retain(|f| f.0.w * f.0.h < s.width * s.height * 0.7);
     let (mut turned, mut flat): (Vec<Seg>, Vec<Seg>) = s.segs.iter().cloned().partition(|x| x.turn != 0);
@@ -214,6 +226,7 @@ pub fn arrange(mut s: Scene) -> PageLayout {
             look: Rc::new(Look::default()),
             words: vec![],
             turn: 0,
+            lean: 0.0,
             shift: 0,
             thing: Some(i),
             hidden: false,
@@ -263,10 +276,31 @@ pub fn arrange(mut s: Scene) -> PageLayout {
 
 /// Paragraphs, lists and tables of a recognised page.
 pub fn recognised(p: &OcrPage) -> PageLayout {
+    let look = Rc::new(Look::default());
+    let mut read: Vec<Seg> = p
+        .words
+        .iter()
+        .map(|w| Seg {
+            text: w.text.clone(),
+            area: w.area,
+            size: (w.area.h * 0.72).round().max(4.0),
+            look: look.clone(),
+            words: vec![(w.text.clone(), w.area)],
+            turn: 0,
+            // Words that stand on their side keep their place.
+            lean: w.turn.unwrap_or(0) as f32,
+            shift: 0,
+            thing: None,
+            hidden: true,
+        })
+        .collect();
+    if !p.vertical {
+        level::straighten(&mut read, p.width, true, &|s| Some(s.area));
+    }
     let mut segs: Vec<Seg> = vec![];
     let mut last = None;
-    for w in &p.words {
-        let a = w.area;
+    for (w, one) in p.words.iter().zip(read).filter(|w| !w.1.text.is_empty()) {
+        let a = one.area;
         // Lines that run from right to left stay whole, because pieces are put in order from the left.
         let whole = w.text.chars().any(|c| matches!(c, '\u{590}'..='\u{8FF}'));
         match segs.last_mut() {
@@ -286,21 +320,11 @@ pub fn recognised(p: &OcrPage) -> PageLayout {
                 s.text += &w.text;
                 s.area = union(&s.area, &a);
             }
-            _ => segs.push(Seg {
-                text: w.text.clone(),
-                area: a,
-                size: (a.h * 0.72).round().max(4.0),
-                look: Rc::new(Look::default()),
-                words: vec![(w.text.clone(), a)],
-                turn: 0,
-                shift: 0,
-                thing: None,
-                hidden: false,
-            }),
+            _ => segs.push(one),
         }
         last = Some((w.line, w.space, whole));
     }
-    arrange(Scene {
+    arrange_as_seen(Scene {
         width: p.width,
         height: p.height,
         segs,
@@ -495,7 +519,7 @@ fn rows(mut segs: Vec<Seg>) -> Vec<Row> {
         for s in r.segs.drain(..) {
             match j.last_mut() {
                 Some(l) if between(&l.area, &s.area) < s.size.max(l.size) * 0.45 && alike(l, &s) => {
-                    if between(&l.area, &s.area) > s.size * 0.12 && !l.text.ends_with(' ') && !s.text.starts_with(' ') {
+                    if parted(&l.area, &s) && !l.text.ends_with(' ') && !s.text.starts_with(' ') {
                         l.text.push(' ');
                     }
                     l.text += &s.text;
@@ -512,6 +536,12 @@ fn rows(mut segs: Vec<Seg>) -> Vec<Row> {
 /// Room between two pieces of one line, whichever of them is read first.
 fn between(a: &Area, b: &Area) -> f32 {
     (b.x - a.right()).max(a.x - b.right())
+}
+/// Whether a piece begins a new word. Pieces that lie over each other for more than a letter are from two lines
+/// that were taken for one.
+fn parted(a: &Area, s: &Seg) -> bool {
+    let gap = between(a, &s.area);
+    gap > s.size * 0.12 || gap < -s.size
 }
 /// Pieces given from the left, in the order they are read.
 fn in_reading_order(segs: &mut Vec<Seg>) {
@@ -591,7 +621,7 @@ fn append(spans: &mut Vec<Span>, r: &Row, tabs: &mut Vec<f32>) {
                         s.area.x
                     });
                 }
-                gap > s.size * 0.12 && !l.text.ends_with([' ', '\t']) && !t.starts_with(' ')
+                parted(&p.area, s) && !l.text.ends_with([' ', '\t']) && !t.starts_with(' ')
             }
             _ => false,
         };
@@ -627,6 +657,8 @@ fn gutter(segs: &[Seg]) -> Option<f32> {
         return None;
     }
     let b = bounds(segs);
+    // A file can name a page of any width.
+    let step = (b.w / 3600.0).max(4.0);
     let mut x = b.x + b.w * 0.2;
     while x < b.x + b.w * 0.8 {
         let (mut l, mut r, mut cross) = (vec![], vec![], false);
@@ -667,7 +699,7 @@ fn gutter(segs: &[Seg]) -> Option<f32> {
                 return Some(x);
             }
         }
-        x += 4.0;
+        x += step;
     }
     None
 }
@@ -1059,6 +1091,8 @@ fn table(rows: &[Row]) -> Option<(usize, Grid, Vec<Row>)> {
             || lead[0].thing.is_some()
             || bullet(lead[0].text.trim(), &lead[0]).is_some()
             || !starts(&next)
+            // The heading of the table is larger than its rows.
+            || lead[0].size > next[0].size + 0.6
             || gap > rows[1].area.h.max(rows[0].area.h) * 2.0
             || !align
         {
@@ -1196,6 +1230,22 @@ fn table(rows: &[Row]) -> Option<(usize, Grid, Vec<Row>)> {
         found.pop();
         accepted.pop();
     }
+    // Sentences under the table: from one that runs across its columns on, no line fills them or has a figure there.
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let sentence = |l: &Vec<Seg>| {
+        let of = |s: &Seg| cols.iter().filter(|c| s.area.x < c.1 && s.area.right() > c.0).count();
+        let figure = |s: &Seg| s.area.x > cols[0].1 && s.text.contains(|c: char| c.is_numeric());
+        (l.len() < cols.len() && !l.iter().any(figure)).then(|| l.iter().any(|s| of(s) > 1))
+    };
+    let plain = found.iter().rev().map_while(&sentence).count();
+    let full = found[..found.len() - plain].iter().filter(|l| l.len() == cols.len());
+    if cols.len() > 2 && full.count() > 2 {
+        let from = found.len() - plain;
+        if let Some(k) = found[from..].iter().position(|l| sentence(l) == Some(true)) {
+            found.truncate(from + k);
+            accepted.truncate(from + k);
+        }
+    }
     if found.len() < 2 + wide.min(1) {
         return None;
     }
@@ -1216,16 +1266,108 @@ pub struct Running {
     pub footer: Vec<Block>,
     /// Which blocks they are, as page and block number.
     pub skip: HashSet<(usize, usize)>,
+    /// Lines that are on every page too but may be headings, so they stay in the text.
+    pub kept: HashSet<(usize, usize)>,
+    /// Those of them with a number that is not plainly that of the page, as `Class 2`.
+    pub apart: HashSet<(usize, usize)>,
     /// The first page has none.
     pub title: bool,
     /// Place of the page number in the text of each block, and how much it differs from the page count.
     pub numbers: Vec<Option<(usize, usize, i64)>>,
+}
+/// Words that stand beside the number of a page.
+const PAGE: [&str; 22] = [
+    "page",
+    "pages",
+    "p",
+    "pg",
+    "seite",
+    "seiten",
+    "página",
+    "páginas",
+    "pagina",
+    "pagine",
+    "pág",
+    "sida",
+    "side",
+    "sivu",
+    "strona",
+    "strana",
+    "stránka",
+    "sayfa",
+    "страница",
+    "стр",
+    "পৃষ্ঠা",
+    "صفحة",
+];
+/// Whether a number is plainly that of the page, as in `Page 3`, `3 / 10` or `第3页`.
+fn page_number(t: &str, at: (usize, usize), pages: usize) -> bool {
+    let named = |w: &str| PAGE.contains(&w.to_lowercase().as_str()) || matches!(w, "第" | "页" | "頁" | "ページ");
+    let (before, after) = (&t[..at.0], &t[at.1..]);
+    let words = |t: &str| -> Vec<String> {
+        let w = t.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty());
+        w.map(str::to_owned).collect()
+    };
+    let (front, back) = (words(before), words(after));
+    let of = counts(after).first().is_some_and(|n| n.2 == pages as i64) && back.len() < 2;
+    front.last().is_some_and(|w| named(w)) || back.len() == 1 && named(&back[0]) || front.is_empty() && of
+}
+/// Whether a number in a title counts the pages, as in `Stock list 1 / 3` or `Sheet 1`.
+fn of_all(t: &str, at: (usize, usize), pages: usize) -> bool {
+    let sheet = |w: &str| {
+        matches!(
+            w.to_lowercase().as_str(),
+            "sheet" | "blatt" | "feuille" | "hoja" | "foglio"
+        )
+    };
+    let before = t[..at.0].split(|c: char| !c.is_alphabetic()).rfind(|w| !w.is_empty());
+    before.is_some_and(sheet) || counts(&t[at.1..]).first().is_some_and(|n| n.2 == pages as i64)
+}
+/// Size of most letters, and whether they are bold.
+fn usual(p: &[PageLayout]) -> (f32, bool) {
+    let mut m: std::collections::BTreeMap<(i32, bool), usize> = Default::default();
+    for s in p.iter().flat_map(|p| &p.segs).filter(|s| s.turn == 0) {
+        *m.entry(((s.size * 2.0).round() as i32, s.look.bold)).or_default() += s.text.len();
+    }
+    m.into_iter()
+        .max_by_key(|x| x.1)
+        .map_or((11.0, false), |x| (x.0 .0 as f32 / 2.0, x.0 .1))
+}
+/// Whether a line at the top of a page may be the heading of what follows it there. A heading that is taken for
+/// a line printed on every page would be lost from the text, so whatever could be one stays. `printed` are the
+/// blocks of the page that are such lines.
+fn leads(l: &PageLayout, k: usize, counts: bool, body: (f32, bool), printed: &HashSet<usize>) -> bool {
+    let b = &l.blocks[k];
+    let a = b.area();
+    let size = b.spans().iter().map(|s| s.size).fold(0.0, f32::max);
+    let bold = !b.spans().is_empty() && b.spans().iter().all(|s| s.bold || s.text.trim().is_empty());
+    let strong = size > body.0 * 1.05 || bold && !body.1 && size > body.0 * 0.95;
+    if size < body.0 * 0.95 || !strong && !counts {
+        return false;
+    }
+    let below = l
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| *i != k && !printed.contains(i) && x.area().y > a.y + a.h / 2.0);
+    let next = below.map(|x| x.1.area().y).fold(f32::MAX, f32::min);
+    let room = next - a.bottom();
+    if !counts {
+        room < size
+    } else if !b.text().chars().any(char::is_alphabetic) {
+        // A number alone is that of the page unless it is set as the number of a chapter.
+        size > body.0 * 1.3 && room < (size * 3.0).max(40.0)
+    } else {
+        // `Part 2` and the like, however much room there is.
+        strong || room < size
+    }
 }
 pub fn running(p: &[PageLayout]) -> Running {
     let mut out = Running::default();
     if p.len() < 2 {
         return out;
     }
+    let body = usual(p);
     for top in [true, false] {
         // Text with its numbers taken out, and its place.
         type Spot = (String, i32);
@@ -1235,7 +1377,12 @@ pub fn running(p: &[PageLayout]) -> Running {
             for (k, b) in l.blocks.iter().enumerate() {
                 let a = b.area();
                 let near = if top { a.bottom() < zone } else { a.y > l.height - zone };
-                if !near || matches!(b, Block::Table { .. } | Block::Picture { .. }) {
+                // The number of a list item is not in its text, so two different items can look the same.
+                let other = matches!(
+                    b,
+                    Block::Table { .. } | Block::Picture { .. } | Block::Item { ordered: true, .. }
+                );
+                if !near || other {
                     continue;
                 }
                 let t: String = b
@@ -1248,7 +1395,12 @@ pub fn running(p: &[PageLayout]) -> Running {
                 seen.entry((t, (y / 6.0).round() as i32)).or_default().push((n, k));
             }
         }
-        for at in seen.into_values() {
+        // From the lowest, because what stands under a line tells what it is.
+        let mut seen: Vec<_> = seen.into_values().collect();
+        let place = |at: &[(usize, usize)]| p[at[0].0].blocks[at[0].1].area().y;
+        seen.sort_by(|a, b| place(b).total_cmp(&place(a)));
+        let mut lines = vec![];
+        for at in seen {
             let first = at[0].0;
             let all = first <= 1 && at.len() + first == p.len() && at.windows(2).all(|w| w[1].0 == w[0].0 + 1);
             if !all || at.len() < 2 {
@@ -1271,16 +1423,32 @@ pub fn running(p: &[PageLayout]) -> Running {
                 continue;
             }
             let number = page.map(|k| (texts[0][k].0, texts[0][k].1, off(k)));
+            let plain = number.is_some_and(|n| page_number(&one.text(), (n.0, n.1), p.len()));
+            if top && !plain {
+                let leads = |(n, k): &&(usize, usize)| {
+                    let printed = out.skip.iter().filter(|s| s.0 == *n).map(|s| s.1).collect();
+                    leads(&p[*n], *k, number.is_some(), body, &printed)
+                };
+                let led = at.iter().filter(leads).count();
+                if led * 2 >= at.len() {
+                    out.kept.extend(at.iter().copied());
+                    if number.is_some_and(|n| !of_all(&one.text(), (n.0, n.1), p.len())) {
+                        out.apart.extend(at.iter().copied());
+                    }
+                    continue;
+                }
+            }
             out.title |= first == 1;
             out.skip.extend(at.iter().copied());
+            lines.push((one.clone(), number));
+        }
+        for (line, number) in lines.into_iter().rev() {
             if top {
-                out.header.push(one.clone());
-                let n = out.header.len() - 1;
-                out.numbers.insert(n, number);
+                out.header.push(line);
             } else {
-                out.footer.push(one.clone());
-                out.numbers.push(number);
+                out.footer.push(line);
             }
+            out.numbers.push(number);
         }
     }
     out

@@ -1,12 +1,23 @@
 /** Starts the real application core behind a local page and drives it in Chromium. */
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { startHarness } from './harness.mjs';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { prepareFixtures } from './workflows.mjs';
 export const root = resolve(import.meta.dirname, '../..');
+// NODE_PATH comes first, as in CI. The folder in vendor serves every worktree that links it.
+const { chromium } = (() => {
+  for (const from of [import.meta.url, join(root, 'vendor/playwright/')])
+    try {
+      return createRequire(from)('playwright');
+    } catch (e) {
+      if (e.code !== 'MODULE_NOT_FOUND') throw e;
+    }
+  throw new Error(
+    'The workflows need Playwright, in the version that .github/workflows/ci.yml names: npm install --prefix vendor/playwright playwright@<version>, then node vendor/playwright/node_modules/playwright/cli.js install chromium',
+  );
+})();
 
 export async function launch({
   port = Number(process.env.FF_PORT) || 4801,
@@ -16,12 +27,13 @@ export async function launch({
   theme = 'light',
   settings = {},
   isolatedCare = false,
+  template,
 } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ff-ui-')),
-    fx = process.env.FF_FIXTURES ?? join(home, 'files'),
+  // The temporary folder of a Mac is behind a link, and the application keeps the real place of a folder.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'ff-ui-'))),
+    fx = join(home, 'files'),
     out = join(home, 'out');
   mkdirSync(out);
-  if (!existsSync(join(fx, 'survey.pdf'))) execFileSync('python3', [join(root, 'tests/fixtures/make.py'), fx]);
   let server, request, url, browser;
   const start = async () => {
     ({ server, request, url } = await startHarness(
@@ -29,7 +41,7 @@ export async function launch({
       join(root, 'apps/desktop/dist'),
       join(home, 'state'),
       port,
-      isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home), FF_PROGRAMS: '' } } : {},
+      isolatedCare ? { env: { ...process.env, HOME: home, USERPROFILE: home, FF_PROGRAMS: '' } } : {},
     ));
   };
   const close = async () => {
@@ -45,6 +57,8 @@ export async function launch({
     }
   };
   try {
+    const supplied = process.env.FF_FIXTURES;
+    prepareFixtures(fx, template || (supplied && existsSync(supplied) ? supplied : undefined));
     await start();
     const post = async (p, b) => (await request(p, b)).json();
     const now = await post('/call', { do: 'settings' });
@@ -62,6 +76,12 @@ export async function launch({
       refused = [],
       remote = [],
       waiting = new Set();
+    // To look for a step that relies on the order of answers: each question waits for up to this many milliseconds.
+    if (Number(process.env.FF_DELAY) > 0)
+      await ctx.route('**/call', async (route) => {
+        await new Promise((ok) => setTimeout(ok, Math.random() * Number(process.env.FF_DELAY)));
+        await route.continue().catch(() => {});
+      });
     page.on('request', (r) => waiting.add(r));
     for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => waiting.delete(r));
     page.on('pageerror', (e) => errors.push(String(e)));
@@ -113,6 +133,7 @@ export async function launch({
       out,
       fx,
       post,
+      request: (p, b) => request(p, b),
       home,
       /** Queues the answer to the next native dialog. */
       answer: (...files) =>

@@ -1,35 +1,37 @@
 # What QuireHut can't do yet {#what-quirehut-cant-do-yet}
 
-Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
+QuireHut promises to be honest about limits: it tells you what it can’t do and what a result could not keep. This page lists what it can’t do yet. Check it before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
-Notebook backups keep saved notes and their pictures. The ZIP is not encrypted. It leaves out linked files, drafts, reminders and older versions. Unpack it into an empty folder so you do not replace newer work.
+Notebook backups keep saved notes with their pictures, attachments and reminders, and the API Studio projects you add. The ZIP is not encrypted. It leaves out linked files, drafts, deleted notes and older versions.
 
 Some computers hide alert buttons or stop reporting clicks when an alert disappears. If an alert does not open the reminder, check **Due** on Home.
 
-Letter previews show just the words. Check a saved letter before sharing. Tables, notes, cropped pictures and pictures with text wrapped around them are left out. Labels use plain text.
+Letter previews show just the words. Check a saved letter before sharing. Tables, notes and cropped pictures are left out. So are pictures at a place that Document Studio can’t set itself. Labels use plain text. When you go on with earlier letters, only their words are compared, not their looks or pictures.
 
 **Check spelling** looks for common English typing mistakes. It can miss other errors. Comments from Word stay read-only. If they contain replies, use Word to add more comments.
 
+**Going back to an older version.** Close QuireHut and copy its settings folder and your notebook first. In our test on Linux, only opening and closing version 1.3.2 changed none of the saved work we compared. If you work in an older version, it can forget newer settings, recent files and unsaved work in API Studio. **Clear history** in an older version can miss what a newer one kept.
+
 ## Not available
 
-| You may be looking for                                                    | What you can do today                                                                 |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Written answers or summaries of a document                                | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
-| Scanning directly on Windows                                              | Scan with your scanner's own program, or take a photo, then open the file             |
-| Camera RAW photos                                                         | Save the photo as JPG or TIFF in another program first                                |
-| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut                     |
-| 7z archives                                                               | Unpack them with another program. ZIP and TAR work                                    |
-| Sending files between a phone and this computer                           | Use a cable, a memory stick or your usual service                                     |
-| Subtitles made from speech in a video                                     | None yet. You can add, move, burn in or save subtitles that are already in the file   |
-| Languages other than English in the menus                                 | None yet. Your documents can be in other languages                                    |
+| You may be looking for | What you can do today |
+| --- | --- |
+| Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
+| Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
+| Camera RAW photos | Save the photo as JPG or TIFF in another program first |
+| Converting a web page from its address | Open the page in Browser and choose **More → Send to Markdown Studio**, or save it in your usual browser and open the file in QuireHut |
+| 7z archives | Unpack them with another program. ZIP and TAR work |
+| Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
+| Languages other than English in the menus | None yet. Your documents can be in other languages |
 
 ## PDFs
 
-- **Editing text.** Tables are edited one cell at a time. With **Flexible** layout, a longer paragraph above a table moves the whole table when there is room. If there is not enough room, QuireHut leaves the table in place and shows a warning. Look at the page before you choose **Apply**, or keep **Preserve**. Text that runs from top to bottom can't be edited. If a font is missing, QuireHut suggests a similar one and lets you decide.
+- **Editing text.** Tables are edited one cell at a time. With **Flexible** layout, a longer paragraph above a table can move only some of its columns, and QuireHut does not warn you. Look at the page before you choose **Apply**, or keep **Preserve**. Text that runs from top to bottom can't be edited. If a font is missing, QuireHut suggests a similar one and lets you decide.
 - **Target file size.** QuireHut shrinks PDFs and pictures toward the size you enter, not as a guarantee for every file. If a PDF can't reach a tiny limit while keeping selectable text, it shows the smallest tested result and optional page-image rebuild.
 - **Scanned text.** Rebuilt text uses a similar font, not the exact letters of the scan. Text over a photograph can't be rebuilt.
-- **Tables from a scan.** Each word becomes one cell. A name with two words may take two columns. Check the whole page before sending it. Use text instead if the columns do not line up.
-- **Redaction.** Redacted pages become pictures, so nothing stays hidden underneath. You can make the words searchable again.
+- **Tilted scans.** Scans that lay up to about 3° askew are read line by line. From about 2°, recognition misses more words, so tables can come out incomplete. On pages that show two sheets side by side, columns can be read in the wrong order.
+- **Tables from a scan.** Words are grouped into cells by the gaps between them. A wide gap inside a name can split it. Check the cells beside the page before sending them. Use text instead if the columns do not line up.
+- **Redaction.** Every page of a redacted copy becomes a picture, not just the marked ones, so nothing stays hidden underneath. The copy can be much larger and loses its links, bookmarks and attached files. You can make the words searchable again.
 - **Forms.** Some older forms made with special software (XFA forms) can't be filled.
 - **PDF to Word, Excel or PowerPoint.** The layout is close, not identical. Check totals and doubtful cells, which are listed for you.
 - **Signatures.** QuireHut checks a signature without going online. It may answer “unknown” if it needs information from the internet.
@@ -46,6 +48,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
+- **Unsaved edits.** Edits of a protected file, or of a picture that isn’t saved anywhere yet, can’t come back after a crash. The page tells you when that is so.
 - **Hidden details.** Picture exports keep out personal details such as where a photo was taken, unless you choose to keep everything, and a video or sound conversion can remove its original details. The cleaning tool under Computer Care strips a photo or PDF fully. Other outputs, such as an edited PDF or a converted document, keep the names, dates and tool details already in the file.
 
 ## Spreadsheets {#spreadsheets}
@@ -57,26 +60,29 @@ When you compare or clean tables:
 - Check the date order before comparing, so `01/02` means the same in both files.
 - An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
 - Check currency totals yourself when amounts use several currencies.
-- Finding where a value is used looks at the sheet that is open. A formula on another sheet that uses the cell is not found.
+- Finding where a value is used looks at every sheet. A formula that can't be read is counted as skipped.
 
 ### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
-- **Spreadsheet Studio** keeps protected cells and unsupported objects unchanged. Save a copy and reopen it to check changes to the layout. On very large Excel sheets, some layout and formula changes are unavailable. Deleting a row or column used by a formula changes that reference to `#REF!`, as in Excel. Turned text is cut off on screen when its row is low, as all rows have one height here. A sheet with the newer kind of comments, which are conversations, keeps them unchanged. In a workbook with a sheet over 32 MB unpacked, links, comments, charts and most other layout changes don't work. Values, merged cells, lists and simple colour rules do. Rows can be added and removed there when no other part of the workbook uses the cells of that sheet, such as a formula on another sheet, a name, a link, a filter or a picture. Printing leaves out charts and prints up to 50,000 cells at a time. A table keeps its heading row and at least one row and column. It has no row of totals here, and a cell typed below it does not join it by itself. A table made in Excel with colours of its own keeps them in the file and is shown without them. A sheet protected with a password can be read here, but its protection can't be turned off. A long fill works with simple formulas in one column of a text table. Check flagged results, especially when another sheet depends on them. Macros stay off. An export of all rows includes hidden data. Table exports keep the values and leave out formatting and formulas.
+- **Spreadsheet Studio** keeps protected cells and unsupported objects unchanged. Save a copy and reopen it to check changes to the layout. On very large Excel sheets, some layout and formula changes are unavailable. Deleting a row or column used by a formula changes that reference to `#REF!`, as in Excel. Turned text is cut off on screen when its row is low, as all rows have one height here. A sheet with the newer kind of comments, which are conversations, keeps them unchanged. In a workbook with a sheet over 32 MB unpacked, links, comments, charts and most other layout changes don't work. Values, merged cells, lists and simple colour rules do. Rows can be added and removed there when no other part of the workbook uses the cells of that sheet, such as a formula on another sheet, a name, a link, a filter or a picture. Printing leaves out pictures and prints up to 50,000 cells at a time. A table keeps its heading row and at least one row and column. It has no row of totals here, and a cell typed below it does not join it by itself. A table made in Excel with colours of its own keeps them in the file and is shown without them. A sheet protected with a password can be read here, but its protection can't be turned off. A long fill works with simple formulas in one column of a text table. Check flagged results, especially when another sheet depends on them. Macros stay off. An export of all rows includes hidden data. Table exports keep the values and leave out formatting and formulas.
+- **Formulas without results.** Array formulas, data tables and unknown functions stay empty. In Excel files above 32 MB, calculated results are saved only on sheets that you changed. In a large workbook with more than 10,000 formulas, a change to a value leaves the calculated results out of the copy, except in the rows you edited.
+- **Results that depend on the country or the program.** Formulas that read dates such as 03/04/2024 written as text, put words with accents or signs in order, or take the remainder of some decimals keep the result of the file. The app counts them, so you can check them in Excel. The same goes for shared formulas with more than 1,024 characters.
+- **ODS sheets saved as Excel files.** Numbers and dates keep their kind and format. A few formats, such as fractions and quarters, become the usual one, and the app says so.
 - **Saved views of a spreadsheet.** Excel files keep a view only when Excel would show the same rows. Other views stay on this computer. Views from Excel that sort or filter by colour, or show the ten largest values, are counted but can’t be opened here. A sheet with views in the workbook can’t be duplicated or deleted until you delete them.
 - **Slicers.** The buttons that filter a spreadsheet belong to the window. They are not saved into the file. Slicers made in Excel stay in the file, but can’t be used here. They go when their table becomes ordinary cells.
 - **Large number.** Excel has no such chart. In an Excel file the number becomes ordinary cells with formulas. Everywhere else it stays on the screen or becomes a picture.
 - **Form of numbers in a spreadsheet.** A decimal comma counts for typing, pasting and reading in the table. Formulas, rules, the summary, printing and exports keep the form of the file. Dates that the file shows in a form of its own stay that way. The choice stays on this computer and needs history.
 - **Calculate now.** Only Excel files can wait with their formulas. Adding or moving rows, columns and sheets, and a few other changes to the workbook, calculate it at once.
 - **Rules, names and pages of a workbook.** Some rules and lists of newer Excel versions, such as a list from another sheet, are not shown or applied here. They stay in the file until you remove the rules or the check of those cells. **Check typed values** says when a sheet has such checks. Rows and columns can't be added or removed in such a sheet. A print area with several parts, whole columns or a formula stays in the file but is not shown, and so do unusual repeated rows. Paste special shows a date as year, month and day. A chart from another program is tied to one cell when you move it, so it no longer grows with the rows.
-- **Document Studio** edits text and formatting in supported paragraphs and tables. Complex objects, protected parts and some existing comments stay read-only. The writing view shows page breaks, margins and headers. Check columns, tall objects and final page breaks in **PDF preview**. A header with a table can only be kept or removed. A picture that is already in a header can be removed but not resized, and page numbers have no chapter number. A contents list made by Word is kept but not updated here. Text pasted from another program can lose styling. Page breaks can differ. A letter leaves out paragraphs containing hidden text. A Word copy can still contain that text. When you compare with an earlier copy, a paragraph that was split shows as one missing and one new paragraph.
+- **Document Studio** edits text and formatting in supported paragraphs and tables. Complex objects, protected parts and some existing comments stay read-only. The writing view shows page breaks, margins and headers. Check columns, tall objects and final page breaks in **PDF preview**. A header with a table can only be kept or removed. A picture that is already in a header can be removed but not resized, and page numbers have no chapter number. A contents list made by Word is kept but not updated here. Text pasted from another program can lose styling. Styles that a file keeps under a name of its own, as Word does in some languages, can’t be changed. In a file with many large photos some are not shown, but the copy keeps them. **Check the saved copy** doesn’t compare fonts, colours, the design of tables or page ends. Page breaks can differ. A letter leaves out paragraphs containing hidden text. A Word copy can still contain that text. When you compare with an earlier copy, a paragraph that was split shows as one missing and one new paragraph.
 - **Linked Word tables.** Reopen the unchanged copy in the same place on this computer to refresh a table. Moving or changing the copy elsewhere, clearing history or turning off recent files can leave just the saved values.
 - **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Charts, comments, speaker notes, headers and hidden parts of a file are left out. Older files such as .doc and .xls, files with a password and scans without text can't be imported as they are. A moving GIF from a Word file, presentation or web page becomes a still picture. Pictures that a web page loads from the internet are never fetched. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
 - **Writing in a note.** Formulas, web page code and very large tables appear as they are written. Headings can't be folded. Pictures from the web are never loaded, and pictures outside the notebook's own picture folder aren't shown. Print and other formats leave them out too.
-- **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. An attached file is linked and not copied. Of a moving picture only the first one is kept. The search finds words in a picture after its note was open for a few seconds, and not when they are hard to read. If another program replaces a picture, its old words are found until the next start. You can't record sound in a note itself. Pictures larger than 8 MB come in as a copy of up to 4,096 pixels a side. Some Linux desktops don’t allow keys that work in every program.
+- **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. An attached file is linked unless you choose to copy it into the notebook. Of a moving picture only the first one is kept. The search finds words in a picture after its note was open for a few seconds, and not when they are hard to read. If another program replaces a picture, its old words are found until the next start. You can't record sound in a note itself. Pictures larger than 8 MB come in as a copy of up to 4,096 pixels a side. Some Linux desktops don’t allow keys that work in every program.
 - **Quitting with a quick note open.** On a Mac, **Quit** in the Dock menu ends QuireHut at once, without a question and without saving the small window. Use **⌘Q** or **Quit QuireHut** in a menu instead. Signing out or shutting down the computer can end QuireHut in the same way.
 - **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
 - **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
-- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. A GraphQL subscription only listens. The inbox knows one kind of signature, HMAC with SHA-256. Imported scripts never run. Check skipped steps and fill in secret fields again. It knows a sign-in token by its form, so an unusual one can still be saved as plain text, and a made-up token in an example can be refused. Keep tokens in a secret.
 
 ## Office files and Markdown
 
@@ -89,9 +95,10 @@ When you compare or clean tables:
 ## Video, sound and recording
 
 - **Videos from newer phones** may use a format called HEVC. You can take out the sound or copy the video, but not convert or trim it. To avoid this, choose the most compatible format in your phone's camera settings.
-- **Editing.** You can cut, join and add sound. The Video editor puts clips in one line. There is no timeline with several layers.
-- **Video editor export.** Transitions and captions can be shown in the preview. In the exported file, transitions are not applied yet and captions are not burned in. QuireHut shows a warning when this happens.
+- **Editing.** You can cut, join and add sound. There is no timeline with several layers.
 - **Removing the background of a video** needs an evenly lit green or blue wall.
+- **The screen overlay** is on only on Mac. On Windows and Linux it is off and hasn't been tested. It takes areas and whole screens. Windows are taken with the system picker.
+- **Covering private data** is done by hand. QuireHut does not look for private details in a picture.
 - **Recording computer sound**, or only part of the screen, is not available on Mac or Linux. It hasn't been tested on a real Windows computer.
 - **On Linux**, a recording must be repaired in QuireHut before you play or edit it.
 
@@ -121,9 +128,9 @@ In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check 
 
 ## QuireHut Computer Care
 
-**Care Check** covers recognised locations. A missing reading stays unknown. A small gap can appear under **Detailed** even when the headline says **All good**. The review can miss custom downloads, active profiles and files on other drives. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
+**Care Check** covers recognised locations. A missing reading stays unknown. A small gap can appear under **Detailed** even when the headline says **All good**. The review can miss custom downloads, active profiles and files on other drives. Some newer Chromium versions keep pages in a layout that QuireHut does not know. Clear that cache in the browser. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
 
-**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies, app leftovers and project builds can be restored or moved to your system Trash from Recovery; space returns only when you empty Trash, and QuireHut never empties it. Permanent deletion of standard and browser cache batches is final. Optional automatic release (off at first) applies only to held caches that rebuild themselves. It works only while QuireHut is open and starts at the earliest 15 minutes after you open QuireHut, after sleep or after a clock change. Opening Recovery deletes nothing.
+**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies, app leftovers and project builds can be restored or moved to your system Trash from Recovery; space returns only when you empty Trash, and QuireHut never empties it. Permanent deletion of standard and browser cache batches is final. Optional automatic release (off at first) applies only to held caches that rebuild themselves and that you moved while it was on. It works only while QuireHut is open and starts at the earliest 15 minutes after you open QuireHut, after sleep or after a clock change. Opening Recovery deletes nothing.
 
 **Space Map** measures selected locations on the drive that holds your home folder. With your permission it can check more of that folder and show apps found on connected drives. The map can miss cloud files, redirected folders, protected data and files beyond a check limit. [Hidden space](help.md#understand-hidden-space) explains part of the measured total. It can include essential data. **Not identified** can include other accounts, snapshots and shared data. A goal can select more or less than you need. Check the groups before moving anything.
 
@@ -135,7 +142,9 @@ In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check 
 
 **File and drive checks** can miss apps. On Windows a drive check looks for apps running from that drive. An empty list cannot tell you it is safe to unplug it. Some drives and backup tools do not report their status. A backup date cannot confirm that a file can be restored.
 
-**Space** can miss files in large or changing folders. Linked files can count twice on Windows. **Browse folders** lists the 200 largest items of a folder and stops counting after two million. **Move to Trash** is missing in personal folders that have a translated name on Linux, and on a Mac in folders that iCloud Drive keeps in step; use your file manager there. **Check allowed folders** leaves those Mac folders out too. The map always measures again when you open Space; it does not ask macOS what changed since. Matching contents can have different tags, permissions or uses. Similar photos and videos can differ in small details, crops, edits or motion, and are never preselected. On a Mac, asking the system to thin local snapshots may require opening system settings if permissions block it. A folder comparison checks names and sizes. It cannot verify a backup. Saved totals can come from different folders. Shared space makes savings hard to predict.
+**Phone backups** and Xcode support files are only listed by device. QuireHut never removes them, and it cannot prove that a backup can be restored.
+
+**Space** can miss files in large or changing folders. Linked files can count twice on Windows. **Browse folders** lists the 200 largest items of a folder and stops counting after two million. **Move to Trash** is missing in personal folders that have a translated name on Linux, and on a Mac in folders that iCloud Drive keeps in step; use your file manager there. **Check allowed folders** leaves those Mac folders out too. The map always measures again when you open Space; it does not ask macOS what changed since. Matching contents can have different tags, permissions or uses. Similar photos and videos can differ in small details, crops, edits or motion, and are never preselected. In a large library, similar photos in different parts are not compared with each other. On a Mac, asking the system to thin local snapshots may require opening system settings if permissions block it. A folder comparison checks names and sizes. It cannot verify a backup. Saved totals can come from different folders. Shared space makes savings hard to predict.
 
 **Apps** checks common locations. **At least** means that access, a time limit or a skipped item left part of the list uncertain. Some apps have a different name in the list and on disk. Direct removal covers Mac apps you own, Windows Installer products, some Windows uninstallers and Flatpaks installed for your account. Everything else opens Finder or your system’s app manager. On Linux, QuireHut does not find out which package an app belongs to.
 
@@ -163,27 +172,37 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Use your usual browser instead.
+Browser opens websites on Linux and on a Mac with macOS 14 or later. It is a Preview. It starts off, and a later version can turn it off again if a problem needs it. **On Windows, and on a Mac with macOS 12 or 13, Browser cannot open websites.** It keeps your bookmarks there and opens websites in your default browser.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
+**Not possible in Browser yet:**
 
-The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
+- Video calls, and everything else that needs a camera or a microphone.
+- Passkeys on a Mac.
+- Films and series with copy protection, as on most streaming services.
+- Addresses on your own network, such as a router, and addresses made only of numbers.
+- Websites without an encrypted connection.
+- Saved passwords, extensions and blocking advertising.
+- Going on with a download that stopped.
 
-If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history.
+**Not tried yet:** signing in to a Google account, Macs with Intel processors, macOS 14, screen readers on real websites, and Linux systems other than the one used for the tests. Google and some other services refuse sign-ins in programs they do not know. Use **Open in default browser** for those.
 
-In a trial build, Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
+Some sites ask for proof that you are not a robot. Browser cannot get around that. On Linux, PDF links download the file instead of showing it in a tab.
 
-Markdown Studio does not keep merged table cells from Reader. Tables with a few unusually wide rows may appear as lists.
+On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your system. The download does not contain them. [How to install them](help.md#try-browser-on-linux-or-windows). Some systems forbid the protection that websites need. Browser then says so and offers your default browser.
 
-Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in versions 1.3.0 and 1.3.1 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
+**What Browser keeps is shortened for privacy.** A bookmark or a saved tab never holds the part after a question mark. Many pages, such as a video or a search, therefore come back as the start page of their site. A closed tab with such an address cannot be reopened.
 
-The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
+Browser never frees the memory of an open website by itself. Put a tab to sleep or close it when your computer gets slow. Text you typed on a page is lost when its tab sleeps.
 
-In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
+Some sites never warn about unsaved changes, so Browser cannot ask. Save your work on the site first. If a page does not answer when you close Browser, it asks whether to close anyway.
 
-Right-click rewriting supports some plain text fields. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Turning recovery off leaves an earlier Browser copy unchanged. Website fields and sign-ins cannot be recovered. Save important text yourself.
+If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Browser leaves damaged lists of tabs, profiles and site choices untouched.
 
-Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately. Local Browser trials can check for updates but cannot install them.
+**Send to Markdown Studio** takes the text of the page, not its look. Merged cells become blank cells, and tables with a few unusually wide rows may appear as lists. Opening a page in Studio does not save it. With **Keep unfinished work** off, save the received document before closing it.
+
+Right-click rewriting on a website works on Linux only, in plain text boxes. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Text you typed on a website cannot. Save important text yourself.
+
+Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
 
 If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
 

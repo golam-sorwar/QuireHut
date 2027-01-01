@@ -44,7 +44,7 @@ it('creates nested folders and captures a response for the next local request wi
     await press('Save project');
     const saved = calls.at(-1)?.project;
     expect(saved.folders[0]).toEqual(['Users', 'New']);
-    expect(saved.checks[0][0]).toEqual(check('capture', 'data.0.id', 'order'));
+    expect(saved.requests[0].checks[0]).toEqual(check('capture', 'data.0.id', 'order'));
     expect(JSON.stringify(saved)).not.toContain('9007199254740993');
   } finally {
     w.unmount();
@@ -74,13 +74,13 @@ it('displays nested folders together and keeps their children together on rename
 it('duplicates a request with its checks and secret placeholders without sharing mutable data', () => {
   const p = blankProject();
   p.folders = [['People']];
-  p.checks = [[check('status', '', '200')]];
+  p.requests[0]!.checks = [check('status', '', '200')];
   p.requests[0]!.headers = [{ kind: 'secret', name: 'Authorization' }];
   duplicateRequest(p, 0);
   expect(p.requests[1]!.headers).toEqual(p.requests[0]!.headers);
   expect(p.requests[1]!.headers[0]).not.toBe(p.requests[0]!.headers[0]);
-  p.checks[1]![0]!.value = '404';
-  expect(p.checks[0]![0]!.value).toBe('200');
+  p.requests[1]!.checks![0]!.value = '404';
+  expect(p.requests[0]!.checks![0]!.value).toBe('200');
   expect(p.folders).toEqual([['People'], ['People']]);
 });
 it('sends from the keyboard, resizes and finds or duplicates a request by name', async () => {

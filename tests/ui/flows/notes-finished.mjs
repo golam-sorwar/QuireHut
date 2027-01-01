@@ -130,6 +130,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   await field.waitFor();
 
   // Another program changes the file while it is open: neither text replaces the other.
+  await view().getByText('Saved', { exact: true }).first().waitFor();
   const other = readFileSync(file, 'utf8') + 'Written elsewhere.\r\n';
   writeFileSync(file, other);
   await field.getByText('Next week').click();

@@ -1,9 +1,10 @@
-//! Per-site Browser preferences (remembered external-browser hosts and opt-in
-//! Darken page hosts) plus known system-browser-only host detection.
+//! Per-site Browser preferences (remembered external-browser hosts, opt-in
+//! Darken page hosts and zoom) plus known system-browser-only host detection.
 //! Stored atomically with symlink/reparse-point refusal.
 use super::library;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tauri::Url;
 
@@ -20,38 +21,15 @@ const CHANGED: &str = "Site preferences changed elsewhere. Reopen Browser before
 struct StoredPrefs {
     always_external: Vec<String>,
     darkened: Vec<String>,
+    /// Percent, only for sites that are not shown at 100. Left out when empty, so an older version can read the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    zoom: BTreeMap<String, i32>,
 }
 
-/// Detect hosts/paths that require the user's default system browser (never spoof UA).
-pub(super) fn handoff_reason(url: &Url) -> Option<&'static str> {
-    let host = normalized_host(url)?;
-    if host == "accounts.google.com" {
-        return Some("Google sign-in requires your default browser.");
-    }
-    if host == "mail.google.com" {
-        return Some("Gmail sign-in and full mail features require your default browser.");
-    }
-    if host == "meet.google.com" {
-        return Some("Google Meet calls and screen sharing require your default browser.");
-    }
-    if host == "netflix.com"
-        || host.ends_with(".netflix.com")
-        || host == "open.spotify.com"
-        || host == "tv.apple.com"
-        || host == "primevideo.com"
-        || host.ends_with(".primevideo.com")
-    {
-        return Some("Protected media playback (DRM) requires your default browser.");
-    }
-    let path = url.path().to_ascii_lowercase();
-    if path.contains("/oauth2/auth")
-        || path.contains("/o/oauth2/")
-        || path.contains("/webauthn")
-        || path.contains("/passkey")
-    {
-        return Some("Sign-in or security keys require your default browser.");
-    }
-    None
+/// A site that has just refused a sign-in says so in its own address. Every other site is simply tried.
+fn refusal(url: &Url) -> Option<&'static str> {
+    let refused = url.host_str() == Some("accounts.google.com") && url.path().ends_with("/signin/rejected");
+    refused.then_some("This site doesn’t allow sign-in here. Open it in your default browser.")
 }
 
 /// Canvas-heavy web apps where Darken page is disabled by default.
@@ -90,6 +68,15 @@ pub(super) fn valid_host(host: &str) -> bool {
         })
 }
 
+/// Whether the name of this site may be written down.
+fn can_remember(host: &str) -> bool {
+    valid_host(host)
+        && Url::parse(&format!("https://{host}/"))
+            .ok()
+            .and_then(|url| library::clean(&url))
+            .is_some()
+}
+
 #[derive(Default)]
 pub(super) struct SitePrefs {
     root: Option<PathBuf>,
@@ -112,7 +99,9 @@ impl SitePrefs {
     fn load(dir: PathBuf) -> Option<Self> {
         let original = library::read(&dir, FILE, MAX_BYTES).ok()?;
         let mut stored: StoredPrefs = match &original {
-            Some(bytes) => serde_json::from_slice(bytes).ok()?,
+            // A positional array can decode as a struct but is not our file format.
+            Some(bytes) if bytes.trim_ascii_start().starts_with(b"{") => serde_json::from_slice(bytes).ok()?,
+            Some(_) => return None,
             None => StoredPrefs::default(),
         };
         // A filtered or truncated list is not safe to write back, even on reset.
@@ -127,6 +116,10 @@ impl SitePrefs {
                     return None;
                 }
             }
+        }
+        let level = |(host, percent): (&String, &i32)| valid_host(host) && (50..=300).contains(percent);
+        if stored.zoom.len() > MAX_HOSTS || !stored.zoom.iter().all(level) {
+            return None;
         }
         Some(Self {
             root: Some(dir),
@@ -179,12 +172,7 @@ impl SitePrefs {
             return Err(UNAVAILABLE);
         }
         // An older choice must remain removable even if its host can no longer be saved.
-        if enabled
-            && Url::parse(&format!("https://{host}/"))
-                .ok()
-                .and_then(|url| library::clean(&url))
-                .is_none()
-        {
+        if enabled && !can_remember(&host) {
             return Err("Browser cannot remember preferences for this site.");
         }
         hosts.retain(|h| h != &host);
@@ -201,10 +189,6 @@ impl SitePrefs {
         &self.stored.darkened
     }
 
-    pub(super) fn is_darkened(&self, url: &Url) -> bool {
-        normalized_host(url).is_some_and(|h| self.stored.darkened.contains(&h))
-    }
-
     pub(super) fn set_darkened(&mut self, host: &str, enabled: bool) -> Result<(), &'static str> {
         let host = host.trim().to_ascii_lowercase();
         if enabled && is_canvas_app(&host) {
@@ -213,8 +197,32 @@ impl SitePrefs {
         self.change(|next| Self::set(&mut next.darkened, &host, enabled))
     }
 
+    /// The zoom of a site in percent.
+    pub(super) fn zoom(&self, host: &str) -> i32 {
+        self.stored.zoom.get(host).copied().unwrap_or(100)
+    }
+
+    #[cfg(any(test, feature = "project-preview"))]
+    /// A site whose name may not be kept is zoomed in its tab only, which needs no message.
+    pub(super) fn set_zoom(&mut self, host: &str, percent: i32) -> Result<(), &'static str> {
+        if !can_remember(host) {
+            return Ok(());
+        }
+        self.change(|next| {
+            next.zoom.remove(host);
+            if percent != 100 {
+                if next.zoom.len() >= MAX_HOSTS {
+                    return Err(UNAVAILABLE);
+                }
+                next.zoom.insert(host.to_owned(), percent);
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn clear_host(&mut self, host: &str) -> Result<(), &'static str> {
         self.change(|next| {
+            next.zoom.remove(&host.trim().to_ascii_lowercase());
             Self::set(&mut next.always_external, host, false)?;
             Self::set(&mut next.darkened, host, false)
         })
@@ -235,6 +243,7 @@ impl SitePrefs {
         for h in &self.stored.darkened {
             hosts.insert(h.as_str());
         }
+        hosts.extend(self.stored.zoom.keys().map(String::as_str));
         hosts
             .into_iter()
             .map(|h| {
@@ -242,6 +251,7 @@ impl SitePrefs {
                     "host": h,
                     "alwaysExternal": self.stored.always_external.iter().any(|x| x == h),
                     "darkened": self.stored.darkened.iter().any(|x| x == h),
+                    "zoom": self.zoom(h),
                 })
             })
             .collect()
@@ -259,7 +269,7 @@ impl SitePrefs {
             .as_deref()
             .is_some_and(|h| self.stored.always_external.iter().any(|x| x == h));
         let reason = current
-            .and_then(handoff_reason)
+            .and_then(refusal)
             .or_else(|| remembered.then_some("You chose to always open this site in your default browser."));
         let darkened = host
             .as_deref()
@@ -287,16 +297,16 @@ impl SitePrefs {
     }
 
     /// Private tabs never apply saved per-site preferences: remembered
-    /// external hosts and darken choices stay inactive there. Built-in
-    /// default-browser-only sites still explain why they need handoff.
+    /// external hosts and darken choices stay inactive there. A
+    /// refused sign-in is still explained.
     pub(super) fn snapshot_for(&self, current: Option<&Url>, private: bool) -> Value {
         let mut snapshot = self.snapshot(current);
         if private {
-            let builtin = current.and_then(handoff_reason);
+            let refused = current.and_then(refusal);
             snapshot["notice"] = Value::Null;
             snapshot["currentAlwaysExternal"] = false.into();
             snapshot["currentDarkened"] = false.into();
-            snapshot["handoffReason"] = builtin.into();
+            snapshot["handoffReason"] = refused.into();
             snapshot["alwaysExternal"] = json!([]);
             snapshot["darkened"] = json!([]);
             snapshot["sites"] = json!([]);
@@ -311,20 +321,17 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn detects_known_system_browser_only_hosts_and_paths() {
+    fn only_a_refused_sign_in_points_to_the_default_browser() {
+        let reason = |url: &str| refusal(&Url::parse(url).unwrap());
+        assert!(reason("https://accounts.google.com/v3/signin/rejected?continue=x").is_some());
         for url in [
-            "https://accounts.google.com/v3/signin",
-            "https://mail.google.com/mail/u/0/",
-            "https://meet.google.com/abc-defg-hij",
+            "https://accounts.google.com/v3/signin/identifier",
             "https://www.netflix.com/watch/123",
-            "https://open.spotify.com/track/1",
             "https://example.org/oauth2/auth?client_id=1",
-            "https://github.com/settings/passkeys",
+            "https://example.org/signin/rejected",
         ] {
-            let parsed = Url::parse(url).unwrap();
-            assert!(handoff_reason(&parsed).is_some(), "expected handoff for {url}");
+            assert!(reason(url).is_none(), "{url}");
         }
-        assert!(handoff_reason(&Url::parse("https://example.org/docs").unwrap()).is_none());
     }
 
     #[test]
@@ -333,24 +340,23 @@ mod tests {
         let dir = home.path().canonicalize().unwrap();
         let mut prefs = SitePrefs::new(Some(dir.clone()));
         let gmail = Url::parse("https://mail.google.com/").unwrap();
-        let docs = Url::parse("https://example.org/docs").unwrap();
 
         prefs.set_always_external("mail.google.com", true).unwrap();
         assert!(home.path().join(FILE).is_file());
         assert!(prefs.is_always_external(&gmail));
         assert!(prefs.toggle_darkened("example.org").unwrap());
-        assert!(prefs.is_darkened(&docs));
+        assert!(prefs.darkened_hosts().contains(&"example.org".to_owned()));
 
         let reloaded = SitePrefs::new(Some(dir.clone()));
         assert!(reloaded.is_always_external(&gmail));
-        assert!(reloaded.is_darkened(&docs));
+        assert!(reloaded.darkened_hosts().contains(&"example.org".to_owned()));
 
         let mut prefs2 = reloaded;
         prefs2.set_always_external("mail.google.com", false).unwrap();
         assert!(!prefs2.toggle_darkened("example.org").unwrap());
         let final_reload = SitePrefs::new(Some(dir));
         assert!(!final_reload.is_always_external(&gmail));
-        assert!(!final_reload.is_darkened(&docs));
+        assert!(!final_reload.darkened_hosts().contains(&"example.org".to_owned()));
     }
 
     #[test]
@@ -380,6 +386,23 @@ mod tests {
     }
 
     #[test]
+    fn a_site_keeps_its_zoom_until_it_is_reset() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        prefs.set_zoom("news.example.org", 130).unwrap();
+        prefs.set_zoom("token.example.org", 150).unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        assert_eq!(prefs.zoom("news.example.org"), 130);
+        assert_eq!(prefs.zoom("example.org"), 100);
+        assert_eq!(prefs.zoom("token.example.org"), 100);
+        prefs.set_zoom("news.example.org", 100).unwrap();
+        // The file is again one that an older version can read.
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved, json!({"alwaysExternal": [], "darkened": []}));
+    }
+
+    #[test]
     fn private_tabs_do_not_apply_saved_site_preferences() {
         let home = tempfile::tempdir().unwrap();
         let mut prefs = SitePrefs::new(Some(home.path().canonicalize().unwrap()));
@@ -404,11 +427,11 @@ mod tests {
         assert_eq!(private["sites"], json!([]));
         assert_eq!(private["permissions"]["camera"], "denied");
 
-        // Built-in default-browser-only sites still explain the handoff.
-        let signin = Url::parse("https://accounts.google.com/signin").unwrap();
+        // A refused sign-in is still explained.
+        let signin = Url::parse("https://accounts.google.com/v3/signin/rejected").unwrap();
         assert_eq!(
             prefs.snapshot_for(Some(&signin), true)["handoffReason"],
-            "Google sign-in requires your default browser."
+            "This site doesn’t allow sign-in here. Open it in your default browser."
         );
     }
 
@@ -450,6 +473,7 @@ mod tests {
         let many: Vec<_> = (0..=MAX_HOSTS).map(|i| format!("site{i}.org")).collect();
         for text in [
             "{".to_owned(),
+            json!([["example.org"], []]).to_string(),
             json!({"alwaysExternal": [], "darkened": [], "newSetting": true}).to_string(),
             json!({"alwaysExternal": ["example.org", "bad host"], "darkened": []}).to_string(),
             json!({"alwaysExternal": ["-broken.org"], "darkened": []}).to_string(),

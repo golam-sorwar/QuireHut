@@ -14,8 +14,40 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             .read_to_end(&mut bytes)?;
         return serde_json::to_value(words::picture::prepare(&bytes)?).map_err(|_| invalid());
     }
+    let mut before = None;
+    let mut there = None;
     let (inputs, list) = if matches!(kind, "words.list" | "words.preview" | "words.letters") {
         let (sheet, docs) = inputs.split_last().ok_or_else(invalid)?;
+        // An earlier ZIP of these letters stands beside the list. It is read, and the result is a new file.
+        let docs = match docs.split_last() {
+            Some((zip, docs)) if kind == "words.letters" && params["resume"] == true => {
+                if out == Some(zip.path.as_path()) || !zip.name.to_ascii_lowercase().ends_with(".zip") {
+                    return Err(FfError::invalid("Choose the ZIP that was saved from the same list."));
+                }
+                let mut bytes = vec![];
+                std::fs::File::open(&zip.path)?
+                    .take((128 << 20) + 1)
+                    .read_to_end(&mut bytes)?;
+                before = Some(bytes);
+                docs
+            }
+            // A letter with this name is in the folder already. It is only read, to see whose it is.
+            Some((letter, docs)) if kind == "words.letters" && params["there"] == true => {
+                let mut bytes = vec![];
+                std::fs::File::open(&letter.path)?
+                    .take((32 << 20) + 1)
+                    .read_to_end(&mut bytes)?;
+                there = Some(bytes);
+                docs
+            }
+            _ => docs,
+        };
+        if params["there"] == true && (there.is_none() || params["layout"] != "single") {
+            return Err(invalid());
+        }
+        if params["resume"] == true && before.is_none() {
+            return Err(invalid());
+        }
         if out == Some(sheet.path.as_path()) || docs.len() > 1 {
             return Err(invalid());
         }
@@ -48,7 +80,7 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     if let Some((bytes, name)) = list {
         let review: words::Review = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
         let options: words::letters::Options = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
-        if review.revision != words::read(source)?.revision {
+        if review.revision != words::revision(source)? {
             return Err(FfError::InputChanged);
         }
         let drafts = words::letters::prepare(&bytes, name, &options, &review)?;
@@ -59,9 +91,18 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             return Err(invalid());
         }
         let path = out.ok_or_else(invalid)?;
-        let (result, warnings) = words::letters::produce(&options, &drafts, &review, source)?;
+        let (result, warnings, results) =
+            words::letters::produce(&options, &drafts, &review, source, before.as_deref())?;
+        if let Some(letter) = there {
+            let problem = words::letters::differs(&options, &result, &letter);
+            return Ok(
+                json!({"count":0,"warnings":warnings,"results":[{"sourceRow":results[0].source_row,
+                "name":results[0].name,"state":if problem.is_none() { "kept" } else { "conflict" },"problem":problem}]}),
+            );
+        }
         checked_write(path, &result)?;
-        return Ok(json!({"count":drafts.len(),"warnings":warnings}));
+        let count = results.iter().filter(|r| r.state == "saved").count();
+        return Ok(json!({"count":count,"warnings":warnings,"results":results}));
     }
     if kind == "words.pages" && out.is_none() {
         let review: words::Review = serde_json::from_value(params.clone()).map_err(|_| invalid())?;

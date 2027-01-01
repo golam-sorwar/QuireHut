@@ -314,8 +314,10 @@ fn loud_windows_in_file(path: &Path, from: f64, dur: f64, speed: f64) -> Result<
     }
     let samples: Vec<i16> = out
         .stdout
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| i16::from_le_bytes(b))
         .collect();
     if samples.is_empty() {
         return Ok(vec![]);
@@ -427,8 +429,8 @@ pub fn make(
     if film.titles.len() > film::MAX_TITLES || film.overlays.len() > film::MAX_OVERLAYS {
         return Err(FfError::invalid("too many titles or pictures"));
     }
-    let width = even((film.width.max(2).min(film::MAX_SIDE)) as f64);
-    let height = even((film.height.max(2).min(film::MAX_SIDE)) as f64);
+    let width = even(film.width.clamp(2, film::MAX_SIDE) as f64);
+    let height = even(film.height.clamp(2, film::MAX_SIDE) as f64);
     let fps = (film.fps as f64).clamp(1.0, 120.0);
     let target = container(format)?;
     let out = work.out.join("000000");
@@ -553,7 +555,8 @@ pub fn make(
     }
 
     // Sound inputs
-    let mut sound_inputs: Vec<(usize, u32, u64, u64, u64, f32, u64, u64, bool, bool, bool, f64, bool)> = Vec::new();
+    type SoundInput = (usize, u32, u64, u64, u64, f32, u64, u64, bool, bool, bool, f64, bool);
+    let mut sound_inputs: Vec<SoundInput> = Vec::new();
     // (input_idx, _input, from, to, at, volume, fade_in, fade_out, duck, repeat, loud, src_dur, has_audio)
     for s in &film.sounds {
         let input = work

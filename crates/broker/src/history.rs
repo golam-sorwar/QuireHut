@@ -1,8 +1,12 @@
 //! Files that were opened and saved, as a private list on this computer. It holds places and times, never contents.
-use crate::settings::{read, write};
+use crate::{
+    last_tabs::{self, Day},
+    settings::{read, write},
+};
 use ff_core::OpenedFile;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -72,7 +76,8 @@ pub(crate) struct CareHistoryReview {
 #[derive(Default)]
 struct Pending {
     preview: Option<(String, Vec<Entry>)>,
-    undo: Option<(String, Vec<Entry>)>,
+    /// The tabs of the last days name the same files, so they go and come back together.
+    undo: Option<(String, Vec<Entry>, Vec<Day>)>,
 }
 
 pub struct History {
@@ -81,6 +86,8 @@ pub struct History {
     scratch: PathBuf,
     on: AtomicBool,
     turn: Mutex<()>,
+    /// Files that a person took out, until they are used again.
+    gone: Mutex<HashSet<PathBuf>>,
 }
 impl History {
     pub fn new(config: &Path, scratch: &Path, on: bool) -> Self {
@@ -90,6 +97,7 @@ impl History {
             on: AtomicBool::new(on),
             turn: Mutex::default(),
             pending: Mutex::default(),
+            gone: Mutex::default(),
         };
         if !on {
             h.clear();
@@ -122,19 +130,32 @@ impl History {
             let _ = fs::remove_file(self.former());
         }
     }
-    pub(crate) fn renamed(&self, from: &Path, to: &Path) {
+    /// All pairs count at the same moment, as files can take over each other's names.
+    pub(crate) fn renamed(&self, pairs: &[(&Path, &Path)]) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.on.load(Ordering::Relaxed) || from == to {
+        if !self.on.load(Ordering::Relaxed) {
             return;
         }
+        let moved: HashMap<&Path, &Path> = pairs.iter().copied().filter(|(from, to)| from != to).collect();
+        let mut gone = self.gone();
+        let taken: Vec<&Path> = moved.keys().copied().filter(|from| gone.remove(*from)).collect();
+        gone.extend(taken.iter().map(|from| moved[from].to_path_buf()));
+        drop(gone);
         let mut entries = self.load();
-        if entries.iter().any(|e| e.path == from) {
-            entries.retain(|e| e.path != to);
-            for item in entries.iter_mut().filter(|e| e.path == from) {
-                item.path = to.into();
-            }
-            self.store(&entries);
+        let onto: HashSet<&Path> = entries
+            .iter()
+            .filter_map(|e| moved.get(e.path.as_path()).copied())
+            .collect();
+        if onto.is_empty() {
+            return;
         }
+        entries.retain(|e| moved.contains_key(e.path.as_path()) || !onto.contains(e.path.as_path()));
+        for item in &mut entries {
+            if let Some(to) = moved.get(item.path.as_path()) {
+                item.path = to.to_path_buf();
+            }
+        }
+        self.store(&entries);
     }
     pub fn add(&self, paths: &[PathBuf], what: Visit) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,6 +176,7 @@ impl History {
         if new.is_empty() {
             return;
         }
+        self.gone().retain(|p| !paths.contains(p));
         let mut v = self.load();
         v.retain(|e| !new.iter().any(|n| n.path == e.path));
         v.splice(0..0, new);
@@ -215,7 +237,7 @@ impl History {
         };
         match action {
             "preview" => {
-                if let Some((id, old)) = &pending.undo {
+                if let Some((id, old, _)) = &pending.undo {
                     return Ok(CareHistoryReview {
                         count: current.len(),
                         token: id.clone(),
@@ -237,8 +259,9 @@ impl History {
                     return Err(stale());
                 }
                 let id = ff_jobs::id();
-                pending.undo = Some((id.clone(), entries));
+                pending.undo = Some((id.clone(), entries, last_tabs::days(&self.config)));
                 update(&[])?;
+                last_tabs::clear(&self.config)?;
                 Ok(CareHistoryReview {
                     count: 0,
                     token: id,
@@ -246,7 +269,7 @@ impl History {
                 })
             }
             "undo" | "release" => {
-                let (id, entries) = pending.undo.as_ref().ok_or_else(stale)?;
+                let (id, entries, tabs) = pending.undo.as_ref().ok_or_else(stale)?;
                 if Some(id.as_str()) != token {
                     return Err(stale());
                 }
@@ -262,6 +285,7 @@ impl History {
                     }
                     merged.extend(extra);
                     update(&merged)?;
+                    last_tabs::bring_back(&self.config, tabs)?;
                 }
                 *pending = Pending::default();
                 Ok(CareHistoryReview {
@@ -274,12 +298,23 @@ impl History {
         }
     }
 
-    pub fn forget(&self, id: &str) {
+    /// Takes out one file and says which it was.
+    pub fn forget(&self, id: &str) -> Option<PathBuf> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Pending::default();
         let mut v = self.load();
+        let gone = v.iter().find(|e| e.id == id).map(|e| e.path.clone());
         v.retain(|e| e.id != id);
         self.store(&v);
+        self.gone().extend(gone.clone());
+        gone
+    }
+    fn gone(&self) -> std::sync::MutexGuard<'_, HashSet<PathBuf>> {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Whether a file was taken out and not used since. It can still be open in a tab.
+    pub(crate) fn forgotten(&self, path: &Path) -> bool {
+        self.gone().contains(path)
     }
     pub fn clear(&self) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
@@ -318,5 +353,48 @@ mod tests {
         assert_eq!(h.review("undo", Some(&cleared.token)).unwrap().count, 3);
         assert!(h.load()[0].path.ends_with("three.pdf"));
         assert!(h.review("undo", Some(&cleared.token)).is_err());
+    }
+    #[test]
+    fn the_tabs_of_the_last_days_go_and_come_back_with_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path(), &dir.path().join("scratch"), true);
+        h.add(&[dir.path().join("one.pdf")], Visit::Opened);
+        let list = dir.path().join(last_tabs::FILE);
+        let day = |day: &str, title: &str| {
+            let tab = serde_json::json!({"id":title,"kind":"document","tool":null,"title":title,"path":title});
+            serde_json::json!({"day":day,"tabs":[tab]})
+        };
+        let now = || fs::read_to_string(&list).unwrap();
+        fs::write(
+            &list,
+            serde_json::json!([day("2027-01-31", "old.pdf"), day("2027-01-30", "one.pdf")]).to_string(),
+        )
+        .unwrap();
+        let p = h.review("preview", None).unwrap();
+        let cleared = h.review("clear", Some(&p.token)).unwrap();
+        assert!(!list.exists());
+        // The list of today was started again in the meantime.
+        fs::write(&list, serde_json::json!([day("2027-01-31", "new.pdf")]).to_string()).unwrap();
+        h.review("undo", Some(&cleared.token)).unwrap();
+        assert!(now().contains("new.pdf") && now().contains("one.pdf") && !now().contains("old.pdf"));
+        // Without an undo they are gone for good.
+        let p = h.review("preview", None).unwrap();
+        let cleared = h.review("clear", Some(&p.token)).unwrap();
+        h.review("release", Some(&cleared.token)).unwrap();
+        assert!(!list.exists());
+        assert!(h.review("undo", Some(&cleared.token)).is_err());
+    }
+    #[test]
+    fn files_that_swap_their_names_keep_their_own_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path(), &dir.path().join("scratch"), true);
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| dir.path().join(n));
+        h.add(std::slice::from_ref(&a), Visit::Opened);
+        let id = |path: &Path| h.load().iter().find(|e| e.path == path).map(|e| e.id.clone());
+        h.add(&[b.clone(), c.clone()], Visit::Opened);
+        let (first, second, third) = (id(&a), id(&b), id(&c));
+        h.renamed(&[(&a, &b), (&b, &a), (&c, &d)]);
+        assert_eq!((id(&b), id(&a), id(&d)), (first, second, third));
+        assert_eq!(h.load().len(), 3);
     }
 }

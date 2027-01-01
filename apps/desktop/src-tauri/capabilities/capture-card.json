@@ -1,0 +1,11 @@
+{
+  "identifier": "capture-card",
+  "description": "The capture card may choose an action for its take, drag itself, and hear its own window events.",
+  "windows": ["capture-card", "capture-card-1", "capture-card-2"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-card-act"
+  ]
+}
