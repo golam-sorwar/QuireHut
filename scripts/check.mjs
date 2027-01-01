@@ -125,7 +125,13 @@ if (all) {
 } else if (tests) {
   const { light, heavy, notes, flows } = affected(root, changed, { nextest: hasNextest(), heif: hasHeif() });
   const again = /^(cargo fmt|pnpm exec prettier|pnpm exec vue-tsc|node scripts\/rules)/;
-  const named = ({ run, cwd }) => [`Tests: ${run.join(' ').slice(0, 90)}`, run[0], run.slice(1), join(root, cwd ?? '')];
+  // Windows starts no "pnpm" without a shell, so the program behind it is started itself.
+  const direct = (run) =>
+    run.slice(0, 3).join(' ') === 'pnpm exec vitest' ? ['node', tool('vitest/vitest.mjs'), ...run.slice(3)] : run;
+  const named = ({ run, cwd }) => {
+    const [program, ...args] = direct(run);
+    return [`Tests: ${run.join(' ').slice(0, 90)}`, program, args, join(root, cwd ?? '')];
+  };
   const other = ({ run }) => !again.test(run.join(' '));
   // Tests of scripts wait for no build.
   slow.push(...light.filter(other).map(named));
