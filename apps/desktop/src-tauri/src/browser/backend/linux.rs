@@ -11,15 +11,15 @@ use crate::browser::{
     leave::Guard,
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
-    profiles, public_proxy,
-    readers::Command,
-    Action, Host, Result,
+    profiles, public_proxy, readers, Action, Host, Result,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
     os::unix::fs::DirBuilderExt,
+    process::{Command, Stdio},
     rc::Rc,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
@@ -44,6 +44,38 @@ pub(super) struct LinuxBackend;
 fn sandbox_helper(path: &std::path::Path) -> bool {
     // Absolute paths make GLib check execute access without searching PATH.
     path.is_absolute() && path.is_file() && gtk::glib::find_program_in_path(path).is_some()
+}
+
+/// Whether the web engine in use belongs to the computer and not to an AppImage.
+fn own_engine() -> bool {
+    std::fs::read_to_string("/proc/self/maps").is_ok_and(|maps| {
+        maps.lines()
+            .filter_map(|line| line.find('/').map(|at| &line[at..]))
+            .any(|path| path.starts_with("/usr/") && path.contains("/libwebkit2gtk-4.1.so"))
+    })
+}
+
+/// Starts the sandbox once with nothing in it. Some systems forbid it, and WebKitGTK then ends the whole Browser.
+fn sandbox_starts() -> bool {
+    static STARTS: OnceLock<bool> = OnceLock::new();
+    *STARTS.get_or_init(|| {
+        Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-pid",
+                "--unshare-uts",
+                "--unshare-ipc",
+                "--unshare-net",
+                "--ro-bind",
+                "/",
+                "/",
+            ])
+            .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "/usr/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 impl NativeSessionBackend for LinuxBackend {
@@ -78,6 +110,16 @@ impl NativeSessionBackend for LinuxBackend {
         {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
                 "Websites need the packages bubblewrap and xdg-dbus-proxy. Install them, then open Browser again.",
+            ));
+        }
+        if !own_engine() {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "Websites need WebKitGTK 4.1 from your system. Install it, then open Browser again.",
+            ));
+        }
+        if !sandbox_starts() {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "This system doesn’t let the protection for websites start. Your default browser opens them.",
             ));
         }
         if !permitted(url) && !public_destination(url) {
@@ -540,7 +582,7 @@ impl Session {
             },
             move || {
                 for step in ["select-tab", "close-tab"] {
-                    let _ = front.send_event(Action::Reader(Command::Tab(step, id)));
+                    let _ = front.send_event(Action::Reader(readers::Command::Tab(step, id)));
                 }
             },
             left,
