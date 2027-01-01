@@ -52,7 +52,6 @@ api! {
     FORM_OnBeforeClosePage(P, P);
     FPDF_FFLDraw(P, P, P, c_int, c_int, c_int, c_int, c_int, c_int);
     FPDF_SaveAsCopy(P, *mut FileWrite, c_ulong) -> c_int;
-    FPDFPage_HasTransparency(P) -> c_int;
 }
 
 /// Callbacks of the form module. None are supplied, so forms can be drawn but never act.
@@ -338,26 +337,6 @@ impl View {
         let (w, h) = ((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32);
         ff_imaging::decode::check_budget(w, h, 4, 2)?;
         self.tile(i, s, 0, 0, w, h, true)
-    }
-
-    /// Whether a page uses see-through colours.
-    pub fn has_transparency(&self, i: usize) -> Result<bool> {
-        let a = self.api();
-        let p = self.page(&a, i)?;
-        Ok(unsafe { (a.FPDFPage_HasTransparency)(p.h) } != 0)
-    }
-
-    /// Draws a page onto a Windows printer device context, keeping text and lines as they are.
-    #[cfg(windows)]
-    pub fn render_to_dc(&self, i: usize, dc: *mut std::ffi::c_void, x: i32, y: i32, w: i32, h: i32) -> Result<()> {
-        let a = self.api();
-        let p = self.page(&a, i)?;
-        type RenderPage = unsafe extern "C" fn(*mut c_void, P, i32, i32, i32, i32, i32, i32);
-        // SAFETY: the symbol is part of the pinned PDFium build; the caller owns the device context.
-        let f: libloading::Symbol<RenderPage> =
-            unsafe { a._lib.get(b"FPDF_RenderPage\0") }.map_err(|_| FfError::PackMissing { pack: "pdfium".into() })?;
-        unsafe { f(dc, p.h, x, y, w, h, 0, 0) };
-        Ok(())
     }
 
     pub fn text(&self, i: usize) -> Result<PageText> {
