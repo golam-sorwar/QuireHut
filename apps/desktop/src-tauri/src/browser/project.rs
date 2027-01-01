@@ -1,13 +1,16 @@
 //! Interactive session facade owning a UI-thread-bound `Box<dyn NativeSession>`.
 //! Platform-specific engine logic lives behind `browser::backend`.
-#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-use super::backend::IsolationMode;
+#[cfg(feature = "project-preview")]
+use super::profiles;
 use super::{
     backend::{self, NativeSession, SessionMode, SessionSpec},
     library, reader, Action, Host,
 };
+#[cfg(feature = "project-preview")]
+use std::rc::Rc;
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
+use web_engine::Failure;
 
 #[derive(Default)]
 pub(super) struct Status {
@@ -15,8 +18,21 @@ pub(super) struct Status {
     pub loading: bool,
     pub back: bool,
     pub forward: bool,
-    pub failed: bool,
+    pub failure: Option<Failure>,
     pub blocked: bool,
+    pub title: String,
+    /// From 0 to 1.
+    pub progress: f64,
+    pub playing: bool,
+}
+
+/// Which sign-ins a website gets in a new tab.
+#[derive(Default)]
+pub(super) struct Membership {
+    pub private: bool,
+    /// The session of a tab beside it, which the new one joins.
+    #[cfg(feature = "project-preview")]
+    pub session: Option<Rc<profiles::Session>>,
 }
 
 pub(super) enum Movement {
@@ -30,6 +46,8 @@ pub(super) struct Project {
     start: Url,
     session: Box<dyn NativeSession>,
     last_site: std::cell::RefCell<Option<Url>>,
+    #[cfg(feature = "project-preview")]
+    profile: Option<Rc<profiles::Session>>,
 }
 
 // A sign-in endpoint isn't the site the person was visiting. Never take a
@@ -172,7 +190,7 @@ pub(super) fn handoff<V>(url: &Url, source: &super::readers::Tab<V>) -> Option<U
 
 #[cfg(any(test, feature = "project-preview"))]
 fn remember_site(last: &mut Option<Url>, status: &Status) {
-    if !status.failed && !status.loading {
+    if status.failure.is_none() && !status.loading {
         match status.url.as_ref().map(visit) {
             Some(Visit::SignIn) => (),
             Some(Visit::Page(site)) => *last = site,
@@ -258,11 +276,6 @@ impl Project {
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn take_origin_change(&self) -> bool {
-        self.session.take_origin_change()
-    }
-
-    #[cfg(feature = "project-preview")]
     pub fn changed(&self, status: &Status) -> bool {
         // Same-document navigation can leave a sign-in route without another load.
         if self.live() {
@@ -319,7 +332,39 @@ impl Project {
         self.session.origin()
     }
 
-    pub fn open(host: &Host, url: &Url, proxy: EventLoopProxy<Action>, id: u64) -> super::Result<Self> {
+    #[cfg(feature = "project-preview")]
+    pub fn profile(&self) -> Option<Rc<profiles::Session>> {
+        self.profile.clone()
+    }
+
+    /// The tab of a pop-up. It belongs to the page that opened it, so both share their sign-ins.
+    #[cfg(feature = "project-preview")]
+    pub fn adopt(&self, view: u64) -> Option<Self> {
+        Some(Self {
+            start: self.start.clone(),
+            session: backend::active().adopt(view)?,
+            last_site: Default::default(),
+            profile: self.profile.clone(),
+        })
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn close(&self) -> bool {
+        self.session.close()
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn answer(&self, question: u64, answer: web_engine::Answer) {
+        self.session.answer(question, answer);
+    }
+
+    pub fn open(
+        host: &Host,
+        url: &Url,
+        proxy: EventLoopProxy<Action>,
+        id: u64,
+        member: Membership,
+    ) -> super::Result<Self> {
         // Only the Linux preview backend tags its native session with the tab id.
         #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
         let _ = id;
@@ -328,19 +373,33 @@ impl Project {
         } else {
             SessionMode::LocalProject
         };
+        #[cfg(not(feature = "project-preview"))]
+        let _ = member.private;
+        #[cfg(feature = "project-preview")]
+        let profile = match mode {
+            SessionMode::LocalProject => None,
+            SessionMode::PublicBrowse => Some(match member.session {
+                Some(session) => session,
+                None => host.join(member.private)?,
+            }),
+        };
         let spec = SessionSpec {
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: id,
             url: url.clone(),
             mode,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::Ephemeral,
+            #[cfg(feature = "project-preview")]
+            profile: profile.clone(),
+            #[cfg(feature = "project-preview")]
+            data: host.data.clone(),
         };
         let session = backend::active().open(host, spec, proxy)?;
         Ok(Self {
             start: url.join("/")?,
             session,
             last_site: Default::default(),
+            #[cfg(feature = "project-preview")]
+            profile,
         })
     }
 
@@ -543,10 +602,10 @@ mod route_tests {
         remember_site(&mut last, &status);
         assert_eq!(last.as_ref(), Some(&first));
         status.loading = false;
-        status.failed = true;
+        status.failure = Some(Failure::NotFound);
         remember_site(&mut last, &status);
         assert_eq!(last.as_ref(), Some(&first));
-        status.failed = false;
+        status.failure = None;
         for route in [
             "https://second.example.org/signin",
             "https://second.example.org/dashboard",

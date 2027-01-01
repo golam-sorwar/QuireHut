@@ -122,7 +122,9 @@ impl LocalProxy {
     }
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub(super) fn install_auth(&self, view: &webkit2gtk::WebView) {
-        auth::install_auth(view, self.address.port(), &self.password);
+        auth::install_auth(view, self.address.port(), &self.password, |_, request| {
+            webkit2gtk::AuthenticationRequestExt::cancel(request)
+        });
     }
 }
 

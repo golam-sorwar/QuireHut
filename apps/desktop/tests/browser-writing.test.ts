@@ -9,7 +9,7 @@ import {
   type HTMLTextAreaElement,
 } from 'happy-dom';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
 const selection = 'can you please check this payment before friday';

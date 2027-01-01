@@ -10,6 +10,7 @@ use super::{
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
+use web_engine::Failure;
 use wry::WebView;
 
 pub enum Request {
@@ -68,6 +69,24 @@ fn linked(input: &str) -> Option<Url> {
     }
 }
 
+/// Why a page did not load and what the person can do.
+fn trouble(reason: Failure) -> &'static str {
+    match reason {
+        Failure::Offline => "You seem to be offline. Check your connection and reload.",
+        Failure::NotFound => "No site has this name. Check the address for typing mistakes.",
+        Failure::Certificate => {
+            "This site can’t prove who it is, so its page did not open. Its certificate is not valid."
+        }
+        Failure::OwnNetwork => "This address leads to your own computer or network, which websites here can’t reach.",
+        Failure::Numbers => "Addresses made of numbers don’t open here. Use the name of the site.",
+        Failure::Unsupported => "This kind of address doesn’t open here.",
+        Failure::NoSecureConnection => "This site has no secure connection, so its page did not open.",
+        Failure::TooManyRedirects => "This site keeps sending the page on. Try again later.",
+        Failure::Stopped => "This page stopped working. Reload it to continue.",
+        Failure::Other => "The page couldn’t load. Check the address or try again later.",
+    }
+}
+
 struct Review {
     source: u64,
     url: Url,
@@ -103,6 +122,8 @@ struct Next {
 
 #[derive(Default)]
 pub struct Navigation {
+    /// Whether websites open here. Otherwise the person is asked first, because this system can only read pages.
+    live: bool,
     next: Option<Next>,
     serial: u64,
     pending: Option<Review>,
@@ -111,6 +132,13 @@ pub struct Navigation {
 }
 
 impl Navigation {
+    pub fn new(live: bool) -> Self {
+        Self {
+            live,
+            ..Self::default()
+        }
+    }
+
     pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
         match req {
             Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
@@ -300,9 +328,8 @@ impl Navigation {
         tabs.library_open = false;
         tabs.selected = None;
     }
-    /// Opens a website, or asks first where this system can only read pages.
     fn go<V>(&mut self, url: Url, index: Option<usize>, source: &Tab<V>) {
-        if super::project::Project::supported(&url) {
+        if self.live {
             self.cancel();
             self.next = Some(Next { url, beside: false });
         } else {
@@ -311,32 +338,33 @@ impl Navigation {
     }
 
     /// Opens the website that the last command asked for. A site that the person always opens elsewhere is
-    /// reviewed instead.
+    /// reviewed instead. Says whether the page in front is a new one, which then gets the keyboard.
     pub fn open_next(
         &mut self,
         tabs: &mut Tabs<WebView>,
         host: &super::Host,
         proxy: &EventLoopProxy<Action>,
         elsewhere: impl FnOnce(&Url) -> bool,
-    ) {
+    ) -> bool {
         let Some(Next { url, beside }) = self.next.take() else {
-            return;
+            return false;
         };
         if elsewhere(&url) {
             self.review(Intent::External(url), None, tabs.readers.active());
             tabs.show_controls();
-            return;
+            return false;
         }
         if !beside && tabs.readers.active().project.as_ref().is_some_and(|p| p.browse(&url)) {
             tabs.reveal();
-            return;
+            return true;
         }
         let source = tabs.readers.active().id;
         if beside || tabs.readers.active().loaded() {
             tabs.start(tabs.private());
         }
+        let member = tabs.membership(source);
         let tab = tabs.readers.active_mut();
-        match super::project::Project::open(host, &url, proxy.clone(), tab.id) {
+        match super::project::Project::open(host, &url, proxy.clone(), tab.id, member) {
             Ok(project) => {
                 if tab.zoom != 100 {
                     project.zoom(f64::from(tab.zoom) / 100.);
@@ -347,10 +375,12 @@ impl Navigation {
                 if beside {
                     tabs.tab("select-tab", source);
                 }
+                !beside
             }
             Err(_) => {
                 self.message = "Websites can’t open here because the system web engine or its protection is missing.";
                 tabs.show_controls();
+                false
             }
         }
     }
@@ -402,18 +432,19 @@ impl Navigation {
             "No safe public HTTPS address is available. Enter the site address in your default browser."
         } else if status.blocked {
             "Link or pop-up blocked. You can review the current site for your default browser."
-        } else if status.failed {
-            "Page couldn’t load. Check the site or try Reader Mode."
+        } else if let Some(reason) = status.failure {
+            trouble(reason)
         } else {
             self.message
         };
         serde_json::json!({
-            "current": project.map(|p|p.origin()).or_else(||(tabs.selected == Some(Page::Web)).then(|| t.url()).flatten().map(ToString::to_string)),
+            "current": project.map(|p| status.url.as_ref().filter(|_| p.live()).map_or_else(|| p.origin(), Url::to_string)).or_else(||(tabs.selected == Some(Page::Web)).then(|| t.url()).flatten().map(ToString::to_string)),
             "interactive": self.interactive_allowed(tabs),
             "reuse": self.can_resume(tabs),
             "newTab":self.link_review(),
             "serial":self.serial,
             "loading":self.task.is_some() || status.loading,
+            "progress":status.progress,
             "blocked":status.blocked,
             "message":message,
             "review":destination.map(Url::as_str),
@@ -576,14 +607,14 @@ impl Navigation {
                         p.sensitive_search = false;
                         self.serial = self.serial.wrapping_add(1);
                         let url = p.url.clone();
-                        if super::project::Project::supported(&url) {
+                        if self.live {
                             self.go(url, None, tabs.readers.active());
                         }
                     }
                 }
             }
             Request::Submit(input, engine) => {
-                let intent = if super::project::Project::live_possible() {
+                let intent = if self.live {
                     match super::address::browse(&input, &engine) {
                         Intent::Read(url) => return self.go(url, None, tabs.readers.active()),
                         other => other,
@@ -601,7 +632,7 @@ impl Navigation {
                     tabs.start(tabs.private());
                 }
                 // `browse` names a search only when its words look private.
-                let asks = matches!(intent, Intent::Search(_)) && super::project::Project::live_possible();
+                let asks = matches!(intent, Intent::Search(_)) && self.live;
                 self.review(intent, None, tabs.readers.active());
                 if let Some(review) = self.pending.as_mut().filter(|_| asks) {
                     review.sensitive_search = true;
@@ -676,9 +707,9 @@ impl Navigation {
                 if fresh {
                     tabs.start(tabs.private());
                 }
-                let Ok(project) =
-                    super::project::Project::open(host, &review.url, proxy.clone(), tabs.readers.active().id)
-                else {
+                let member = tabs.membership(review.source);
+                let id = tabs.readers.active().id;
+                let Ok(project) = super::project::Project::open(host, &review.url, proxy.clone(), id, member) else {
                     self.message = "This project needs a sandboxed system web engine. Try your default browser.";
                     return;
                 };
@@ -1246,6 +1277,18 @@ mod tests {
         assert_eq!(review.index, Some(0));
         tabs.readers.active_mut().commit((), 4, review.url, review.index);
         assert_eq!(tabs.readers.active().history, [url]);
+    }
+
+    #[test]
+    fn an_address_opens_at_once_only_where_websites_open() {
+        for live in [false, true] {
+            let mut tabs = Tabs::<()>::default();
+            let mut nav = Navigation::new(live);
+            let url = Url::parse("https://example.org/login?state=sample#part").unwrap();
+            nav.revisit(url.clone(), &mut tabs);
+            assert_eq!(nav.next.as_ref().map(|next| &next.url), live.then_some(&url));
+            assert_eq!(nav.pending_url(), (!live).then_some(&url));
+        }
     }
 
     #[test]

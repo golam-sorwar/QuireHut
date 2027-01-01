@@ -20,6 +20,8 @@ pub(super) enum ArticleState {
 
 pub(super) struct Tab<V> {
     pub id: u64,
+    /// The tab that a pop-up returns to when it closes.
+    opener: Option<u64>,
     pub private: bool,
     label: String,
     pub pinned: bool,
@@ -42,6 +44,7 @@ impl<V> Tab<V> {
     fn blank(id: u64, private: bool) -> Self {
         Self {
             id,
+            opener: None,
             private,
             label: String::new(),
             pinned: false,
@@ -323,6 +326,7 @@ impl<V> Readers<V> {
                 let origin = t.project.as_ref().filter(|_| !hidden).map(|p| p.origin());
                 let live = t.project.as_ref().is_some_and(|p| p.live());
                 let muted = t.project.as_ref().is_some_and(|p| p.muted());
+                let status = t.project.as_ref().filter(|_| live && !hidden).map(|p| p.status());
                 let download = t.project.as_ref().filter(|_| shared).map(|p| p.download());
                 let title = if hidden {
                     "Private tab".to_owned()
@@ -337,7 +341,10 @@ impl<V> Readers<V> {
                 let suspended = t.suspended || (!t.loaded() && t.url().is_some());
                 let eligible = t.eligible(self.active, self.split);
                 serde_json::json!({"id":t.id.to_string(),"title":title,"label":label,"local":origin.is_some()&&!live,"origin":origin,
-                "live":live,"muted":muted,"download":download,
+                "live":live,"muted":muted,
+                "pageTitle":status.as_ref().map(|s| s.title.as_str()).filter(|s| !s.trim().is_empty()),
+                "audible":status.as_ref().is_some_and(|s| s.playing),
+                "download":download,
                 "current":current,"split":split_member,"private":t.private,"pinned":t.pinned,"keep":t.keep,
                 "loaded":t.loaded(),"suspended":suspended,"canSuspend":eligible,
                 "blank":!t.loaded()&&t.url().is_none(),"eligible":eligible})
@@ -472,6 +479,42 @@ impl<V> Tabs<V> {
         self.readers.add(private);
         self.reveal();
     }
+    /// What a website needs to open in the current tab, after the person started it from `source`.
+    pub fn membership(&self, source: u64) -> super::project::Membership {
+        let private = self.readers.active().private;
+        #[cfg(not(feature = "project-preview"))]
+        let _ = source;
+        super::project::Membership {
+            private,
+            // All private tabs are one session. Other tabs stay in the profile they come from.
+            #[cfg(feature = "project-preview")]
+            session: self
+                .readers
+                .slots
+                .iter()
+                .filter(|t| t.private == private && (private || t.id == source))
+                .find_map(|t| t.project.as_ref()?.profile()),
+        }
+    }
+    /// Gives a pop-up a tab. Its page stays connected to the one that opened it.
+    #[cfg(feature = "project-preview")]
+    pub fn adopt(&mut self, opener: u64, view: u64, background: bool) -> bool {
+        let Some(source) = self.readers.slots.iter().find(|t| t.id == opener) else {
+            return false;
+        };
+        let Some(project) = source.project.as_ref().and_then(|p| p.adopt(view)) else {
+            return false;
+        };
+        let mut tab = Tab::blank(view, source.private);
+        tab.opener = Some(opener);
+        tab.project = Some(project);
+        self.readers.slots.push(tab);
+        if !background {
+            self.readers.focus(view);
+            self.reveal();
+        }
+        true
+    }
     pub fn reopen(&mut self) -> Option<Url> {
         if self.private() {
             return None;
@@ -577,6 +620,7 @@ impl<V> Tabs<V> {
                     closed.push(url);
                 }
                 let closing_split = self.readers.split == Some(id);
+                let opener = t.opener;
                 if slots.remove(index).private && !slots.iter().any(|tab| tab.private) {
                     self.readers.scheduler.end_private_session();
                 }
@@ -591,7 +635,8 @@ impl<V> Tabs<V> {
                 if slots.is_empty() {
                     self.readers.add(false)
                 } else {
-                    self.readers.active = slots[index.min(slots.len() - 1)].id;
+                    let back = opener.filter(|id| slots.iter().any(|t| t.id == *id));
+                    self.readers.active = back.unwrap_or(slots[index.min(slots.len() - 1)].id);
                 }
                 if !current {
                     return None;

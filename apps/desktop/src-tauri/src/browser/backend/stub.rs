@@ -26,4 +26,9 @@ impl NativeSessionBackend for StubBackend {
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
         self.refuse_open(&spec)
     }
+
+    #[cfg(feature = "project-preview")]
+    fn adopt(&self, _view: u64) -> Option<Box<dyn NativeSession>> {
+        None
+    }
 }

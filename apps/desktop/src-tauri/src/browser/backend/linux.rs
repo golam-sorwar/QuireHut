@@ -1,32 +1,40 @@
 use super::{
-    public_destination, BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend,
-    ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_destination, BackendCapabilities, BackendError, NativeSession, NativeSessionBackend, ProbeResult,
+    SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
     attachments::Picker,
-    downloads::Downloads,
+    downloads::{self, Downloads},
     keys_gtk,
     leave::Guard,
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
-    public_proxy::PublicProxy,
+    profiles, public_proxy,
+    readers::Command,
     Action, Host, Result,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    os::unix::fs::DirBuilderExt,
     rc::Rc,
+    time::Duration,
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
-use web_engine::site_policy::{decide, Verdict, Visit};
+use web_engine::{
+    site_policy::{decide, Verdict, Visit},
+    Answer, Event, Failure, Permission, Profile, Question, ViewId,
+};
 use webkit2gtk::{
-    DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt,
-    UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt,
-    WebView, WebViewExt, WebsiteDataManagerExt,
+    AuthenticationRequest, AuthenticationRequestExt, CookieManagerExt, CookiePersistentStorage, DownloadExt,
+    FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, NotificationPermissionRequest,
+    PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt,
+    URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext,
+    WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 /// Pictures and films are turned back, so they keep their colours.
@@ -103,32 +111,179 @@ impl NativeSessionBackend for LinuxBackend {
         if !self.probe(&spec.url).is_supported() {
             return Err(BackendError("Interactive browsing is unavailable.".into()));
         }
-        if spec.isolation != IsolationMode::Ephemeral {
-            return Err(BackendError(
-                "Persistent isolated profiles are not yet enabled on Linux.".into(),
-            ));
-        }
-        let session = Session::open(host, &spec.url, proxy, spec.tab_id, spec.mode).map_err(BackendError::from)?;
+        let session = Session::open(host, &spec, proxy).map_err(BackendError::from)?;
         Ok(Box::new(session))
+    }
+
+    fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {
+        let session = WAITING.take().into_iter().find(|s| s.id == view)?;
+        Some(Box::new(session))
+    }
+}
+
+thread_local! {
+    /// The pop-up that no tab has taken yet. A page cannot collect hidden windows, because a new one ends the last.
+    static WAITING: Cell<Option<Session>> = const { Cell::new(None) };
+    /// The engine data of each open profile. The views keep a context alive.
+    static CONTEXTS: RefCell<Vec<(Profile, gtk::glib::WeakRef<WebContext>)>> = const { RefCell::new(Vec::new()) };
+    /// Pop-ups get their number here, far above the numbers of tabs that a person opens.
+    static NEXT: Cell<u64> = const { Cell::new(1 << 40) };
+}
+
+/// What every view of a tab and of its pop-ups shares.
+#[derive(Clone)]
+struct Maker {
+    channel: EventLoopProxy<Action>,
+    body: gtk::Box,
+    mode: SessionMode,
+    start: Url,
+    profile: Option<Rc<profiles::Session>>,
+    local: Option<Rc<LocalProxy>>,
+}
+
+/// One store for cookies, site data and cache for each profile.
+fn profile_context(session: &profiles::Session, data: &std::path::Path) -> Result<WebContext> {
+    let known = CONTEXTS.with_borrow_mut(|all| {
+        all.retain(|(_, context)| context.upgrade().is_some());
+        all.iter()
+            .find(|(profile, _)| *profile == session.profile)
+            .and_then(|(_, context)| context.upgrade())
+    });
+    let context = match (known, session.profile) {
+        (Some(context), _) => context,
+        (None, Profile::Private(_)) => WebContext::new_ephemeral(),
+        (None, Profile::Kept(id)) => {
+            let root = data.join(format!("{:032x}", u128::from_be_bytes(id)));
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+            let root = root.to_str().ok_or("The Browser data folder has an unusual name.")?;
+            let manager = WebsiteDataManager::builder()
+                .base_data_directory(format!("{root}/data"))
+                .base_cache_directory(format!("{root}/cache"))
+                .build();
+            let cookies = manager.cookie_manager().ok_or("No cookie store")?;
+            cookies.set_persistent_storage(&format!("{root}/cookies"), CookiePersistentStorage::Sqlite);
+            WebContext::with_website_data_manager(&manager)
+        }
+    };
+    if context.is_ephemeral() != matches!(session.profile, Profile::Private(_)) {
+        return Err("The profile could not be separated.".into());
+    }
+    guarded(&context, &session.proxy.address())?;
+    CONTEXTS.with_borrow_mut(|all| {
+        if !all.iter().any(|(profile, _)| *profile == session.profile) {
+            downloads::watch(&context);
+            all.push((session.profile, context.downgrade()));
+        }
+    });
+    Ok(context)
+}
+
+/// Nothing opens before the sandbox is on and all traffic goes to the guard.
+fn guarded(context: &WebContext, guard: &str) -> Result<()> {
+    context.set_sandbox_enabled(true);
+    if !context.is_sandbox_enabled() {
+        return Err("The sandbox of the web engine is unavailable.".into());
+    }
+    let manager = context.website_data_manager().ok_or("No WebKit data manager")?;
+    let mut proxy = NetworkProxySettings::new(Some(guard), &[]);
+    manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
+    Ok(())
+}
+
+/// A question of a page that waits for the person.
+enum Waiting {
+    Script(ScriptDialog),
+    Permission(PermissionRequest),
+    Password(AuthenticationRequest),
+}
+
+impl Waiting {
+    fn answer(self, answer: Answer) {
+        match (self, answer) {
+            (Self::Script(dialog), answer) => {
+                match (dialog.dialog_type(), answer) {
+                    (ScriptDialogType::Confirm, answer) => {
+                        dialog.confirm_set_confirmed(matches!(answer, Answer::Yes));
+                    }
+                    (ScriptDialogType::Prompt, Answer::Text(text)) => dialog.prompt_set_text(&text),
+                    _ => (),
+                }
+                dialog.close();
+            }
+            (Self::Permission(request), Answer::Yes) => request.allow(),
+            (Self::Permission(request), _) => request.deny(),
+            (Self::Password(request), Answer::Password { user, password }) => {
+                public_proxy::answer(&request, &user, &password);
+            }
+            (Self::Password(request), _) => request.cancel(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Questions {
+    last: Cell<u64>,
+    waiting: RefCell<Vec<(u64, Waiting)>>,
+}
+
+impl Questions {
+    /// One page may ask a few things at once. More than that is refused.
+    fn ask(&self, view: &WebView, id: u64, channel: &EventLoopProxy<Action>, ask: Question, waiting: Waiting) {
+        let site = view.uri().and_then(|u| Url::parse(&u).ok());
+        let site = site.as_ref().and_then(Url::host_str).unwrap_or_default().to_owned();
+        if !view.is_drawable() || self.waiting.borrow().len() >= 4 {
+            // WebKit answers a dialog with No when nobody keeps it, and crashes when it is closed while it opens.
+            if !matches!(waiting, Waiting::Script(_)) {
+                waiting.answer(Answer::No);
+            }
+            return;
+        }
+        self.last.set(self.last.get() + 1);
+        self.waiting.borrow_mut().push((self.last.get(), waiting));
+        let _ = channel.send_event(Action::Engine(Event::Question {
+            view: ViewId(id),
+            id: self.last.get(),
+            site,
+            ask,
+        }));
+    }
+
+    fn answer(&self, question: u64, answer: Answer) {
+        let found = {
+            let mut all = self.waiting.borrow_mut();
+            let index = all.iter().position(|(id, _)| *id == question);
+            index.map(|i| all.remove(i).1)
+        };
+        if let Some(waiting) = found {
+            waiting.answer(answer);
+        }
+    }
+
+    fn refuse_all(&self) {
+        for (_, waiting) in self.waiting.take() {
+            waiting.answer(Answer::No);
+        }
     }
 }
 
 pub(super) struct Session {
+    id: u64,
     mode: SessionMode,
     start: Url,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
     guard: Rc<Guard>,
+    closed: Rc<Cell<bool>>,
     pub(in crate::browser) links: Option<Rc<Links>>,
     pub(in crate::browser) downloads: Option<Rc<Downloads>>,
-    _local: Option<LocalProxy>,
-    _public: Option<PublicProxy>,
-    failed: Rc<Cell<bool>>,
+    questions: Rc<Questions>,
+    /// The guard stops with the last view that holds this.
+    _maker: Maker,
+    failed: Rc<Cell<Option<Failure>>>,
     blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
     visited: Rc<Cell<bool>>,
-    origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
     darkened: RefCell<Vec<String>>,
 }
@@ -164,29 +319,43 @@ fn current_uri(page: &WebView) -> Option<Url> {
 }
 
 impl Session {
-    fn open(host: &Host, url: &Url, channel: EventLoopProxy<Action>, id: u64, mode: SessionMode) -> Result<Self> {
-        if !LinuxBackend.probe(url).is_supported() {
+    fn open(host: &Host, spec: &SessionSpec, channel: EventLoopProxy<Action>) -> Result<Self> {
+        if !LinuxBackend.probe(&spec.url).is_supported() {
             return Err("The project sandbox is unavailable.".into());
         }
-        let context = WebContext::new_ephemeral();
-        context.set_sandbox_enabled(true);
-        if !context.is_sandbox_enabled() || !context.is_ephemeral() {
-            return Err("This project needs a temporary sandboxed profile.".into());
-        }
-        let manager = context
-            .website_data_manager()
-            .ok_or("No temporary WebKit data manager")?;
-        let live = mode == SessionMode::PublicBrowse;
-        let local = (!live).then(|| LocalProxy::start(url)).transpose()?;
-        let public = live.then(PublicProxy::start).transpose()?;
-        let endpoint = local
-            .as_ref()
-            .map(LocalProxy::address)
-            .or_else(|| public.as_ref().map(PublicProxy::address))
-            .ok_or("Missing network profile")?;
-        let mut proxy = NetworkProxySettings::new(Some(&endpoint), &[]);
-        manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
-        let view = WebView::with_context(&context);
+        let maker = Maker {
+            channel,
+            body: host.body.clone(),
+            mode: spec.mode,
+            start: spec.url.join("/")?,
+            local: match spec.mode {
+                SessionMode::LocalProject => Some(Rc::new(LocalProxy::start(&spec.url)?)),
+                SessionMode::PublicBrowse => None,
+            },
+            profile: spec.profile.clone(),
+        };
+        let context = match (&maker.profile, &maker.local) {
+            (Some(profile), None) => profile_context(profile, &spec.data)?,
+            (None, Some(local)) => {
+                let context = WebContext::new_ephemeral();
+                guarded(&context, &local.address())?;
+                if !context.is_ephemeral() {
+                    return Err("This project needs a temporary profile.".into());
+                }
+                context.connect_download_started(|_, d| d.cancel());
+                context
+            }
+            _ => return Err("Missing network profile".into()),
+        };
+        let session = Self::dress(maker, WebView::with_context(&context), spec.tab_id)?;
+        session.view.load_uri(spec.url.as_str());
+        Ok(session)
+    }
+
+    /// Puts every protection on a view before it loads anything.
+    fn dress(maker: Maker, view: WebView, id: u64) -> Result<Self> {
+        let live = maker.mode == SessionMode::PublicBrowse;
+        let channel = maker.channel.clone();
         let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
         // Some site workarounds change the browser identity. The setter returns
         // no status, so check the view's settings before its first request.
@@ -194,12 +363,7 @@ impl Session {
         if settings.enables_site_specific_quirks() {
             return Err("WebKit could not disable site-specific overrides. Use your default browser instead.".into());
         }
-        let downloads = if live {
-            Some(Downloads::install(&context, &view, id, channel.clone()))
-        } else {
-            context.connect_download_started(|_, d| d.cancel());
-            None
-        };
+        let downloads = live.then(|| Downloads::install(&view, id, channel.clone()));
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
         settings.set_allow_top_navigation_to_data_urls(false);
@@ -212,7 +376,7 @@ impl Session {
         settings.set_enable_fullscreen(live);
         settings.set_javascript_can_access_clipboard(false);
         settings.set_javascript_can_open_windows_automatically(false);
-        settings.set_allow_modal_dialogs(false);
+        settings.set_allow_modal_dialogs(live);
         // Recent versions no longer support prefetching. Earlier versions
         // still expose the switch and must not perform speculative lookups.
         #[allow(deprecated)]
@@ -238,23 +402,95 @@ impl Session {
             }
         };
         let popup = denied.clone();
+        let opener = maker.clone();
+        let source = id;
         view.connect_create(move |page, action| {
-            popup(page, action.is_user_gesture());
-            None
+            let wanted = action.request().and_then(|r| r.uri()).unwrap_or_default();
+            let visit = Visit {
+                main: true,
+                popup: true,
+                click: true,
+            };
+            // An empty address is a window that the page fills itself.
+            let allowed = wanted.is_empty()
+                || Url::parse(&wanted).is_ok_and(|u| matches!(decide(&u, visit), Verdict::Open | Verdict::Secure(_)));
+            if !live || !allowed || !action.is_user_gesture() || !page.is_drawable() {
+                popup(page, action.is_user_gesture());
+                return None;
+            }
+            let id = NEXT.replace(NEXT.get() + 1);
+            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id).ok()?;
+            let widget = session.view.clone().upcast();
+            WAITING.set(Some(session));
+            let _ = opener.channel.send_event(Action::Engine(Event::Popup {
+                opener: ViewId(source),
+                view: ViewId(id),
+                by_click: true,
+                background: false,
+            }));
+            gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                if let Some(other) = WAITING.take().filter(|s| s.id != id) {
+                    WAITING.set(Some(other));
+                }
+            });
+            Some(widget)
         });
+        let closes = channel.clone();
+        let closed = Rc::new(Cell::new(false));
+        let done = closed.clone();
+        let close = move || {
+            // WebKit and the question about unsaved changes may both say it.
+            if !done.replace(true) {
+                let _ = closes.send_event(Action::Engine(Event::Close(ViewId(id))));
+            }
+        };
+        let left = close.clone();
+        view.connect_close(move |_| close());
         if live {
             settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
         }
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
-        if let Some(relay) = &public {
-            relay.install_auth(&view);
-        } else if let Some(relay) = &local {
+        let questions = Rc::new(Questions::default());
+        if let Some(profile) = &maker.profile {
+            let asked = questions.clone();
+            let events = channel.clone();
+            profile.proxy.install_auth(&view, move |page, request| {
+                let realm = request.realm().unwrap_or_default().to_string();
+                asked.ask(
+                    page,
+                    id,
+                    &events,
+                    Question::Password { realm },
+                    Waiting::Password(request.clone()),
+                );
+            });
+        } else if let Some(relay) = &maker.local {
             relay.install_auth(&view);
         }
-        // Contract invariant (wry #1918): explicitly deny all media/device/notification permissions.
-        view.connect_permission_request(|_, r| {
-            r.deny();
+        // Contract invariant (wry #1918): every request gets an answer here, never the default of the engine.
+        // Camera and microphone stay off with WebRTC, because calls could go past the guard.
+        let asked = questions.clone();
+        let events = channel.clone();
+        view.connect_permission_request(move |page, request| {
+            let kind = if request.is::<GeolocationPermissionRequest>() {
+                Permission::Location
+            } else if request.is::<NotificationPermissionRequest>() {
+                Permission::Notifications
+            } else {
+                if live && request.is::<PointerLockPermissionRequest>() {
+                    request.allow();
+                } else {
+                    request.deny();
+                }
+                return true;
+            };
+            if live {
+                let waiting = Waiting::Permission(request.clone());
+                asked.ask(page, id, &events, Question::Permission(kind), waiting);
+            } else {
+                request.deny();
+            }
             true
         });
         let picker = if live {
@@ -266,14 +502,38 @@ impl Session {
             });
             None
         };
-        let guard = Guard::install(&view);
-        view.connect_show_notification(|_, _| true);
-        let start = url.join("/")?;
-        let origin = start.clone();
+        let asked = questions.clone();
+        let events = channel.clone();
+        let front = channel.clone();
+        let guard = Guard::install(
+            &view,
+            move |page, dialog| {
+                let message = dialog.message().unwrap_or_default().chars().take(2000).collect();
+                let ask = match dialog.dialog_type() {
+                    ScriptDialogType::Alert => Question::Alert(message),
+                    ScriptDialogType::Confirm => Question::Confirm(message),
+                    ScriptDialogType::Prompt => Question::Prompt {
+                        message,
+                        default: dialog.prompt_get_default_text().unwrap_or_default().to_string(),
+                    },
+                    _ => return,
+                };
+                asked.ask(page, id, &events, ask, Waiting::Script(dialog.clone()));
+            },
+            move || {
+                for step in ["select-tab", "close-tab"] {
+                    let _ = front.send_event(Action::Reader(Command::Tab(step, id)));
+                }
+            },
+            left,
+        );
+        // Only a site that the person allowed gets this far.
+        view.connect_show_notification(move |_, _| !live);
+        let origin = maker.start.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
         let upgraded = RefCell::new(None::<Url>);
-        let failed = Rc::new(Cell::new(false));
+        let failed = Rc::new(Cell::new(None));
         let insecure = failed.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
@@ -287,23 +547,13 @@ impl Session {
                             gesture &= matches!(result, LinkDecision::Block);
                             return false;
                         }
-                        if kind == PolicyDecisionType::NewWindowAction {
-                            return false;
-                        }
-                        // Direct clicks check the full attachment address before
-                        // removing a fragment. Ordinary navigation never does.
-                        let Some(request) = action.request() else { return false };
-                        let Some(uri) = request.uri() else { return false };
-                        let method = request.http_method();
-                        let download = transfers
-                            .as_ref()
-                            .is_some_and(|d| d.navigation(page, &mut action, &uri, method.as_deref()));
-                        download || within(&origin, &uri)
+                        let uri = action.request().and_then(|request| request.uri());
+                        uri.is_some_and(|uri| within(&origin, &uri))
                     }),
                 PolicyDecisionType::Response => {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
-                        if downloads.response(page, policy) {
+                        if downloads.response(policy) {
                             return true;
                         }
                     }
@@ -319,7 +569,7 @@ impl Session {
                                 // A site that sends its encrypted address back here has no secure page.
                                 if upgraded.replace(Some(url.clone())).as_ref() == Some(&url) {
                                     upgraded.replace(None);
-                                    insecure.set(true);
+                                    insecure.set(Some(Failure::NoSecureConnection));
                                 } else {
                                     page.load_uri(url.as_str());
                                 }
@@ -364,13 +614,12 @@ impl Session {
         let committed = Rc::new(RefCell::new(None));
         let visited = Rc::new(Cell::new(false));
         let record = visited.clone();
-        let origin_changed = Rc::new(Cell::new(false));
-        let redirected = origin_changed.clone();
         let ready = committed.clone();
         let changed = notify.clone();
         let active_picker = picker.clone();
         let active_guard = guard.clone();
         let warning = blocked.clone();
+        let asked = questions.clone();
         view.connect_load_changed(move |page, event| {
             match event {
                 webkit2gtk::LoadEvent::Started => {
@@ -381,35 +630,57 @@ impl Session {
                         find.search_finish();
                     }
                     warning.set(false);
-                    error.set(false);
+                    asked.refuse_all();
+                    error.set(None);
                     record.set(false);
                 }
                 webkit2gtk::LoadEvent::Committed => {
                     active_guard.stay();
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
-                    let next = current_uri(page);
-                    let previous = ready.replace(next.clone());
-                    if previous.as_ref().map(Url::origin) != next.as_ref().map(Url::origin) {
-                        redirected.set(true);
-                    }
+                    ready.replace(current_uri(page));
                 }
-                webkit2gtk::LoadEvent::Finished if !error.get() => record.set(true),
+                webkit2gtk::LoadEvent::Finished if error.get().is_none() => record.set(true),
                 _ => {}
             }
             changed();
         });
         let error = failed.clone();
         let changed = notify.clone();
-        view.connect_load_failed(move |_, _, _, failure| {
-            if failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
-                changed();
-                return true;
+        let guard_of = maker.profile.clone();
+        view.connect_load_failed(move |_, _, address, failure| {
+            // Cancelled by the person, by a newer address or because the answer became a download.
+            if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
+                && !failure.matches(webkit2gtk::NetworkError::Cancelled)
+            {
+                let reason = Url::parse(address)
+                    .ok()
+                    .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
+                error.set(Some(reason.unwrap_or(Failure::Offline)));
             }
-            error.set(true);
             changed();
             true
         });
+        // There is no way past a bad certificate.
+        let error = failed.clone();
+        let changed = notify.clone();
+        view.connect_load_failed_with_tls_errors(move |_, _, _, _| {
+            error.set(Some(Failure::Certificate));
+            changed();
+            true
+        });
+        let error = failed.clone();
+        let changed = notify.clone();
+        let asked = questions.clone();
+        view.connect_web_process_terminated(move |_, _| {
+            asked.refuse_all();
+            error.set(Some(Failure::Stopped));
+            changed();
+        });
+        for property in ["title", "estimated-load-progress", "is-playing-audio"] {
+            let changed = notify.clone();
+            view.connect_notify_local(Some(property), move |_, _| changed());
+        }
         let current = committed.clone();
         view.connect_uri_notify(move |page| {
             if let Some(url) = current_uri(page) {
@@ -423,24 +694,24 @@ impl Session {
             }
             notify()
         });
-        host.body.pack_start(&view, true, true, 0);
-        view.load_uri(url.as_str());
+        maker.body.pack_start(&view, true, true, 0);
         Ok(Self {
-            mode,
-            start,
+            id,
+            mode: maker.mode,
+            start: maker.start.clone(),
             view,
             writing,
             picker,
             guard,
+            closed,
             links,
             downloads,
-            _local: local,
-            _public: public,
+            questions,
+            _maker: maker,
             failed,
             blocked,
             committed,
             visited,
-            origin_changed,
             pending,
             darkened: RefCell::default(),
         })
@@ -470,9 +741,6 @@ impl Session {
         }
     }
 
-    pub(in crate::browser) fn take_origin_change(&self) -> bool {
-        self.origin_changed.replace(false)
-    }
     pub(in crate::browser) fn changed(&self) -> bool {
         self.pending.set(false);
         self.visited.replace(false)
@@ -483,8 +751,11 @@ impl Session {
             loading: self.view.is_loading(),
             back: self.view.can_go_back(),
             forward: self.view.can_go_forward(),
-            failed: self.failed.get(),
+            failure: self.failed.get(),
             blocked: self.blocked.get(),
+            title: self.view.title().unwrap_or_default().chars().take(200).collect(),
+            progress: self.view.estimated_load_progress(),
+            playing: self.view.is_playing_audio(),
         }
     }
     pub(super) fn navigate(&self, step: Movement) {
@@ -506,6 +777,7 @@ impl Session {
         if self.view.is_visible() != visible {
             if !visible {
                 self.guard.stay();
+                self.questions.refuse_all();
                 if let Some(downloads) = &self.downloads {
                     downloads.hide();
                 }
@@ -615,9 +887,6 @@ impl NativeSession for Session {
     fn find(&self, command: &str) {
         Session::find(self, command)
     }
-    fn take_origin_change(&self) -> bool {
-        Session::take_origin_change(self)
-    }
     fn changed(&self) -> bool {
         Session::changed(self)
     }
@@ -630,6 +899,19 @@ impl NativeSession for Session {
     fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
         crate::browser::selection::read(&self.view, serial, proxy);
     }
+    fn close(&self) -> bool {
+        let gone =
+            self.closed.get() || self.failed.get() == Some(Failure::Stopped) || self.committed.borrow().is_none();
+        // A page that hangs never answers. Closing it again does not wait.
+        if self.mode != SessionMode::PublicBrowse || gone || self.guard.closing.replace(true) {
+            return false;
+        }
+        self.view.try_close();
+        true
+    }
+    fn answer(&self, question: u64, answer: Answer) {
+        self.questions.answer(question, answer);
+    }
     fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
         crate::browser::selection::finish(&self.view, serial, replacement, proxy);
     }
@@ -638,6 +920,7 @@ impl NativeSession for Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.guard.stay();
+        self.questions.refuse_all();
         if let Some(picker) = &self.picker {
             picker.cancel();
         }

@@ -96,7 +96,8 @@ mod guard {
     #[cfg(target_os = "linux")]
     use webkit2gtk::{
         glib::translate::{ToGlibPtr, ToGlibPtrMut},
-        AuthenticationRequestExt, AuthenticationScheme, Credential, CredentialPersistence, WebView, WebViewExt,
+        AuthenticationRequest, AuthenticationRequestExt, AuthenticationScheme, Credential, CredentialPersistence,
+        WebView, WebViewExt,
     };
 
     /// Connections that are being opened or are still young.
@@ -212,10 +213,15 @@ mod guard {
     }
 
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
-    pub fn install_auth(view: &WebView, port: u16, password: &str) {
+    pub fn install_auth(
+        view: &WebView,
+        port: u16,
+        password: &str,
+        site: impl Fn(&WebView, &AuthenticationRequest) + 'static,
+    ) {
         let port = u32::from(port);
         let password = password.to_owned();
-        view.connect_authenticate(move |_, r| {
+        view.connect_authenticate(move |view, r| {
             if r.is_for_proxy()
                 && !r.is_retry()
                 && r.scheme() == AuthenticationScheme::HttpBasic
@@ -223,21 +229,30 @@ mod guard {
                 && r.port() == port
                 && r.realm().as_deref() == Some("qh-session")
             {
-                r.set_can_save_credentials(false);
-                let mut credential = Credential::new("tab", &password, CredentialPersistence::None);
-                // SAFETY: webkit2gtk 3.1 omits the safe authenticate wrapper.
-                // WebKit borrows both live objects during this GTK signal.
-                unsafe {
-                    webkit2gtk::ffi::webkit_authentication_request_authenticate(
-                        r.to_glib_none().0,
-                        credential.to_glib_none_mut().0,
-                    );
-                }
-            } else {
+                answer(r, "tab", &password);
+            } else if r.is_for_proxy() {
+                // Only the guard of this view is a proxy here. Nobody is ever asked for the password of one.
                 r.cancel();
+            } else {
+                site(view, r);
             }
             true
         });
+    }
+
+    /// Gives a password once. The engine must not keep it.
+    #[cfg(target_os = "linux")]
+    pub fn answer(request: &AuthenticationRequest, user: &str, password: &str) {
+        request.set_can_save_credentials(false);
+        let mut credential = Credential::new(user, password, CredentialPersistence::None);
+        // SAFETY: webkit2gtk 3.1 omits the safe authenticate wrapper.
+        // WebKit only borrows both objects, which are alive during the call.
+        unsafe {
+            webkit2gtk::ffi::webkit_authentication_request_authenticate(
+                request.to_glib_none().0,
+                credential.to_glib_none_mut().0,
+            );
+        }
     }
 
     pub fn authorized<T>(request: &Request<T>, key: &str) -> bool {
@@ -313,8 +328,8 @@ mod guard {
         }
 
         #[cfg(target_os = "linux")]
-        pub fn install_auth(&self, view: &WebView) {
-            install_auth(view, self.address.port(), &self.password);
+        pub fn install_auth(&self, view: &WebView, site: impl Fn(&WebView, &AuthenticationRequest) + 'static) {
+            install_auth(view, self.address.port(), &self.password, site);
         }
     }
 

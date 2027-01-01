@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from 'happy-dom';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
 function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
@@ -19,7 +19,8 @@ function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
     ownerDisconnected(): void;
-    updateOrigin(snapshot: object): void;
+    updateTab(snapshot: object): void;
+    askPage(question: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
     pressKey(key: string, shift: boolean): void;
     findResult(result: { id: string; count: number }): void;
@@ -275,14 +276,15 @@ describe('Reader keyboard navigation', () => {
 
   it('keeps focus on New private tab when the session popup updates', () => {
     const { click, el, dom, press, render, reader, sent } = setup();
-    click('#identity');
+    click('#moreTools');
+    press('ArrowDown');
     render({ theme: 'dark' });
-    expect(dom.document.activeElement === el('#profilePopup [data-action="new-private"]')).toBe(true);
+    expect(dom.document.activeElement === el('#extraTools [data-action="new-private"]')).toBe(true);
     render({ readers: [{ ...reader, live: true }] });
-    expect(el('#profilePopup h2').textContent).toBe('Session 47');
-    expect(dom.document.activeElement === el('#profilePopup [data-action="new-private"]')).toBe(true);
+    expect(el('#profile h2').textContent).toBe('Session 47');
+    expect(dom.document.activeElement === el('#extraTools [data-action="new-private"]')).toBe(true);
     press('Escape');
-    expect(dom.document.activeElement === el('#identity')).toBe(true);
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
     expect(sent).toEqual([]);
   });
 
@@ -417,11 +419,13 @@ describe('Reader keyboard navigation', () => {
     const engine = el('#engine') as HTMLSelectElement;
     engine.value = 'bing';
     engine.dispatchEvent(new dom.Event('change'));
-    address.value = 'বাংলা 日本語 العربية ภาษาไทย فارسی 10.5';
+    const words = 'বাংলা 日本語 العربية ภาษาไทย فارسی 10.5';
+    address.value = words;
     address.dispatchEvent(new dom.Event('input'));
     press('Enter');
     address.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: true }));
-    expect(sent).toEqual(['engine:bing', 'visit:bing:' + address.value]);
+    expect(sent).toEqual(['engine:bing', 'visit:bing:' + words]);
+    expect(dom.document.activeElement === address).toBe(false);
   });
 
   it('leaves declined search words editable only in the originating tab', () => {
@@ -557,16 +561,16 @@ describe('Temporary browser sessions', () => {
     render({ readers: tabs });
     address.focus();
     address.value = 'still typing';
-    dom.updateOrigin({ id: '52', origin: 'https://next.example.org' });
+    dom.updateTab({ id: '52', origin: 'https://next.example.org' });
     expect(address.value).toBe('still typing');
     expect(el('#tabs').textContent).toContain('next.example.org');
     render({ readers: tabs, resources: true });
     click('[data-session="52"]');
     expect(el('#sessionEditor').hasAttribute('open')).toBe(true);
-    dom.updateOrigin({ id: '52', origin: 'https://third.example.org' });
+    dom.updateTab({ id: '52', origin: 'https://third.example.org' });
     expect(el('#sessionEditor').hasAttribute('open')).toBe(false);
     expect(el('#list').textContent).toContain('third.example.org');
-    dom.updateOrigin({ id: '777', origin: 'https://gone.example.org' });
+    dom.updateTab({ id: '777', origin: 'https://gone.example.org' });
     expect(el('#tabs').textContent).not.toContain('gone.example.org');
     expect(sent).toEqual([]);
   });
@@ -1263,12 +1267,12 @@ describe('Browser tabs and library', () => {
     const state = { readers: [local], nav: { ...nav, current: origin, back: true, forward: true } };
     render(state);
     expect(address.value).toBe(origin);
-    expect(dom.document.querySelectorAll('#http')).toHaveLength(1);
-    expect(el('#http').hidden).toBe(false);
+    expect(el('#siteInfo').classList.contains('unsafe')).toBe(true);
+    expect(el('#siteInfo').hidden).toBe(false);
     expect(el('#addressIcon').hasAttribute('hidden')).toBe(true);
     for (const name of ['back', 'forward', 'reload']) expect(el('#' + name).hasAttribute('disabled')).toBe(true);
     key('r');
-    expect(el('#http').textContent).toContain('HTTP');
+    expect(el('#siteInfo').textContent).toContain('Not secure');
     expect(el('.tab.active').textContent).toContain('Session 1');
     expect(el('#bookmark').hidden).toBe(true);
     expect(el('#external').hidden).toBe(true);
@@ -1295,9 +1299,9 @@ describe('Browser tabs and library', () => {
     click(duplicate);
     render();
     expect(el('#another').hidden).toBe(true);
-    expect(el('#http').hidden).toBe(true);
     expect(el('#addressIcon').hasAttribute('hidden')).toBe(true);
     expect(el('#siteInfo').hidden).toBe(false);
+    expect(el('#siteInfo').classList.contains('unsafe')).toBe(false);
     expect(el('#domain strong').textContent).toBe('example.org');
     expect(el('#bookmark').hidden).toBe(false);
     expect(el('#writingButton').hidden).toBe(false);
@@ -1517,6 +1521,35 @@ describe('Browser tabs and library', () => {
     Object.assign(paste, { clipboardData: { getData: () => 'first line\napi key' } });
     address.dispatchEvent(paste);
     expect(paste.defaultPrevented).toBe(true);
+    expect(address.value).toContain('first line api key');
+  });
+
+  it('answers the question of a page once, and never with words that the person did not confirm', () => {
+    const { dom, el, sent, render, reader, click, press } = setup();
+    const live = { ...reader, live: true, origin: 'https://example.org' };
+    render({ readers: [live] });
+    dom.askPage({ tab: reader.id, id: '1', site: 'example.org', kind: 'prompt', text: '<b>Name?</b>', preset: 'Ada' });
+    dom.askPage({ tab: reader.id, id: '2', site: 'maps.example.org', kind: 'location', text: '', preset: '' });
+    expect(el('#askText').textContent).toBe('<b>Name?</b>');
+    click('#askYes');
+    expect(el('#askTitle').textContent).toBe('maps.example.org wants to know your location');
+    expect(dom.document.activeElement === el('#askNo')).toBe(true);
+    press('Escape');
+    const answers = ['answer:' + reader.id + ':1:text:Ada', 'answer:' + reader.id + ':2:no'];
+    const answered = () => sent.filter((command) => command.startsWith('answer:'));
+    expect(answered()).toEqual(answers);
+    dom.askPage({ tab: reader.id, id: '3', site: 'example.org', kind: 'password', text: 'Staff', preset: '' });
+    (el('#askValue') as HTMLInputElement).value = 'not sent';
+    render({
+      readers: [
+        { ...live, current: false },
+        { ...reader, id: '52' },
+      ],
+    });
+    expect(el('#askBar').hidden).toBe(true);
+    expect(answered()).toEqual(answers);
+    dom.askPage({ tab: '52', id: '4', site: 'example.org', kind: 'password', text: 'Staff', preset: '' });
+    expect((el('#askValue') as HTMLInputElement).value).toBe('');
   });
 });
 
@@ -1589,7 +1622,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     first.focus();
     press('End');
     const last = el('#tabs .tab:last-child .label');
-    dom.updateOrigin({ id: '100', origin: 'https://redirect.example.org' });
+    dom.updateTab({ id: '100', origin: 'https://redirect.example.org' });
     expect(last.textContent).toContain('redirect.example.org');
     expect(dom.document.activeElement === last).toBe(true);
     expect(last.getAttribute('tabindex')).toBe('0');
@@ -2517,7 +2550,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     ];
     render({ split: '2', splitLeft: '2', readers, nav });
     expect(el('#splitStatus').textContent).toBe('Split view: https://wiki.example.org and https://docs.example.org');
-    dom.updateOrigin({ id: '2', origin: 'https://login.example.net' });
+    dom.updateTab({ id: '2', origin: 'https://login.example.net' });
     expect(el('#splitStatus').textContent).toBe('Split view: https://login.example.net and https://docs.example.org');
     // The start page covers both panes, so nothing is side by side.
     render({ active: null, split: '2', splitLeft: '2', readers, nav });
