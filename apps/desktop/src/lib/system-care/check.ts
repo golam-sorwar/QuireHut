@@ -1,4 +1,4 @@
-import { spaceLevel } from './coverage';
+import { coverageGaps, incomplete, spaceLevel } from './coverage';
 import { appSummary, sourceGap } from './apps/summary';
 import { speedVerdict } from './performance/accuracy';
 import type { CarePlan } from '@/bindings/CarePlan';
@@ -12,7 +12,6 @@ import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import type { IconName } from '@/lib/icons';
 import type { Section } from './contract';
 import { bytes, plural } from '@/lib/format';
-import { download, rebuildableCache, oldLogs } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
 export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project' | 'folders';
@@ -29,29 +28,13 @@ export function keyFor(source: string) {
   return source.startsWith('Firefox · profile ') ? 'Firefox' : source;
 }
 export function protectedSource(source: string, ignored: readonly string[]) {
-  return (source.startsWith('Thumbnail cache') && source !== 'Thumbnail cache · verified') || ignored.includes(keyFor(source));
+  return ignored.includes(keyFor(source));
 }
-export function classify(item: CareItem, ignored: readonly string[], browser: boolean): Safety {
-  if (protectedSource(item.source, ignored)) return 'Protected';
-  if (item.keeper || item.source === 'Old installers' || item.source.startsWith('Project builds')) return 'Yours to judge';
-  if (
-    !browser &&
-    (item.source === 'VS Code · compiled scripts' ||
-      item.source === 'VSCodium · compiled scripts' ||
-      [
-        'VS Code · GPU cache',
-        'Thumbnail cache · verified',
-        'Go build cache',
-        'golangci-lint cache',
-        'Gradle build cache',
-        'NuGet HTTP cache',
-      ].includes(item.source))
-  )
-    return 'Rebuilds itself';
-  if (oldLogs(item.source)) return 'Yours to judge';
-  if (['Windows temp files', 'Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(item.source))
-    return 'Yours to judge';
-  if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
+export function classify(item: CareItem, ignored: readonly string[]): Safety {
+  const decision = item.decision;
+  if (decision?.eligible !== true || protectedSource(item.source, ignored)) return 'Protected';
+  if (decision.suggested && decision.reversible && decision.destination === 'recovery') return 'Rebuilds itself';
+  if (decision.group === 'packages' || decision.group === 'browser') return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
 
@@ -71,7 +54,7 @@ export interface Observations {
 }
 export const total = (items: readonly CareItem[]) => items.reduce((sum, item) => sum + item.bytes, 0);
 export function cacheTotal(plan?: CarePlan | null) {
-  return !plan || plan.limited || plan.sources.some((s) => !['Checked', 'Missing'].includes(s.status)) ? null : total(plan.items);
+  return !plan || incomplete(plan) ? null : total(plan.items);
 }
 export function recoveryTotal(r?: CareRecovery | null) {
   return !r || r.unavailable ? null : r.batches.reduce((n, b) => n + total(b.items), 0);
@@ -82,7 +65,7 @@ export function eligibleRows(data: Observations, ignore: readonly string[]) {
     (data[kind]?.items ?? []).flatMap((item) => {
       if (seen.has(item.id) || !item.id || !Number.isSafeInteger(item.bytes) || item.bytes < 0) return [];
       seen.add(item.id);
-      const safety = classify(item, ignore, kind === 'privacy');
+      const safety = classify(item, ignore);
       return [{ kind, item, safety, allowed: safety !== 'Protected' }];
     }),
   );
@@ -96,7 +79,6 @@ export interface Card {
   button: string;
   state: 'quiet' | 'review' | 'attention';
   partial: boolean;
-  importantGap?: boolean;
   safety: Safety;
 }
 export function findings(data: Observations, ignored: readonly string[], recents: boolean | undefined): Card[] {
@@ -105,32 +87,28 @@ export function findings(data: Observations, ignored: readonly string[], recents
   const cache = (kind: CacheKind): Card => {
     const browser = kind === 'privacy';
     const plan = data[kind];
-    const items = rows.filter((r) => r.kind === kind && r.allowed).map((r) => r.item);
-    const partial = cacheTotal(plan) === null;
-    const locked = plan?.sources.find((s) => s.status === 'In use or locked');
+    const allowed = rows.filter((r) => r.kind === kind && r.allowed);
+    const items = allowed.map((r) => r.item);
+    const folders = browser ? undefined : data.folders;
+    const partial = incomplete(plan) || (folders !== undefined && incomplete(folders));
+    const gap = partial && coverageGaps(plan, folders)[0]?.rows[0];
     const held = recoveryTotal(data.recovery);
-    // A locked source still qualifies its amount. A failed scan or an
-    // incomplete scan with no verified source prevents an overall all-clear.
-    const unavailable = plan?.sources.some((s) => !['Checked', 'Missing', 'In use or locked'].includes(s.status));
-    const importantGap =
-      !plan ||
-      plan.limited ||
-      (!browser && held === null) ||
-      (!!unavailable && !plan.sources.some((s) => s.status === 'Checked'));
     const ready = plan && (!partial || items.length);
-    const reason = locked
-      ? 'Quit ' + locked.name.split(' · ')[0] + ' to include its cache.'
-      : browser && recents
-        ? 'QuireHut remembers recent files.'
-        : browser
-          ? 'Passwords and sign-ins stay protected.'
-          : items.length
-            ? 'Check which downloads you still need.'
-            : held
-              ? bytes(held) + ' is held in Recovery.'
-              : partial
-                ? 'Some locations could not be checked.'
-                : 'No eligible cache files found.';
+    const reason = gap
+      ? `${gap.name} · ${gap.words}`
+      : folders === null
+        ? 'Could not check build folders and installers.'
+        : browser && recents
+          ? 'QuireHut remembers recent files.'
+          : browser
+            ? 'Passwords and sign-ins stay protected.'
+            : items.length
+              ? 'Check which downloads you still need.'
+              : held
+                ? bytes(held) + ' is held in Recovery.'
+                : partial
+                  ? 'Some locations could not be checked.'
+                  : 'No eligible cache files found.';
     return {
       id: kind,
       title: browser ? 'Privacy' : 'System Cleanup',
@@ -148,27 +126,18 @@ export function findings(data: Observations, ignored: readonly string[], recents
       detail: plan === null ? 'Could not check these caches.' : reason,
       button: items.length ? 'Review files' : browser ? 'Review privacy' : 'See details',
       state: total(items) >= 100_000_000 || (!browser && held) ? 'review' : 'quiet',
-      importantGap,
       partial: partial || (!browser && held === null) || (browser && recents === undefined),
-      safety: items.length ? 'Rebuilds at a cost' : 'Protected',
+      safety: allowed.every((r) => r.safety === allowed[0]?.safety) ? (allowed[0]?.safety ?? 'Protected') : 'Yours to judge',
     };
   };
   const startup = apps?.sources.filter((s) => s.kind === 'startup') ?? [];
   const { startup: count, loginGaps } = appSummary(apps);
   const seen = startup.some((s) => s.state === 'checked' || s.entries.length);
   const applicationSources = apps?.sources.filter((source) => source.kind === 'app') ?? [];
-  const coreSources = [...applicationSources, ...startup];
-  const principalGap =
-    !seen ||
-    !applicationSources.some((s) => s.state === 'checked' || s.entries.length) ||
-    coreSources.some(
-      (s) =>
-        s.state === 'limited' ||
-        (s.state === 'unavailable' &&
-          ['Applications', 'Desktop launchers', 'Installed programs', 'Autostart', 'Run', 'Login agents'].includes(s.label)),
-    );
+  const principalGap = !seen || !applicationSources.some((s) => s.state === 'checked' || s.entries.length);
   const speed = speedVerdict(performance, !!storage?.activeCount);
   const cpu = performance?.totalCpuPercent;
+  const cpuUnknown = cpu == null || !Number.isFinite(cpu) || cpu < 0 || cpu > 100;
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
   const level = spaceLevel(free, storage?.scratchCapacity);
   const low = ['full', 'low', 'urgent'].includes(level);
@@ -192,7 +161,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
             : 'On the drive used for this workspace.',
       button: 'Open Space Map',
       state: low ? 'attention' : 'quiet',
-      partial: free == null,
+      partial: level === 'unknown',
       safety: 'Yours to judge',
     },
     {
@@ -207,20 +176,23 @@ export function findings(data: Observations, ignored: readonly string[], recents
       button: 'Review startup',
       state: 'quiet',
       partial: principalGap || !!apps?.sources.some(sourceGap),
-      importantGap: principalGap,
       safety: 'Managed elsewhere',
     },
     {
       id: 'performance',
       title: 'Performance',
       icon: 'sliders',
-      value: cpu == null ? 'CPU unknown' : Math.round(cpu) + '% CPU',
+      value: cpuUnknown ? 'CPU unknown' : Math.round(cpu) + '% CPU',
       detail: speed.detail,
       button: 'Running apps',
       state: ['Busy', 'Short of memory', 'Warm'].includes(speed.label) ? 'review' : 'quiet',
       partial:
-        cpu == null || !!performance?.partial || !!performance?.memoryMissing || !!performance?.changed || !!performance?.skipped,
-      importantGap: cpu == null || !Number.isFinite(cpu) || cpu < 0 || cpu > 100 || !!performance?.limited,
+        cpuUnknown ||
+        !!performance?.limited ||
+        !!performance?.partial ||
+        !!performance?.memoryMissing ||
+        !!performance?.changed ||
+        !!performance?.skipped,
       safety: 'Managed elsewhere',
     },
     cache('privacy'),
@@ -253,16 +225,15 @@ export function findings(data: Observations, ignored: readonly string[], recents
 }
 export function verdict(cards: Card[]) {
   const partial = cards.some((c) => c.partial);
-  const importantGap = cards.some((c) => c.importantGap ?? c.partial);
   const count = cards.filter((c) => c.state !== 'quiet').length;
   const title = cards.some((c) => c.state === 'attention')
     ? 'Needs attention'
     : count
       ? 'Worth a look'
-      : importantGap
+      : partial
         ? 'Not fully checked'
         : 'All good';
-  return { title, partial, importantGap, count };
+  return { title, partial, count };
 }
 /** Answers of the broker that say that an item was left as it was. */
 const unchanged = new Set(['conflict', 'skipped', 'stopped', 'untrashed', 'in-use', 'ask']);

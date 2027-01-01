@@ -1,6 +1,6 @@
 //! Where browsers keep the cache of each profile, and the folder with the locks that belongs to it.
 //! A cache without its profile is named with a status and never offered.
-use super::{super::super::label, directory, local, rules, Kind, Source, UNVERIFIED};
+use super::{super::super::label, directory, rules, Kind, Source, UNVERIFIED};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -106,7 +106,6 @@ fn packaged(home: &Path, product: &str, folder: &str) -> Vec<Place> {
             profiles: revisions(&snap)
                 .into_iter()
                 .map(|revision| revision.join(".config").join(folder))
-                .filter(|profiles| local(profiles))
                 .collect(),
             packed: " · Snap",
         }),
@@ -119,7 +118,11 @@ fn packaged(home: &Path, product: &str, folder: &str) -> Vec<Place> {
 /// The settings of each version of a Snap. An older version can still be open after an update, so
 /// the locks of all of them count.
 fn revisions(snap: &Path) -> Vec<PathBuf> {
-    let (names, _) = folders(snap);
+    let (names, gap) = folders(snap);
+    if gap.is_some() {
+        // All revisions share one cache. A partial list cannot establish that it is free.
+        return Vec::new();
+    }
     names
         .into_iter()
         .filter(|name| {
@@ -130,50 +133,74 @@ fn revisions(snap: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The names of the real folders in `dir`, in order, and whether some may be missing.
-fn folders(dir: &Path) -> (Vec<String>, bool) {
+/// Keep links as candidates so that the directory check can refuse them rather than
+/// silently dropping a possible owner. Never follow them to read profile settings.
+fn folders(dir: &Path) -> (Vec<String>, Option<&'static str>) {
     let mut names = Vec::new();
-    if !local(dir) {
-        return (names, false);
+    if let Err(status) = directory(dir) {
+        return (names, (status != "Missing").then_some(status));
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (names, true);
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (names, Some("Not allowed")),
+        Err(_) => return (names, Some("Partial")),
     };
-    let mut partial = false;
+    let mut gap = None;
     for (at, entry) in entries.enumerate() {
-        let Ok(entry) = entry else {
-            partial = true;
-            break;
-        };
         if at == NAMES {
-            partial = true;
+            gap = Some("Partial");
             break;
         }
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            if let Ok(name) = entry.file_name().into_string() {
-                names.push(name);
-            }
+        let Ok(entry) = entry else {
+            gap = Some("Partial");
+            continue;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() || kind.is_symlink() => match entry.file_name().into_string() {
+                Ok(name) => names.push(name),
+                Err(_) => gap = Some("Partial"),
+            },
+            Ok(_) => {}
+            Err(_) => gap = Some("Partial"),
         }
     }
     names.sort_unstable();
-    (names, partial)
+    (names, gap)
 }
 
 /// The places that hold this profile. Its locks are checked in each of them.
 fn owners<'a>(place: &'a Place, name: &str) -> std::result::Result<Vec<&'a PathBuf>, &'static str> {
-    let owners: Vec<_> = place.profiles.iter().filter(|dir| local(&dir.join(name))).collect();
-    if !owners.is_empty() {
-        return Ok(owners);
+    let mut owners = Vec::new();
+    for dir in &place.profiles {
+        match directory(&dir.join(name)) {
+            Ok(()) => owners.push(dir),
+            Err("Missing") => {}
+            Err(status) => return Err(status),
+        }
     }
-    let denied = place
-        .profiles
-        .iter()
-        .any(|dir| directory(&dir.join(name)) == Err("Not allowed"));
-    Err(if denied { "Not allowed" } else { UNVERIFIED })
+    if owners.is_empty() {
+        return Err(UNVERIFIED);
+    }
+    Ok(owners)
 }
 
 fn numbered(name: &str) -> bool {
     name.strip_prefix("Profile ").is_some_and(|n| n.parse::<u16>().is_ok())
+}
+
+// Check every owner: a readable profile cannot answer for an inaccessible one.
+fn has_preferences(owners: &[&PathBuf], name: &str) -> std::result::Result<bool, &'static str> {
+    let mut found = false;
+    for owner in owners {
+        match fs::symlink_metadata(owner.join(name).join("Preferences")) {
+            Ok(metadata) if metadata.is_file() && super::ordinary(&metadata) => found = true,
+            Ok(_) => return Err(UNVERIFIED),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err("Not allowed"),
+            Err(_) => return Err("Partial"),
+        }
+    }
+    Ok(found)
 }
 
 fn chromium(home: &Path, found: &mut Found) {
@@ -181,18 +208,16 @@ fn chromium(home: &Path, found: &mut Found) {
         let mut count = 0;
         let mut partial = false;
         for place in chromium_places(home, product, folder) {
-            let (mut names, cut) = folders(&place.cache);
-            partial |= cut;
-            names.retain(|name| {
-                (name == "Default"
-                    || numbered(name)
-                    // A profile can have any name. Its settings tell it from the other folders here.
-                    || place
-                        .profiles
-                        .iter()
-                        .any(|dir| fs::symlink_metadata(dir.join(name).join("Preferences")).is_ok_and(|m| m.is_file())))
-                    && directory(&place.cache.join(name).join(PAGES)) != Err("Missing")
-            });
+            let (mut names, gap) = folders(&place.cache);
+            if let Some(status) = gap {
+                found
+                    .gaps
+                    .push((format!("{product} · profiles{}", place.packed), status));
+                if names.is_empty() {
+                    continue;
+                }
+            }
+            names.retain(|name| directory(&place.cache.join(name).join(PAGES)) != Err("Missing"));
             names.sort_by_key(|name| (name != "Default", !numbered(name), name.len(), name.clone()));
             if place.packed.is_empty() && names.first().is_none_or(|name| name != "Default") {
                 // The usual place is always named, also when the browser is not there.
@@ -203,19 +228,35 @@ fn chromium(home: &Path, found: &mut Found) {
                     partial = true;
                     break;
                 }
-                count += 1;
                 let shown: String = label(name.as_ref()).chars().take(40).collect();
                 let title = found.unused(format!("{product} · {shown}{}", place.packed));
                 let dir = place.cache.join(&name).join(PAGES);
+                let custom = name != "Default" && !numbered(&name);
                 let owners = match owners(&place, &name) {
                     Ok(owners) => owners,
                     // Nothing is there that would need a profile.
-                    Err(_) if directory(&dir) == Err("Missing") => place.profiles.iter().collect(),
+                    Err(_) if !custom && directory(&dir) == Err("Missing") => place.profiles.iter().collect(),
+                    Err(UNVERIFIED) if custom && directory(&dir) == Err("Missing or unavailable") => continue,
                     Err(status) => {
+                        count += 1;
                         found.gaps.push((title, status));
                         continue;
                     }
                 };
+                // Only inspect settings under checked parents. An arbitrary folder name alone
+                // cannot distinguish a profile from another cache in this directory.
+                if custom {
+                    match has_preferences(&owners, &name) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(status) => {
+                            count += 1;
+                            found.gaps.push((title, status));
+                            continue;
+                        }
+                    }
+                }
+                count += 1;
                 let locks = owners
                     .iter()
                     .flat_map(|dir| {
@@ -283,13 +324,11 @@ fn firefox(home: &Path, found: &mut Found) {
     let mut count = 0;
     let mut partial = false;
     for place in firefox_places(home) {
-        if directory(&place.cache) == Err("Not allowed") {
-            count += 1;
-            found.gaps.push((format!("Firefox · profile {count}"), "Not allowed"));
-            continue;
+        let (names, gap) = folders(&place.cache);
+        if let Some(status) = gap {
+            let title = found.unused("Firefox · profiles".into());
+            found.gaps.push((title, status));
         }
-        let (names, cut) = folders(&place.cache);
-        partial |= cut;
         for name in names {
             let dir = place.cache.join(&name).join("cache2/entries");
             if directory(&dir) == Err("Missing") {
@@ -336,5 +375,64 @@ impl Found {
             .map(|n| format!("{title} ({n})"))
             .find(|title| !taken(title))
             .unwrap_or(title)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn a_custom_profile_reports_inaccessible_preferences_instead_of_disappearing() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let work = home.join(".config/google-chrome/Work");
+        fs::create_dir_all(home.join(".cache/google-chrome/Work").join(PAGES)).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let prefs = work.join("Preferences");
+        let check = |status| {
+            let found = find(&home);
+            assert!(found.sources.iter().all(|s| s.label != "Chrome · Work"));
+            assert!(found.gaps.contains(&("Chrome · Work".into(), status)));
+        };
+        symlink(&home, &prefs).unwrap();
+        check(UNVERIFIED);
+        fs::remove_file(&prefs).unwrap();
+        fs::write(&prefs, b"{}").unwrap();
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::symlink_metadata(&prefs).is_err() {
+            check("Not allowed");
+        }
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(find(&home).sources.iter().any(|s| s.label == "Chrome · Work"));
+    }
+
+    #[test]
+    fn a_readable_firefox_profile_cannot_hide_an_inaccessible_second_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let other = home.join(".config/mozilla/firefox");
+        fs::create_dir_all(home.join(".cache/mozilla/firefox/example/cache2/entries")).unwrap();
+        fs::create_dir_all(home.join(".mozilla/firefox/example")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let check = || {
+            let mut found = Found::default();
+            firefox(&home, &mut found);
+            found
+        };
+        assert_eq!(check().sources.len(), 1);
+        symlink(&home, other.join("example")).unwrap();
+        assert!(check().sources.is_empty());
+        fs::remove_file(other.join("example")).unwrap();
+        fs::create_dir(other.join("example")).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&other).is_err() {
+            let blocked = check();
+            assert!(blocked.sources.is_empty());
+            assert_eq!(blocked.gaps[0].1, "Not allowed");
+        }
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(check().sources[0].locks.len(), 6);
     }
 }

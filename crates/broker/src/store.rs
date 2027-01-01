@@ -4459,8 +4459,8 @@ impl Broker {
                 self.cleanup.dismiss(&plan);
                 done()
             }
-            Command::CareNothingInstalling { programs } => {
-                self.cleanup.nothing_installing(&programs)?;
+            Command::CareNothingInstalling { question } => {
+                self.cleanup.nothing_installing(&question)?;
                 done()
             }
             Command::CareRecovery => to_json(self.cleanup.review(self)?),

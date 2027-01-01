@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0 · Review a cleanup and see what changed
+
+- Computer Care suggests only recognised caches that apps can rebuild. Check what will move and why, or leave everything in place.
+- See which locations were empty, locked, inaccessible or only partly checked. Recheck one group without losing your choices in other groups.
+- Open a matching review from Hidden Space. The folder total and the size of the files available to review are shown separately.
+- See what Recovery holds alongside the measured change in free space. Undo the move or confirm permanent deletion of eligible items from that move. Computer Care measures again after deletion.
+- A restarted tool needs a fresh check. Computer Care leaves unfamiliar or mixed browser caches alone.
+
 ## 1.7.0 · Websites in Browser, as a Preview
 
 - When you save one letter per person on the same drive, an interruption no longer leaves an unfinished copy in the folder.

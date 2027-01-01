@@ -5,4 +5,4 @@ import type { CareOutcome } from "./CareOutcome";
  * The free space is read from the drive that holds Recovery. It is never a sum of file sizes, and other
  * programs change it too.
  */
-export type CareResult = { batch: string, availableChange?: number, availableBefore?: number, availableAfter?: number, outcomes: Array<CareOutcome>, };
+export type CareResult = { batch: string, question?: string, availableChange?: number, availableBefore?: number, availableAfter?: number, outcomes: Array<CareOutcome>, };

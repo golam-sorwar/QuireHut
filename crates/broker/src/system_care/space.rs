@@ -9,6 +9,7 @@ mod hidden;
 mod platform;
 mod selection;
 pub(crate) use fast_walk::{clear_map_cache, load_map_cache, mac_snapshots, save_map_cache, MapSession};
+pub(super) use hidden::review_area;
 use hidden::CareHiddenPlace;
 pub(crate) use selection::{forget_selections, selected_files};
 

@@ -208,6 +208,54 @@ struct CareItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     releases: Option<bool>,
+    /// A plan decision, never a permission stored in a Recovery record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    decision: Option<CareDecision>,
+    /// For Recovery listings, whether permanent removal requires typing DELETE.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    typed: Option<bool>,
+    /// Only on held items. Restore does not require permission to discard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    discardable: Option<bool>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareDecision {
+    eligible: bool,
+    suggested: bool,
+    /// All moves start in Recovery. Trash means that only the system can remove the held item later.
+    destination: CareDestination,
+    reversible: bool,
+    reason: &'static str,
+    group: CareGroup,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    area: Option<String>,
+    /// Removing this item for good after holding it needs a separate confirmation.
+    discardable: bool,
+    typed: bool,
+}
+
+#[derive(Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+enum CareDestination {
+    Recovery,
+    Trash,
+}
+
+#[derive(Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+enum CareGroup {
+    Cache,
+    Packages,
+    Browser,
+    Other,
 }
 
 #[derive(Serialize, TS)]
@@ -244,6 +292,9 @@ struct CareBatch {
 #[ts(export)]
 pub(crate) struct CareResult {
     batch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    question: Option<String>,
     #[serde(rename = "availableChange", skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     available_change: Option<i64>,
@@ -260,6 +311,7 @@ impl CareResult {
     fn unchanged(outcomes: Vec<CareOutcome>) -> Self {
         Self {
             batch: String::new(),
+            question: None,
             outcomes,
             available_change: None,
             available_before: None,
@@ -270,6 +322,7 @@ impl CareResult {
     fn measured(batch: &str, outcomes: Vec<CareOutcome>, before: Option<u64>, after: Option<u64>) -> Self {
         Self {
             batch: batch.into(),
+            question: None,
             outcomes,
             available_before: before,
             available_after: after,
@@ -488,11 +541,195 @@ impl Pick {
                 .map_or(0, |t| t.as_millis() as u64),
             open: None,
             releases: self.releases().then_some(true),
+            decision: None,
+            typed: None,
+            discardable: None,
+        }
+    }
+
+    fn typed(&self) -> bool {
+        self.kind.needs_typed_delete()
+            || catalog::rules::rule_by_name(&self.source)
+                .is_some_and(|r| r.disposal == catalog::rules::Disposal::TypedDelete)
+    }
+
+    fn blocked(&self, broker: &Broker) -> Option<&'static str> {
+        let path = self.target.path();
+        if self.kind == Kind::Thumbnail {
+            Some("The original picture could not be verified.")
+        } else if (protected_source(self.kind)
+            || catalog::rules::rule_by_name(&self.source).is_some_and(|r| r.needs_protected))
+            && !broker.care_protected()
+        {
+            Some("Access to app data is off.")
+        } else if broker.care_ignored(&self.source) || broker.care_kept(&path) {
+            Some("You chose to leave this alone.")
+        } else if !broker.care_available(&path) || self.kind.is_folder() && !broker.care_free(&path) {
+            Some("This item is in use or protected.")
+        } else {
+            None
         }
     }
 
     fn releases(&self) -> bool {
         self.keeper.is_none() && catalog::released_later(self)
+    }
+
+    /// A saved label is not permission. Check the original layout without opening a path
+    /// from the receipt: a cache or even its entire profile may have gone since the move.
+    fn can_discard(&self, broker: &Broker, home: Option<&Path>) -> bool {
+        let Some(home) = home else { return false };
+        if !self.kind.discardable() || self.keeper.is_some() || self.kind == Kind::Thumbnail {
+            return false;
+        }
+        let path = self.target.path();
+        let Ok(relative) = path.strip_prefix(home) else {
+            return false;
+        };
+        if relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            || catalog::rules::is_trap_path(&path)
+            || self.kind.is_folder() != self.target.dir.is_some()
+            || self.kind.is_folder() != self.target.bytes.is_some()
+        {
+            return false;
+        }
+        let kind = if self.kind.is_block() {
+            Kind::Chromium
+        } else {
+            self.kind
+        };
+        let rule = catalog::rules::rule_by_name(&self.source);
+        let dir = if let Some(rule) = rule {
+            if !rule.system.matches(catalog::rules::System::current())
+                || rule.kind != kind
+                || rule.disposal == catalog::rules::Disposal::Trash
+                || kind == Kind::Firefox
+            {
+                return false;
+            }
+            home.join(rule.place)
+        } else {
+            let dir = if self.kind.is_block() {
+                &path
+            } else {
+                &self.target.parent.path
+            };
+            if !self.profile_matches(home, dir) {
+                return false;
+            }
+            dir.clone()
+        };
+        let matches = if self.kind.is_block() {
+            path == dir && self.target.dir.as_ref().is_some_and(|root| root.path == path)
+        } else {
+            catalog::Source {
+                home: home.to_owned(),
+                label: self.source.clone(),
+                dir,
+                kind,
+                locks: vec![],
+            }
+            .accepts_record(&path)
+        };
+        matches && self.blocked(broker).is_none()
+    }
+
+    /// Reading a packed cache or hashing a build result belongs to the final check, not
+    /// to listing Recovery. Old receipts can describe entries we no longer recognise.
+    fn verified_for_discard(&self, broker: &Broker, home: Option<&Path>, held: &Target) -> Option<Vec<Target>> {
+        if !self.can_discard(broker, home) {
+            return None;
+        }
+        if self.kind.is_block() {
+            return move_file::block_files(held).ok();
+        }
+        (catalog::held_entry(self, held)
+            && catalog::rules::rule_by_name(&self.source).is_none_or(|rule| {
+                rule.pattern != catalog::rules::Pattern::HashedBuildFiles
+                    || catalog::rules::build_entry(rule, &self.target.path(), held)
+            }))
+        .then(Vec::new)
+    }
+
+    fn discard_held(&self, grant: Permit<'_>, held: &Target, files: &[Target]) -> Result<()> {
+        grant.run(|| {
+            if self.kind.is_block() {
+                move_file::discard_block_dir(held, files)
+            } else {
+                move_file::discard(held)
+            }
+        })
+    }
+
+    /// Browser profile labels aren't fixed rules. Bind the label to its browser, installation
+    /// and cache location, including the per-installation Linux homes.
+    fn profile_matches(&self, home: &Path, dir: &Path) -> bool {
+        let Some(profile) = dir.parent().and_then(Path::parent) else {
+            return false;
+        };
+        let Some(root) = profile.parent() else { return false };
+        if self.kind == Kind::Firefox {
+            let Some(rule) = catalog::rules::rule_by_name("Firefox · profiles") else {
+                return false;
+            };
+            return self
+                .source
+                .strip_prefix("Firefox · profile ")
+                .is_some_and(|n| n.parse::<usize>().is_ok_and(|n| (1..=12).contains(&n)))
+                && dir.ends_with("cache2/entries")
+                && (root == home.join(rule.place)
+                    || cfg!(target_os = "linux")
+                        && (root == home.join("snap/firefox/common/.cache/mozilla/firefox")
+                            || root == home.join(".var/app/org.mozilla.firefox/cache/mozilla/firefox")));
+        }
+        if !matches!(self.kind, Kind::Chromium | Kind::ChromiumBlock) || !dir.ends_with("Cache/Cache_Data") {
+            return false;
+        }
+        let Some((product, title)) = self.source.split_once(" · ") else {
+            return false;
+        };
+        let id = match product {
+            "Chrome" => "com.google.Chrome",
+            "Chromium" => "org.chromium.Chromium",
+            "Edge" => "com.microsoft.Edge",
+            "Brave" => "com.brave.Browser",
+            "Vivaldi" => "com.vivaldi.Vivaldi",
+            _ => return false,
+        };
+        let Some(rule) = catalog::rules::rule_by_name(&format!("{product} · Default")) else {
+            return false;
+        };
+        let Some(base) = Path::new(rule.place).ancestors().nth(3) else {
+            return false;
+        };
+        let Some(name) = profile.file_name() else { return false };
+        let shown: String = label(name).chars().take(40).collect();
+        if root == home.join(base) {
+            return title == shown;
+        }
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
+        let Ok(folder) = base.strip_prefix(".cache") else {
+            return false;
+        };
+        if title == format!("{shown} · Flatpak") {
+            return root == home.join(".var/app").join(id).join("cache").join(folder);
+        }
+        title == format!("{shown} · Snap")
+            && match product {
+                "Chromium" => root == home.join("snap/chromium/common/chromium"),
+                "Brave" | "Vivaldi" => {
+                    root == home
+                        .join("snap")
+                        .join(product.to_ascii_lowercase())
+                        .join("common")
+                        .join(base)
+                }
+                _ => false,
+            }
     }
 
     fn held(&self, root: &Root) -> Result<Target> {
@@ -569,6 +806,8 @@ pub(crate) struct Cleanup {
     tidy: tidy::Tidy,
     plans: Mutex<HashMap<String, Pending>>,
     change: Mutex<()>,
+    /// Another question invalidates the earlier one, even in a different tab.
+    asked: Mutex<Option<(String, Instant, catalog::Idle)>>,
     /// When the person said that a program installs nothing, and its processes at that time.
     idle: Mutex<HashMap<CareProgram, (Instant, Processes)>>,
     /// How many held caches the automatic release freed.
@@ -622,13 +861,15 @@ impl Permit<'_> {
         operation()
     }
 
-    fn publish(&self, mut scan: catalog::Scan) -> Result<CarePlan> {
+    fn publish(&self, broker: &Broker, mut scan: catalog::Scan, stop: &AtomicBool) -> Result<CarePlan> {
         for source in &mut scan.sources {
             source.returns = catalog::what_comes_back(&source.name).map(Into::into);
         }
-        self.run(|| {
-            self.cleanup
-                .remember(scan.picks, scan.skipped, scan.limited, scan.sources)
+        self.plan(scan, |pick| {
+            if stop.load(Relaxed) {
+                return Err(FfError::Cancelled);
+            }
+            Ok(pick.blocked(broker))
         })
     }
 }
@@ -694,26 +935,82 @@ impl Cleanup {
     }
 
     fn remember(&self, picks: Vec<Pick>, skipped: usize, limited: bool, sources: Vec<CareSource>) -> Result<CarePlan> {
+        // The separately granted project review checks each path and dismisses a revoked scope.
+        // Automatic scans instead publish with the permit they acquired before reading anything.
+        self.permit().plan(
+            catalog::Scan {
+                picks,
+                skipped,
+                limited,
+                sources,
+            },
+            |_| Ok(None),
+        )
+    }
+}
+
+impl Permit<'_> {
+    fn plan(
+        &self,
+        mut scan: catalog::Scan,
+        blocked: impl Fn(&Pick) -> Result<Option<&'static str>>,
+    ) -> Result<CarePlan> {
         // Multiple discovery rules may encounter the same object. Only one can be reviewed.
         let mut identities = HashSet::new();
-        let picks: Vec<_> = picks
-            .into_iter()
-            .filter(|pick| identities.insert(pick.target.identity.file_key()))
-            .collect();
-        let plan = ff_jobs::id();
-        let mut open = HashMap::new();
-        let items = picks
+        // A thumbnail with a checked original can also appear in the unverified inventory.
+        scan.picks.sort_by_key(|p| p.kind == Kind::Thumbnail);
+        let mut picks = Vec::with_capacity(scan.picks.len());
+        let mut items = Vec::with_capacity(scan.picks.len());
+        let mut activity = HashMap::new();
+        let home = catalog::home().ok();
+        let checked: HashSet<_> = scan
+            .sources
             .iter()
-            .map(|pick| CareItem {
-                open: open
-                    .entry(catalog::rules::tool_source(&pick.source))
-                    .or_insert_with_key(|source| catalog::open_programs(source))
-                    .clone(),
-                ..pick.item()
-            })
+            .filter(|s| s.status == "Checked")
+            .map(|s| s.name.as_str())
             .collect();
-        if !picks.is_empty() {
-            let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        for pick in scan.picks {
+            if !identities.insert(pick.target.identity.file_key()) {
+                continue;
+            }
+            let usage = activity
+                .entry(catalog::rules::tool_source(&pick.source).to_owned())
+                .or_insert_with_key(|source| catalog::tool_use(source));
+            let mut decision = catalog::decision(&pick, blocked(&pick)?, usage, checked.contains(pick.source.as_str()));
+            let eligible = decision.eligible;
+            if eligible && !matches!(decision.group, CareGroup::Other) {
+                let path = pick.target.path();
+                decision.area = home
+                    .as_ref()
+                    .and_then(|home| path.strip_prefix(home).ok())
+                    .and_then(super::space::review_area);
+            }
+            items.push(CareItem {
+                open: match usage {
+                    ToolUse::Ask(open) => Some(open.clone()),
+                    _ => None,
+                },
+                decision: Some(decision),
+                ..pick.item()
+            });
+            // A disabled row must not become actionable by submitting its id, even if a setting changes.
+            if eligible {
+                picks.push(pick);
+            }
+        }
+        for source in &mut scan.sources {
+            if source.status == "Checked"
+                && activity.get(catalog::rules::tool_source(&source.name)) == Some(&ToolUse::Busy)
+            {
+                source.status = "In use or locked".into();
+            }
+        }
+        let plan = ff_jobs::id();
+        self.run(|| {
+            if picks.is_empty() {
+                return Ok(());
+            }
+            let mut plans = self.cleanup.plans.lock().unwrap_or_else(|e| e.into_inner());
             plans.retain(|_, p| !p.expired());
             if plans.len() >= 8 {
                 return Err(FfError::invalid("close a previous review first"));
@@ -725,28 +1022,27 @@ impl Cleanup {
                     picks,
                 },
             );
-        }
+            Ok(())
+        })?;
         Ok(CarePlan {
             plan,
             items,
-            skipped,
-            limited,
-            sources,
+            skipped: scan.skipped,
+            limited: scan.limited,
+            sources: scan.sources,
         })
     }
+}
 
-    /// The person looked at these open programs and says that they install or build nothing. The answer
-    /// covers only the processes of this moment, and only for as long as a review lasts.
-    pub(crate) fn nothing_installing(&self, programs: &[CareProgram]) -> Result<()> {
-        let mut seen = match tool_activity(&[], programs) {
-            ToolActivity::Closed => HashMap::new(),
-            ToolActivity::Shared(seen) => seen,
-            ToolActivity::Open => return Err(FfError::invalid("the open programs could not be read")),
-        };
+impl Cleanup {
+    /// Never extend the answer to an instance that started while the question was on screen.
+    pub(crate) fn nothing_installing(&self, question: &str) -> Result<()> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, at, seen) = asked
+            .take_if(|(id, at, _)| id == question && at.elapsed() < COPY_LIFETIME)
+            .ok_or_else(invalid)?;
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        for program in programs {
-            idle.insert(*program, (Instant::now(), seen.remove(program).unwrap_or_default()));
-        }
+        idle.extend(seen.into_iter().map(|(program, instances)| (program, (at, instances))));
         Ok(())
     }
 
@@ -761,16 +1057,37 @@ impl Cleanup {
     /// A result without a batch: nothing changed, because the person has to answer first.
     fn question<'a>(&self, picks: impl Iterator<Item = &'a Pick>) -> Option<CareResult> {
         let mut rules = catalog::Rules::for_tools(self.idle());
+        let mut activity = HashMap::new();
         let outcomes: Vec<_> = picks
-            .map(|p| match rules.tool_use(p) {
-                ToolUse::Ask(open) => asking(p, open),
-                _ => outcome(p, "waiting"),
+            .map(|p| {
+                match activity
+                    .entry(catalog::rules::tool_source(&p.source))
+                    .or_insert_with(|| rules.tool_use(p))
+                {
+                    ToolUse::Ask(open) => asking(p, open.clone()),
+                    _ => outcome(p, "waiting"),
+                }
             })
             .collect();
-        outcomes
-            .iter()
-            .any(|o| o.status == "ask")
-            .then(|| CareResult::unchanged(outcomes))
+        let programs: Vec<_> = activity
+            .values()
+            .filter_map(|a| match a {
+                ToolUse::Ask(open) => Some(open.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        if programs.is_empty() {
+            return None;
+        }
+        let mut result = CareResult::unchanged(outcomes);
+        if let ToolActivity::Shared(seen) = tool_activity(&[], &programs) {
+            let id = ff_jobs::id();
+            *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.clone(), Instant::now(), seen));
+            result.question = Some(id);
+        }
+        Some(result)
     }
 
     fn permit(&self) -> Permit<'_> {
@@ -791,6 +1108,8 @@ impl Cleanup {
         let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
         *generation = generation.wrapping_add(1);
         self.plans.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.tidy.revoke();
     }
 
@@ -801,14 +1120,14 @@ impl Cleanup {
         } else {
             catalog::restricted(browser, stop)?
         };
-        grant.publish(scan)
+        grant.publish(broker, scan, stop)
     }
 
     pub(crate) fn folders(&self, broker: &Broker, stop: &AtomicBool) -> Result<CarePlan> {
         let grant = self.permit();
         let mut scan = catalog::folders(broker.care_protected(), broker.care_folders(), stop)?;
         scan.picks.retain(|pick| !broker.care_kept(&pick.target.path()));
-        grant.publish(scan)
+        grant.publish(broker, scan, stop)
     }
 
     /// Only the broker can supply the label from a verified removal review.
@@ -818,10 +1137,11 @@ impl Cleanup {
             return Err(invalid());
         }
         let scan = leftovers::review(&catalog::home()?, label, stop)?;
-        grant.publish(scan)
+        grant.publish(broker, scan, stop)
     }
 
     pub(crate) fn copies(&self, broker: &Broker, paths: Vec<PathBuf>, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
         if paths.len() < 2 || paths.len() > MAX_COPIES {
             return Err(FfError::invalid("choose between two and 128 copies"));
         }
@@ -877,7 +1197,16 @@ impl Cleanup {
                 all.push(t);
             }
         }
-        self.remember(picks, skipped + all.len(), limited, vec![])
+        grant.publish(
+            broker,
+            catalog::Scan {
+                picks,
+                skipped: skipped + all.len(),
+                limited,
+                sources: vec![],
+            },
+            stop,
+        )
     }
 
     /// The first file is the keeper explicitly chosen from a content comparison.
@@ -888,6 +1217,7 @@ impl Cleanup {
         groups: Vec<Vec<(PathBuf, Identity)>>,
         stop: &AtomicBool,
     ) -> Result<CarePlan> {
+        let grant = self.permit();
         if groups.is_empty()
             || groups.len() > MAX_COPIES / 2
             || groups.iter().any(|g| g.len() < 2)
@@ -936,7 +1266,16 @@ impl Cleanup {
                 });
             }
         }
-        self.remember(picks, 0, false, vec![])
+        grant.publish(
+            broker,
+            catalog::Scan {
+                picks,
+                skipped: 0,
+                limited: false,
+                sources: vec![],
+            },
+            stop,
+        )
     }
 
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
@@ -1005,13 +1344,7 @@ impl Cleanup {
                     return Err(FfError::Cancelled);
                 }
                 grant.check()?;
-                if p.kind == Kind::Thumbnail
-                    || protected_source(p.kind) && !broker.care_protected()
-                    || !broker.care_available(&p.target.path())
-                    || p.kind.is_folder() && !broker.care_free(&p.target.path())
-                    || broker.care_kept(&p.target.path())
-                    || broker.care_ignored(&p.source)
-                {
+                if p.blocked(broker).is_some() {
                     return Err(changed());
                 }
                 if let Some(k) = &p.keeper {
@@ -1041,6 +1374,7 @@ impl Cleanup {
                 })
             })();
             let end = if result.is_ok() {
+                rules.moved(p);
                 touched_parents.insert(p.target.parent.path.as_path());
                 outcome(p, "moved")
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
@@ -1100,17 +1434,16 @@ impl Cleanup {
 
     /// What is held, with a date only where the automatic release will act on it as things are now.
     pub(crate) fn review(&self, broker: &Broker) -> Result<CareRecovery> {
-        let mut held = self.recovery(broker.config())?;
-        let on = broker.care_release_days().is_some();
-        for batch in &mut held.batches {
-            let goes = |item: &CareItem| item.releases.is_some() && !broker.care_ignored(&item.source);
-            batch.expires = batch.expires.filter(|_| on && batch.items.iter().any(goes));
-        }
-        Ok(held)
+        self.list_held(broker.config(), Some(broker))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recovery(&self, config: &Path) -> Result<CareRecovery> {
+        self.list_held(config, None)
     }
 
     /// Lists what is held. Nothing is ever deleted here.
-    pub(crate) fn recovery(&self, config: &Path) -> Result<CareRecovery> {
+    fn list_held(&self, config: &Path, broker: Option<&Broker>) -> Result<CareRecovery> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let mut batches = vec![];
         let mut unavailable = 0;
@@ -1125,6 +1458,8 @@ impl Cleanup {
         }
         let root = vault(config, false)?;
         let _lock = lock_vault(&root)?;
+        let home = catalog::home().ok();
+        let on = broker.is_some_and(|b| b.care_release_days().is_some());
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else {
                 unavailable += 1;
@@ -1143,6 +1478,7 @@ impl Cleanup {
             };
             let expires = record.expires();
             let receipt = record.receipt;
+            let cache = receipt.picks.iter().all(|p| p.kind.discardable() && p.keeper.is_none());
             let mut items = vec![];
             for p in &receipt.picks {
                 let held = p.held(&dir)?;
@@ -1159,7 +1495,13 @@ impl Cleanup {
                 } else if (p.kind.is_folder() && held.open_dir().is_ok())
                     || (!p.kind.is_folder() && held.open().is_ok())
                 {
-                    items.push(p.item());
+                    let discardable = cache && broker.is_some_and(|b| p.can_discard(b, home.as_deref()));
+                    items.push(CareItem {
+                        typed: Some(p.typed()),
+                        discardable: Some(discardable),
+                        releases: (discardable && p.releases()).then_some(true),
+                        ..p.item()
+                    });
                     available -= 1;
                 } else if !matches!(held.path().try_exists(), Ok(false)) {
                     unavailable += 1;
@@ -1169,7 +1511,7 @@ impl Cleanup {
                 batches.push(CareBatch {
                     batch,
                     when: receipt.when,
-                    cache: receipt.picks.iter().all(|p| p.kind.discardable()),
+                    cache,
                     project: receipt
                         .picks
                         .iter()
@@ -1180,7 +1522,7 @@ impl Cleanup {
                         .iter()
                         .all(|p| matches!(p.kind, Kind::Leftover | Kind::LeftoverBlock))
                         .then_some(true),
-                    expires,
+                    expires: expires.filter(|_| on && items.iter().any(|item| item.releases.is_some())),
                     items,
                 });
             }
@@ -1215,6 +1557,7 @@ impl Cleanup {
         confirmation: Option<&str>,
     ) -> Result<CareResult> {
         let discard = confirmation.is_some();
+        let grant = self.permit();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let _running = self.begin(batch);
         let root = vault(broker.config(), false)?;
@@ -1236,11 +1579,7 @@ impl Cleanup {
                 .picks
                 .iter()
                 .filter(|p| selected.contains(p.id.as_str()))
-                .any(|p| {
-                    p.kind.needs_typed_delete()
-                        || catalog::rules::rule_by_name(&p.source)
-                            .is_some_and(|r| r.disposal == catalog::rules::Disposal::TypedDelete)
-                });
+                .any(Pick::typed);
             let accepted = if needs_word {
                 word == "DELETE"
             } else {
@@ -1256,7 +1595,12 @@ impl Cleanup {
             }
         }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
+        let home = if discard { catalog::home().ok() } else { None };
+        let mut rules = if discard {
+            catalog::Rules::for_tools(self.idle())
+        } else {
+            catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop)
+        };
         let mut restored_parents = HashSet::new();
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
@@ -1268,26 +1612,28 @@ impl Cleanup {
                 tell(broker, &mut outcomes, outcome(p, "stopped"));
                 continue;
             }
-            // Going back is always possible: it never replaces a file.
-            if discard && rules.tool_use(p) != ToolUse::Free {
-                let end = left_alone(&mut rules, p);
-                tell(broker, &mut outcomes, end);
-                continue;
-            }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
-            if p.kind.is_block() {
+            if !discard && p.kind.is_block() && held.open_dir().is_ok() {
                 move_file::drop_view_note(&held.path());
             }
             let status = if discard {
-                if p.kind != Kind::Thumbnail
-                    && !broker.care_ignored(&p.source)
-                    && !broker.care_reference(&p.target.path())
-                    && if p.kind.is_block() {
-                        move_file::discard_block_dir(&held).is_ok()
-                    } else {
-                        move_file::discard(&held).is_ok()
-                    }
-                {
+                let Some(files) = grant
+                    .check()
+                    .ok()
+                    .and_then(|_| p.verified_for_discard(broker, home.as_deref(), &held))
+                else {
+                    tell(broker, &mut outcomes, outcome(p, "skipped"));
+                    continue;
+                };
+                if rules.tool_use(p) != ToolUse::Free {
+                    let end = left_alone(&mut rules, p);
+                    tell(broker, &mut outcomes, end);
+                    continue;
+                } else if self.stopped() {
+                    "stopped"
+                } else if p.blocked(broker).is_some() {
+                    "skipped"
+                } else if p.discard_held(grant, &held, &files).is_ok() {
                     "discarded"
                 } else {
                     // A refused deletion leaves the file under its waiting name. Take it back at once.
@@ -1313,6 +1659,7 @@ impl Cleanup {
             } else {
                 move_file::move_one(&held, &p.target).is_ok()
             } {
+                rules.moved(p);
                 restored_parents.insert(p.target.parent.path.as_path());
                 "restored"
             } else {
@@ -1335,6 +1682,7 @@ impl Cleanup {
     pub(crate) fn trash(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let _running = self.begin(batch);
+        let grant = self.permit();
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
@@ -1368,18 +1716,17 @@ impl Cleanup {
                 tell(broker, &mut outcomes, end);
                 continue;
             }
-            let allowed = !broker.care_ignored(&p.source)
-                && !broker.care_reference(&p.target.path())
-                && if p.kind == Kind::Copy {
-                    p.keeper.as_ref().is_some_and(|k| {
-                        broker.care_available(&k.path())
-                            && move_file::selectable(k)
-                            && compare(k, &held, &self.stop).unwrap_or(false)
-                            && k.open().is_ok()
-                    })
-                } else {
-                    true
-                };
+            let keeper_ok = p.kind != Kind::Copy
+                || p.keeper.as_ref().is_some_and(|k| {
+                    broker.care_available(&k.path())
+                        && move_file::selectable(k)
+                        && compare(k, &held, &self.stop).unwrap_or(false)
+                        && k.open().is_ok()
+                });
+            let allowed = keeper_ok
+                && p.blocked(broker).is_none()
+                && (!matches!(p.kind, Kind::ProjectFolder | Kind::OldInstaller) || broker.care_folders())
+                && grant.check().is_ok();
             let status = if !allowed {
                 // A Stop during the comparison with the kept original is no finding about the copy.
                 if self.stopped() {
@@ -1424,6 +1771,7 @@ impl Cleanup {
         }
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
+        let home = catalog::home().ok();
         let mut released = 0;
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else { continue };
@@ -1439,29 +1787,33 @@ impl Cleanup {
                 continue;
             }
             let receipt = record.receipt;
+            if receipt
+                .picks
+                .iter()
+                .any(|p| !p.kind.discardable() || p.keeper.is_some())
+            {
+                continue;
+            }
             // Nobody is there to ask, so an earlier answer does not count here.
             let mut rules = catalog::Rules::for_tools(catalog::Idle::new());
             for p in &receipt.picks {
                 if !goes_on() {
                     break;
                 }
-                if !p.releases()
-                    || broker.care_ignored(&p.source)
-                    || broker.care_reference(&p.target.path())
-                    || rules.tool_use(p) != ToolUse::Free
-                {
+                if !p.releases() {
                     continue;
                 }
                 let Ok(held) = p.held(&dir) else { continue };
                 if matches!(held.path().try_exists(), Ok(false)) {
                     continue;
                 }
-                let discarded = if p.kind.is_block() {
-                    move_file::discard_block_dir(&held).is_ok()
-                } else {
-                    move_file::discard(&held).is_ok()
+                let Some(files) = p.verified_for_discard(broker, home.as_deref(), &held) else {
+                    continue;
                 };
-                if discarded {
+                if rules.tool_use(p) != ToolUse::Free || p.blocked(broker).is_some() || !goes_on() {
+                    continue;
+                }
+                if p.discard_held(grant, &held, &files).is_ok() {
                     released += 1;
                 } else {
                     let _ = move_file::reconcile(&held);

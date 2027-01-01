@@ -64,7 +64,8 @@ export function useIdle() {
         }));
       const noted =
         idle &&
-        (await call('careNothingInstalling', { programs }).then(
+        result.question &&
+        (await call('careNothingInstalling', { question: result.question }).then(
           () => true,
           () => false,
         ));

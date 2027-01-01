@@ -15,9 +15,11 @@ import type { CareFolder } from '@/bindings/CareFolder';
 import { working, tabs, isRunning, hasUnsaved, settings, savingSettings } from '@/lib/store';
 import type { CareScanProgress } from '@/bindings/CareScanProgress';
 import type { SystemCareContext, SystemCareSnapshot } from './contract';
+import type { Scope } from './privacy/permissions';
 
 type Location = NonNullable<SystemCareContext['folder']>;
-export const reviewAccess: InjectionKey<() => void> = Symbol('reviewAccess');
+export const reviewAccess: InjectionKey<(scope?: Scope) => void> = Symbol('reviewAccess');
+export const initialAccess: InjectionKey<() => Scope> = Symbol('initialAccess');
 export const folderControls: InjectionKey<{
   readonly drive: CareFolder | null;
   readonly mappedAt: number;

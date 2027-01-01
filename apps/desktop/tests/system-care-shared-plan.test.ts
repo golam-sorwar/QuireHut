@@ -15,7 +15,26 @@ const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 
 function item(id: string, source: string, bytes: number, keeper: string | null = null): CareItem {
-  return { id, name: 'Example ' + id, bytes, source, keeper, modified: 123 };
+  const cache = ['script', 'archive', 'page'].includes(id);
+  return {
+    id,
+    name: 'Example ' + id,
+    bytes,
+    source,
+    keeper,
+    modified: 123,
+    decision: {
+      eligible: id !== 'preview',
+      suggested: id === 'script',
+      reversible: id !== 'preview',
+      destination: cache ? 'recovery' : 'trash',
+      reason: 'Review before moving.',
+      group: id === 'script' ? 'cache' : id === 'archive' ? 'packages' : id === 'page' ? 'browser' : 'other',
+      area: id === 'archive' ? 'packages|npm cache' : undefined,
+      discardable: cache,
+      typed: id === 'archive',
+    },
+  };
 }
 function group(plan: string, ...items: CareItem[]): CarePlan {
   const sources = [...new Set(items.map((i) => i.source))].map((name) => ({
@@ -131,11 +150,71 @@ describe('A shared review across rooms', () => {
     run.review();
     expect(run.stage.value).toBe('review');
     settings[key] = false;
-    expect(run.stage.value).toBe('stopped');
-    expect(run.data.value).toEqual({});
+    expect(run.stage.value).toBe('results');
+    expect(run.data.value).toEqual({
+      storage: null,
+      performance: null,
+      maintenance: null,
+      recovery: { batches: [], unavailable: 0 },
+    });
     expect(run.keys.value).toEqual([]);
     await run.apply();
     expect(requestFor('careApply')).toEqual([]);
+  });
+
+  it('applies only the reviewed Hidden Space group even when another group was selected', async () => {
+    const { run, plan, view } = await open();
+    plan.review([pkg.id]);
+    await nextTick();
+    expect(view.findAll('[data-testid=sc-check-item]')).toHaveLength(1);
+    expect(run.amount.value).toBe(0);
+    expect(run.keys.value).toEqual([script.id]);
+    await view.get('[data-testid=sc-check-item]').setValue(true);
+    const move = run.apply();
+    await nextTick();
+    expect(view.get('[aria-label="Files in this plan"]').text()).not.toContain(script.name);
+    await move;
+    expect(requestFor('careApply')).toEqual([{ plan: 'cache', items: [pkg.id] }]);
+  });
+
+  it('keeps receipt order for Undo when one deletion stops and another item was excluded', async () => {
+    const { run, plan, change } = await open();
+    plan.toggle('cleanup-' + pkg.source);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    settings.careIgnored = [pkg.source];
+    const batch = 'receipt-cache';
+    call.mockResolvedValueOnce(receipt({ batch, items: [script.id] }, 'stopped'));
+    await run.finish(0, 'discard', 'CONFIRM');
+    change({ busy: false });
+    expect(requestFor('careDiscardCache')).toEqual([{ batch, items: [script.id], confirmation: 'CONFIRM' }]);
+    call.mockResolvedValueOnce(receipt({ batch, items: [script.id, pkg.id] }, 'restored'));
+    await run.restoreAll();
+    expect(run.parts.value[0]?.restored).toEqual([script, pkg]);
+  });
+
+  it('keeps excluded items held and never expands a pending permanent deletion', async () => {
+    const { run, plan, view, change } = await open();
+    plan.toggle('cleanup-' + pkg.source);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    settings.careIgnored = [pkg.source];
+    await nextTick();
+    await view.get('[data-testid=sc-check-delete]').trigger('click');
+    expect(view.find('[data-testid=sc-check-delete-word]').exists()).toBe(false);
+    settings.careIgnored = [];
+    await view.get('[data-testid=sc-check-delete-confirm]').trigger('click');
+    expect(requestFor('careDiscardCache')).toEqual([]);
+    settings.careIgnored = [pkg.source];
+    await view.get('[data-testid=sc-check-delete]').trigger('click');
+    await view.get('[data-testid=sc-check-delete-confirm]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careDiscardCache')).toEqual([{ ...undo[0], confirmation: 'CONFIRM' }]);
+    expect(run.parts.value[0]?.moved).toEqual([pkg]);
   });
 
   it('keeps build outputs separate from deletable caches and honours the exact reviewed IDs', async () => {

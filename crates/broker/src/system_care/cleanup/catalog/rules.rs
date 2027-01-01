@@ -1333,7 +1333,8 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::HashedBuildFiles,
         min_days: 30,
         app_processes: &["gradle"],
-        risk: Risk::Rebuilds,
+        // Its key describes the task, not the bytes. Only offer it for manual review.
+        risk: Risk::AtACost,
         what_comes_back: "Gradle builds these results again.",
         disposal: Disposal::OneClickDelete,
         browser: false,
@@ -1725,9 +1726,96 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
     true
 }
 
-/// What the file itself must say, wherever it is now. Names and places are checked by `rule_accepts_file`.
+/// Keep the broad path check above for restoring old receipts. Before offering or moving a
+/// build result, check the tool's actual format as well, not just a hash-shaped filename.
 pub(super) fn rule_accepts_content(rule: &Rule, file: &Path) -> bool {
-    rule.pattern != Pattern::VerifiedThumbnails || thumbnail_original_exists(file)
+    match rule.pattern {
+        Pattern::VerifiedThumbnails => thumbnail_original_exists(file),
+        Pattern::HashedBuildFiles => Target::new(file).is_ok_and(|target| build_entry(rule, file, &target)),
+        _ => true,
+    }
+}
+
+fn lower_hex(value: &[u8]) -> bool {
+    value.iter().all(|&b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// The original path carries the key even when the bytes are now held under another name.
+pub(in super::super) fn build_entry(rule: &Rule, original: &Path, target: &Target) -> bool {
+    let (Some(parent), Some(name)) = (original.parent(), original.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    let Ok(mut file) = target.open() else { return false };
+    let len = target.identity.len;
+    match rule.name {
+        "Go build cache" | "golangci-lint cache" => {
+            let Some((id, kind)) = name.split_once('-') else {
+                return false;
+            };
+            if id.len() != 64
+                || !lower_hex(id.as_bytes())
+                || parent.file_name().and_then(|n| n.to_str()) != Some(&id[..2])
+                || !parent.parent().is_some_and(|root| root.ends_with(rule.place))
+            {
+                return false;
+            }
+            match kind {
+                "a" if len == 175 => {
+                    let mut line = [0; 175];
+                    file.read_exact(&mut line).is_ok() && go_action(&line, id)
+                }
+                // A single large output must not hold up Stop while the scanner hashes it.
+                "d" if (1..=8 * 1024 * 1024).contains(&len) => {
+                    ff_export::transfer::hash(&mut file, len, &mut |_| Ok(())).is_ok_and(|(digest, size)| {
+                        size == len
+                            && digest
+                                .iter()
+                                .enumerate()
+                                .all(|(i, b)| u8::from_str_radix(&id[2 * i..2 * i + 2], 16) == Ok(*b))
+                    })
+                }
+                _ => false,
+            }
+        }
+        "Gradle build cache" => {
+            use std::io::{Seek, SeekFrom};
+            // Gradle stores gzip-compressed tar archives directly beside the cache lock.
+            // This envelope is not proof of the archive's contents, so never suggest it.
+            let mut header = [0; 9];
+            let mut size = [0; 4];
+            parent.ends_with(rule.place)
+                && name.len() == 32
+                && lower_hex(name.as_bytes())
+                && len >= 29
+                && file.read_exact(&mut header).is_ok()
+                && header == [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0]
+                && file.seek(SeekFrom::End(-4)).is_ok()
+                && file.read_exact(&mut size).is_ok()
+                && u32::from_le_bytes(size) >= 1536
+                && u32::from_le_bytes(size).is_multiple_of(512)
+                && Target::new(&parent.join("build-cache-1.lock")).is_ok_and(|lock| lock.identity.len > 0)
+        }
+        _ => false,
+    }
+}
+
+/// Both tools use Go's fixed-width v1 action record: action, output, byte count and time.
+fn go_action(line: &[u8; 175], id: &str) -> bool {
+    let number = |field: &[u8]| {
+        std::str::from_utf8(field).is_ok_and(|s| {
+            let digits = s.trim_start_matches(' ');
+            digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<i64>().is_ok()
+        })
+    };
+    &line[..3] == b"v1 "
+        && &line[3..67] == id.as_bytes()
+        && line[67] == b' '
+        && lower_hex(&line[68..132])
+        && line[132] == b' '
+        && number(&line[133..153])
+        && line[153] == b' '
+        && number(&line[154..174])
+        && line[174] == b'\n'
 }
 
 /// How many folders below its place a rule looks for files.
@@ -2797,17 +2885,37 @@ mod tests {
 
     #[test]
     fn only_results_that_a_tool_makes_again_match_a_build_cache() {
-        let go = RULES.iter().find(|r| r.name == "Go build cache").unwrap();
-        let root = Path::new("/home/demo/.cache/go-build");
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
         let hash = "a".repeat(64);
-        assert!(rule_accepts_file(go, root, &root.join(format!("aa/{hash}-d"))));
-        // Go never makes these again: they are inputs that a long run found.
-        assert!(!rule_accepts_file(
-            go,
-            root,
-            &root.join(format!("fuzz/example.org/pkg/FuzzRead/{}", &hash[..16]))
-        ));
-        assert!(!rule_accepts_file(go, root, &root.join("README")));
+        let output = "b".repeat(64);
+        for name in ["Go build cache", "golangci-lint cache"] {
+            let rule = rule_by_name(name).unwrap();
+            let root = home.join(rule.place);
+            let action = root.join(format!("aa/{hash}-a"));
+            let record = format!("v1 {hash} {output} {:20} {:20}\n", 123, 456);
+            write_old(&action, record.as_bytes());
+            assert!(rule_accepts_file(rule, &root, &action));
+            assert!(rule_accepts_content(rule, &action));
+            write_old(&action, record.replace(&hash, &output).as_bytes());
+            assert!(!rule_accepts_content(rule, &action));
+            write_old(&action, record.replace("123", "abc").as_bytes());
+            assert!(!rule_accepts_content(rule, &action));
+            // Go never makes these again: they are inputs that a long run found.
+            assert!(!rule_accepts_file(
+                rule,
+                &root,
+                &root.join(format!("fuzz/example.org/pkg/FuzzRead/{}", &hash[..16]))
+            ));
+            assert!(!rule_accepts_file(rule, &root, &root.join("README")));
+        }
+
+        let gradle = rule_by_name("Gradle build cache").unwrap();
+        let dir = home.join(gradle.place);
+        write_old(&dir.join("build-cache-1.lock"), b"lock");
+        let file = dir.join(&hash[..32]);
+        write_old(&file, b"notes that happen to have a hash-shaped name");
+        assert!(!rule_accepts_content(gradle, &file));
 
         let temp = RULES.iter().find(|r| r.name == "Windows temp files").unwrap();
         let root = Path::new("/home/demo/Temp");

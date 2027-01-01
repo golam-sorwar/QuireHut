@@ -26,7 +26,8 @@ import { useWaiting } from './review';
 
 type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'moving' | 'finished';
 /** Scans that the broker can cancel. They read many files, so they wait while QuireHut is busy. */
-const scans = ['cleanup', 'privacy', 'folders'];
+const scans = ['cleanup', 'privacy', 'folders'] as const;
+type Scan = (typeof scans)[number];
 interface Part {
   kind: PlanKind;
   batch: string;
@@ -55,8 +56,14 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const cards = computed(() => findings(data.value, settings.careIgnored, checkedRecents.value));
   const summary = computed(() => verdict(cards.value));
   const rows = computed(() => eligibleRows(data.value, settings.careIgnored));
+  const reviewScope = ref<string[] | null>(null);
+  const reviewed = computed(() => {
+    if (!reviewScope.value) return rows.value;
+    const ids = new Set(reviewScope.value);
+    return rows.value.filter(({ item }) => ids.has(item.id));
+  });
   const chosen = computed(() => new Set(keys.value));
-  const selection = computed(() => rows.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
+  const selection = computed(() => reviewed.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
   /** Only the person can say that these are closed. The broker refuses or asks about the others itself. */
   const toClose = computed(() => appsToClose(selection.value));
   const needsClosed = computed(() => toClose.value.length > 0);
@@ -84,6 +91,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   /** The check chose nothing, although it found files. */
   const unsuggested = ref(false);
   const waiting = ref(false);
+  const retrying = ref<Scan>();
   /** The scan that starts last, so it is the one that waits while other rooms read. */
   const lastScan = ref('');
   const inLine = useWaiting(lastScan);
@@ -111,6 +119,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     resume?.();
     resume = undefined;
     for (const kind of kinds) dismiss(data.value[kind]);
+    reviewScope.value = null;
+    retrying.value = undefined;
     aged.value = false;
     data.value = {};
     keys.value = [];
@@ -146,7 +156,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   watch(
     () => settings.careIgnored.slice(),
     () => {
-      keys.value = selection.value.map((r) => r.item.id);
+      keys.value = rows.value.filter((r) => r.allowed && chosen.value.has(r.item.id)).map((r) => r.item.id);
       confirmed.value = false;
     },
   );
@@ -185,8 +195,17 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       loginNames = undefined;
       newLogins.value = null;
       if (stage.value === 'moving') stopMoves('access');
-      if (!pending.value && stage.value !== 'moving') leave(stage.value === 'welcome' ? 'welcome' : 'stopped');
-      else data.value = { ...data.value, apps: undefined };
+      if (stage.value === 'finished') return;
+      if (!pending.value && stage.value !== 'moving') {
+        // The broker revoked every move token. Independent readings need no new permission.
+        const { storage, performance, maintenance, recovery } = data.value;
+        const started = stage.value !== 'welcome';
+        leave();
+        if (started) {
+          data.value = { storage, performance, maintenance, recovery };
+          stage.value = 'results';
+        }
+      } else data.value = { ...data.value, apps: undefined };
     },
     { flush: 'sync' },
   );
@@ -200,9 +219,23 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     idle.answer(false);
     if (!pending.value) release();
   });
-  async function start(priority?: Section) {
+  function stopCheck() {
+    if (!retrying.value) return leave('stopped');
+    version++;
+    cancelScans();
+    resume?.();
+    resume = undefined;
+    retrying.value = undefined;
+    stage.value = 'results';
+    message.value = 'Recheck stopped. Your earlier results are unchanged.';
+  }
+  async function start(priority?: Section, retry?: Scan) {
     if (!context().visible || context().busy || pending.value || stage.value === 'checking' || stage.value === 'moving') return;
-    leave();
+    if (retry) {
+      if (stage.value !== 'review' && stage.value !== 'results') return;
+      retrying.value = retry;
+      message.value = '';
+    } else leave();
     stage.value = 'checking';
     const epoch = version;
     const id = () => {
@@ -210,15 +243,31 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       activeIds.push(token);
       return token;
     };
-    checked.value = Date.now();
-    checkedRecents.value = context().snapshot?.keepRecents;
-    timeout = setTimeout(age, freshness);
+    if (!retry) {
+      checked.value = Date.now();
+      checkedRecents.value = context().snapshot?.keepRecents;
+      timeout = setTimeout(age, freshness);
+    }
+    let completed = false;
     async function observe<K extends keyof Observations>(key: K, task: Promise<Observations[K]>) {
       const turn = interruptions;
       const value = await task.catch(() => null);
-      if (epoch !== version || (scans.includes(key) && turn !== interruptions)) {
-        if (scans.includes(key)) dismiss(value as CarePlan | null);
+      if (epoch !== version || (scans.some((scan) => scan === key) && turn !== interruptions)) {
+        if (scans.some((scan) => scan === key)) dismiss(value as CarePlan | null);
         return;
+      }
+      if (retry) {
+        completed = true;
+        if (!value) {
+          message.value = 'Could not recheck. Showing the earlier results.';
+          return;
+        }
+        dismiss(data.value[retry]);
+        // New IDs require a fresh choice. Never reselect an item the person unticked.
+        keys.value = rows.value.filter((r) => r.kind !== retry && chosen.value.has(r.item.id)).map((r) => r.item.id);
+        confirmed.value = false;
+        reviewScope.value = null;
+        message.value = 'Rechecked this group. Choose any files you want to move from the new results.';
       }
       data.value = { ...data.value, [key]: value ?? null };
     }
@@ -238,14 +287,22 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     };
     const sequence = Object.keys(operations) as (keyof typeof operations)[];
     sequence.sort((a, b) => Number(b === priority) - Number(a === priority));
-    for (let missing = sequence; missing.length; missing = sequence.filter((key) => data.value[key] === undefined)) {
+    let missing = retry ? ([retry] as typeof sequence) : sequence;
+    while (missing.length) {
       if (waiting.value) await new Promise<void>((done) => (resume = done));
       if (epoch !== version) return;
       await Promise.all(missing.map((key) => operations[key]()));
       if (epoch !== version) return;
+      missing = retry ? (completed ? [] : [retry]) : sequence.filter((key) => data.value[key] === undefined);
     }
     activeIds = [];
     age();
+    if (retry) {
+      retrying.value = undefined;
+      stage.value = 'review';
+      unsuggested.value = !selection.value.length && rows.value.some((r) => r.allowed);
+      return;
+    }
     stage.value = 'results';
     const result = data.value;
     const startup = result.apps?.sources.filter((s) => s.kind === 'startup') ?? [];
@@ -258,9 +315,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (loginNames) newLogins.value = [...now].filter((t) => !loginNames!.has(t)).length;
       loginNames = now;
     }
-    keys.value = rows.value
-      .filter((r) => r.kind === 'cleanup' && r.safety === 'Rebuilds itself' && !r.item.open)
-      .map((r) => r.item.id);
+    keys.value = rows.value.filter((r) => r.allowed && r.item.decision?.suggested).map((r) => r.item.id);
     unsuggested.value = !keys.value.length && rows.value.some((r) => r.allowed);
     request({
       type: 'checked',
@@ -363,6 +418,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         explain(part, response, 'move', 'moved');
         measure(response);
       } catch {
+        measure();
         dismiss(plan);
         part.failed = part.items;
         for (const item of part.items) part.left.set(item.id, { action: 'move', why: 'unverified' });
@@ -398,10 +454,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       } else part.left.delete(item.id);
     }
   }
-  function measure(result: CareResult) {
+  function measure(result?: CareResult) {
     const reading = space.value;
-    if (!reading || result.availableAfter == null) return;
-    space.value = { ...reading, before: reading.before ?? result.availableBefore, after: result.availableAfter };
+    if (!reading) return;
+    // Only the first and last readings bracket the whole operation, even when one is missing.
+    const before = 'before' in reading ? reading.before : result?.availableBefore;
+    space.value = { action: reading.action, before, after: result?.availableAfter };
   }
   /** `together` continues an undo of every group, which goes on in a hidden tab. */
   async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, together = false) {
@@ -415,7 +473,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       (!together && (!context().visible || context().busy || savingSettings.value))
     )
       return;
-    const items = part.moved;
+    const items = action === 'discard' ? releasable(part) : part.moved;
+    if (!items.length) return;
     const validWord = needsTypedDelete(items) ? word === 'DELETE' : word === 'CONFIRM' || word === 'DELETE';
     if (
       action === 'discard' &&
@@ -465,13 +524,20 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       explain(part, response, action, expected);
       measure(response);
     } catch {
+      measure();
       part.failed.push(...items);
       for (const item of items) part.left.set(item.id, { action, why: 'unverified' });
     } finally {
-      part.moved = left;
+      const attempted = new Set(items.map((i) => i.id));
+      // The broker returns each subsequent result in the original receipt order.
+      for (const item of left) attempted.delete(item.id);
+      part.moved = part.moved.filter((i) => !attempted.has(i.id));
       part.pending = null;
       if (!together) request({ type: 'refresh' });
     }
+  }
+  function releasable(part: Part) {
+    return part.moved.filter((i) => i.decision?.discardable && !protectedSource(i.source, settings.careIgnored));
   }
   async function restoreAll() {
     if (pending.value || stage.value !== 'finished' || !context().visible || context().busy || savingSettings.value) return;
@@ -504,6 +570,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     if (kind === 'copies' || kind === 'project') added[kind] = Date.now();
     if (!checked.value || ['welcome', 'stopped', 'finished'].includes(stage.value)) checked.value = Date.now();
     data.value = { ...data.value, [kind]: { ...plan, items: entries } };
+    reviewScope.value = null;
     keys.value = [...new Set([...keys.value, ...ids])];
     stage.value = 'review';
     return true;
@@ -522,6 +589,11 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     cards,
     summary,
     rows,
+    reviewed,
+    reviewScope,
+    retrying,
+    stopCheck,
+    releasable,
     selection,
     toClose,
     needsClosed,

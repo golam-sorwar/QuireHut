@@ -296,30 +296,6 @@ impl Area {
             let normalized = path.to_string_lossy().to_ascii_lowercase();
             #[cfg(windows)]
             let normalized = normalized.replace('\\', "/");
-            if name == "js" {
-                let profile = if cfg!(target_os = "macos") {
-                    "library/application support/"
-                } else if cfg!(windows) {
-                    "appdata/roaming/"
-                } else {
-                    ".config/"
-                };
-                if let Some(editor) = normalized
-                    .strip_prefix(profile)
-                    .and_then(|s| s.strip_suffix("/code cache/js"))
-                {
-                    let kind = match editor {
-                        "code" => "codeCache",
-                        "vscodium" => "codiumCache",
-                        "cursor" => "cursorCache",
-                        "windsurf" => "windsurfCache",
-                        _ => "",
-                    };
-                    if !kind.is_empty() {
-                        return self.set("App caches", kind);
-                    }
-                }
-            }
             if let Some((category, kind)) = known(&normalized) {
                 return self.set(category, kind);
             }
@@ -366,9 +342,41 @@ impl Area {
     }
 }
 
+/// A link into a review, never a reason to select a file. Use only map labels.
+pub(in crate::system_care) fn review_area(relative: &Path) -> Option<String> {
+    let normalized = relative.to_str()?.to_ascii_lowercase();
+    #[cfg(windows)]
+    let normalized = normalized.replace('\\', "/");
+    let mut path = normalized.as_str();
+    loop {
+        if let Some((category, kind)) = known(path) {
+            return (matches!(kind, "packages" | "cache") || kind.ends_with("Cache"))
+                .then(|| format!("{kind}|{category}"));
+        }
+        path = path.rsplit_once('/')?.0;
+    }
+}
+
 // Exact home-relative prefixes are matched on entering each directory. Their
 // classification is inherited by descendants until a more specific match.
 fn known(path: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(parent) = path.strip_suffix("/code cache/js") {
+        let profile = if cfg!(target_os = "macos") {
+            "library/application support/"
+        } else if cfg!(windows) {
+            "appdata/roaming/"
+        } else {
+            ".config/"
+        };
+        let kind = match parent.strip_prefix(profile)? {
+            "code" => "codeCache",
+            "vscodium" => "codiumCache",
+            "cursor" => "cursorCache",
+            "windsurf" => "windsurfCache",
+            _ => return None,
+        };
+        return Some(("App caches", kind));
+    }
     Some(match path {
         "downloads" => ("Downloads", ""),
         "desktop" => ("Desktop", ""),

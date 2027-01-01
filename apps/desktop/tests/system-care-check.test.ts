@@ -20,8 +20,41 @@ const context: SystemCareContext = {
   snapshot: null,
   folder: null,
 };
-const sample: CareItem = { id: 'a', source: 'npm downloads', name: 'Package cache', bytes: 1024, keeper: null, modified: 123 };
-const web: CareItem = { ...sample, id: 'b', name: 'Page data', source: 'Firefox · profile 1' };
+const download = {
+  eligible: true,
+  suggested: false,
+  destination: 'recovery',
+  reversible: true,
+  reason: 'Offline installs may need this download.',
+  group: 'packages',
+  discardable: true,
+  typed: true,
+} as const;
+const suggested = {
+  ...download,
+  suggested: true,
+  group: 'cache',
+  typed: false,
+  reason: 'The app rebuilds these files.',
+} as const;
+const manual = { ...download, group: 'other', typed: false, reason: 'Review these files first.' } as const;
+const trash = { ...manual, destination: 'trash', discardable: false } as const;
+const sample: CareItem = {
+  id: 'a',
+  source: 'npm downloads',
+  name: 'Package cache',
+  bytes: 1024,
+  keeper: null,
+  modified: 123,
+  decision: download,
+};
+const web: CareItem = {
+  ...sample,
+  id: 'b',
+  name: 'Page data',
+  source: 'Firefox · profile 1',
+  decision: { ...manual, group: 'browser', reason: 'Pages may need a fresh download.' },
+};
 const plan = (item: CareItem): CarePlan => ({
   plan: 'plan-' + item.id,
   items: [item],
@@ -58,8 +91,17 @@ afterEach(() => {
 });
 describe('Care Check', () => {
   it('asks once about an open program, and again when another one started', async () => {
-    const gradle: CareItem = { ...sample, source: 'Gradle build cache', open: ['Java'] };
-    const asked = { batch: '', outcomes: [{ id: 'a', name: gradle.name, bytes: 1024, status: 'ask', open: ['Java'] }] };
+    const gradle: CareItem = {
+      ...sample,
+      source: 'Gradle build cache',
+      open: ['Java'],
+      decision: { ...manual, group: 'packages' },
+    };
+    const asked = {
+      batch: '',
+      question: 'gradle',
+      outcomes: [{ id: 'a', name: gradle.name, bytes: 1024, status: 'ask', open: ['Java'] }],
+    };
     let questions = 2;
     call.mockImplementation(async (name, args) => {
       if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(gradle);
@@ -86,14 +128,18 @@ describe('Care Check', () => {
     expect(w.get('[data-testid=sc-idle-question]').text()).toContain('Another program started');
     await press('sc-idle-yes');
     expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
-      ['careNothingInstalling', { programs: ['Java'] }],
-      ['careNothingInstalling', { programs: ['Java'] }],
+      ['careNothingInstalling', { question: 'gradle' }],
+      ['careNothingInstalling', { question: 'gradle' }],
     ]);
     expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
   });
   it('shows a build folder while Node is open, leaves it unselected and asks whether anything is building', async () => {
-    const build: CareItem = { ...sample, source: 'Project builds · demo', open: ['Node', 'Java'] };
-    const asked = { batch: '', outcomes: [{ id: 'a', name: build.name, bytes: 1024, status: 'ask', open: ['Node', 'Java'] }] };
+    const build: CareItem = { ...sample, source: 'Project builds · demo', open: ['Node', 'Java'], decision: trash };
+    const asked = {
+      batch: '',
+      question: 'build',
+      outcomes: [{ id: 'a', name: build.name, bytes: 1024, status: 'ask', open: ['Node', 'Java'] }],
+    };
     let questions = 1;
     call.mockImplementation(async (name, args) => {
       if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(build);
@@ -117,7 +163,7 @@ describe('Care Check', () => {
     expect(w.get('[data-testid=sc-idle-yes]').text()).toBe('Nothing is building or installing');
     await press('sc-idle-yes');
     expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
-      ['careNothingInstalling', { programs: ['Node', 'Java'] }],
+      ['careNothingInstalling', { question: 'build' }],
     ]);
     expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
   });
@@ -151,7 +197,19 @@ describe('Care Check', () => {
   });
   it('never counts a repeated selection or offers unverified thumbnails or an ignored profile', () => {
     const data = {
-      cleanup: { ...plan(sample), items: [sample, sample, { ...sample, id: 'c', source: 'Thumbnail cache · normal' }] },
+      cleanup: {
+        ...plan(sample),
+        items: [
+          sample,
+          sample,
+          {
+            ...sample,
+            id: 'c',
+            source: 'Thumbnail cache · normal',
+            decision: { ...manual, eligible: false, reversible: false, discardable: false },
+          },
+        ],
+      },
       privacy: plan(web),
     };
     expect(
@@ -160,6 +218,14 @@ describe('Care Check', () => {
         .map((r) => r.item.id),
     ).toEqual(['a']);
     expect(eligibleRows(data, []).map((r) => r.safety)).toEqual(['Rebuilds at a cost', 'Protected', 'Rebuilds at a cost']);
+  });
+  it('never infers permission from a familiar name or a decision for another file', () => {
+    const missing = { id: 'not-verified', name: 'obj', source: 'Go build cache', bytes: 12, keeper: null, modified: 1 };
+    const verified = { ...missing, id: 'verified', decision: suggested };
+    const cleanup = { ...plan(verified), items: [verified, missing] };
+    expect(eligibleRows({ cleanup }, []).map((r) => r.allowed)).toEqual([true, false]);
+    expect(eligibleRows({ cleanup }, [verified.source]).some((r) => r.allowed)).toBe(false);
+    expect(cacheTotal(cleanup)).toBeNull();
   });
   it('keeps failed and incomplete readings distinct from an empty result', () => {
     expect(verdict(findings({}, [], undefined)).title).toBe('Not fully checked');
@@ -272,17 +338,17 @@ describe('Care Check', () => {
     expect(w.get('[aria-label="Select Firefox · profile 1"]').attributes('disabled')).toBeUndefined();
   });
 
-  it('preselects only rebuildable sources and never preselects old installers, project builds or downloads', () => {
+  it('uses the broker’s decisions for rebuildable caches, old installers, project builds and downloads', () => {
     const items: CareItem[] = [
-      { id: '1', source: 'VS Code · GPU cache', name: 'shader', bytes: 100, keeper: null, modified: 1 },
-      { id: '2', source: 'Go build cache', name: 'obj', bytes: 200, keeper: null, modified: 1 },
-      { id: '3', source: 'Old installers', name: 'Downloads / app.dmg', bytes: 300, keeper: null, modified: 1 },
-      { id: '4', source: 'Project builds · demo', name: 'demo / node_modules', bytes: 400, keeper: null, modified: 1 },
-      { id: '5', source: 'Yarn downloads', name: 'pkg.tgz', bytes: 500, keeper: null, modified: 1 },
+      { ...sample, id: '1', source: 'New app cache', decision: suggested },
+      { ...sample, id: '2', source: 'Go build cache', decision: { ...suggested, group: 'packages' } },
+      { ...sample, id: '3', source: 'Old installers', decision: trash },
+      { ...sample, id: '4', source: 'Project builds · demo', decision: trash },
+      { ...sample, id: '5', source: 'Yarn downloads', decision: download },
     ];
     const rows = eligibleRows({ cleanup: { plan: 'p', items, skipped: 0, limited: false, sources: [] } }, []);
     expect(rows.map((r) => [r.item.source, r.safety])).toEqual([
-      ['VS Code · GPU cache', 'Rebuilds itself'],
+      ['New app cache', 'Rebuilds itself'],
       ['Go build cache', 'Rebuilds itself'],
       ['Old installers', 'Yours to judge'],
       ['Project builds · demo', 'Yours to judge'],
@@ -291,8 +357,8 @@ describe('Care Check', () => {
   });
 
   it('lets one installer stay while another one moves', async () => {
-    const first: CareItem = { ...sample, id: 'd', name: 'Downloads / First.dmg', source: 'Old installers' };
-    const second: CareItem = { ...sample, id: 'e', name: 'Downloads / Second.dmg', source: 'Old installers' };
+    const first: CareItem = { ...sample, id: 'd', name: 'Downloads / First.dmg', source: 'Old installers', decision: trash };
+    const second: CareItem = { ...first, id: 'e', name: 'Downloads / Second.dmg' };
     call.mockImplementation(async (name, args) =>
       name === 'careFolders' ? { ...plan(first), items: [first, second] } : reply(name, args),
     );
@@ -313,11 +379,23 @@ describe('Care Check', () => {
   });
 
   it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {
-    const build: CareItem = { ...sample, id: 'c', name: 'demo / node_modules', source: 'Project builds · demo' };
-    const installer: CareItem = { ...sample, id: 'd', name: 'Downloads / Example.dmg', source: 'Old installers' };
-    const temp: CareItem = { ...sample, id: 'e', name: 'Cache item', source: 'Windows temp files' };
-    const logs: CareItem = { ...sample, id: 'f', name: 'Cache item', source: 'App logs' };
-    const gpu: CareItem = { ...sample, id: 'g', name: 'Cache item', source: 'VS Code · GPU cache' };
+    const build: CareItem = { ...sample, id: 'c', name: 'demo / node_modules', source: 'Project builds · demo', decision: trash };
+    const installer: CareItem = {
+      ...sample,
+      id: 'd',
+      name: 'Downloads / Example.dmg',
+      source: 'Old installers',
+      decision: trash,
+    };
+    const temp: CareItem = {
+      ...sample,
+      id: 'e',
+      name: 'Cache item',
+      source: 'Windows temp files',
+      decision: { ...manual, typed: true },
+    };
+    const logs: CareItem = { ...temp, id: 'f', source: 'App logs' };
+    const gpu: CareItem = { ...sample, id: 'g', name: 'Cache item', source: 'VS Code · GPU cache', decision: suggested };
     call.mockImplementation(async (name, args) => {
       if (name === 'careCaches') return args.browser ? null : { ...plan(temp), items: [temp, logs, gpu] };
       if (name === 'careFolders') return { ...plan(build), items: [build, installer] };
@@ -351,15 +429,18 @@ describe('Care Check', () => {
     expect(run.parts.value[0]!.trashed.map((i) => i.id)).toEqual(['c']);
   });
 
-  it('needs three actions when the broker can check everything that was suggested', async () => {
-    const go: CareItem = { ...sample, source: 'Go build cache' };
+  it.each([
+    [4_000_000, '4 MB after · 1 MB less'],
+    [5_000_000, '5 MB after · no change'],
+  ] as const)('shows the actual reading of %i after a three-action cleanup', async (after, reading) => {
+    const go: CareItem = { ...sample, source: 'Go build cache', decision: { ...suggested, group: 'packages' } };
     call.mockImplementation(async (name, args) => {
       if (name === 'careCaches') return args.browser ? null : plan(go);
       if (name === 'careApply')
         return {
           batch: 'batch-a',
           availableBefore: 5_000_000,
-          availableAfter: 4_000_000,
+          availableAfter: after,
           outcomes: [{ ...go, status: 'moved' }],
         };
       return reply(name, args);
@@ -376,7 +457,8 @@ describe('Care Check', () => {
     expect(call.mock.calls.filter(([name]) => name === 'careApply')).toHaveLength(1);
     // The reading of the drive stands beside the size of the files, and neither replaces the other.
     expect(w.get('[data-testid=sc-check-finished]').text()).toBe('1.02 KB moved to Recovery');
-    expect(w.get('[data-testid=sc-free-space]').text()).toContain('5 MB before · 4 MB after · 1 MB less');
+    expect(w.text()).toContain('No increase in free space measured.');
+    expect(w.get('[data-testid=sc-free-space]').text()).toContain('5 MB before · ' + reading);
   });
 
   it('says why nothing is selected and that keeping everything is fine', async () => {
@@ -402,7 +484,7 @@ describe('Care Check', () => {
     expect(w.get<HTMLInputElement>('[data-testid=sc-check-closed]').element.checked).toBe(false);
   });
 
-  it('says what comes back in the words of the source that was checked', async () => {
+  it('uses the broker’s reason for this file ahead of the generic source description', async () => {
     call.mockImplementation(async (name, args) => {
       if (name !== 'careCaches' || args.browser) return reply(name, args);
       const base = plan(sample);
@@ -412,6 +494,6 @@ describe('Care Check', () => {
     await w.get('[data-testid=sc-start-check]').trigger('click');
     await flushPromises();
     await w.get('[data-testid=sc-review-groups]').trigger('click');
-    expect(w.get('.group').text()).toContain('npm downloads packages again if needed.');
+    expect(w.get('.group').text()).toContain(download.reason);
   });
 });

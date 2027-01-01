@@ -16,6 +16,16 @@ const cache: CareItem = {
   bytes: 60,
   keeper: null,
   modified: now - 120 * day,
+  decision: {
+    eligible: true,
+    suggested: false,
+    reversible: true,
+    destination: 'recovery',
+    reason: 'Review first.',
+    group: 'packages',
+    discardable: true,
+    typed: true,
+  },
 };
 const other: CareItem = { ...cache, id: 'second', name: 'Item 2', bytes: 40, modified: now - 40 * day };
 const ctx = { tabId: 'test', revision: 1, visible: true, busy: false, error: '', snapshot: null, folder: null };

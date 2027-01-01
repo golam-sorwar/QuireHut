@@ -298,45 +298,52 @@ pub(super) fn drop_view_note(dir: &Path) {
     }
 }
 
-/// Remove a verified Chromium block-file cache folder from Recovery file by file.
-/// Never falls back to blind recursive removal. The index identifies the folder, so it goes last
-/// and a stopped removal can be finished later.
-pub(super) fn discard_block_dir(held: &Target) -> Result<()> {
+/// Pin the exact files before verifying the address table. A later directory listing
+/// must never authorise an extra file, even one with a plausible cache name.
+pub(super) fn block_files(held: &Target) -> Result<Vec<Target>> {
     if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
         return Err(invalid());
     }
-    held.parent.check()?;
+    held.open_block()?;
     let dir = held.path();
-    if !fs::symlink_metadata(&dir).is_ok_and(|m| super::ordinary(&m) && m.is_dir()) {
-        return Err(changed());
-    }
-    drop_view_note(&dir);
     let mut files = Vec::new();
     let mut index = None;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         let name = entry.file_name().into_string().map_err(|_| changed())?;
-        let plain_name = name.trim_start_matches("pending-");
-        if !super::catalog::block_name(plain_name) || files.len() > 50_000 {
+        if !super::catalog::block_name(&name) || files.len() >= 50_000 {
             return Err(changed());
         }
         let file = Target::new(&entry.path())?;
-        if plain_name != "index" {
+        if name != "index" {
             files.push(file);
         } else if index.replace(file).is_some() {
             return Err(changed());
         }
     }
-    match index {
-        Some(index) => {
-            held.identity.check(&index.path())?;
-            files.push(index);
-        }
-        // Only the empty folder was left when an earlier removal stopped.
-        None if files.is_empty() => (),
-        None => return Err(changed()),
+    let index = index.ok_or_else(changed)?;
+    if index.identity != held.identity || super::catalog::blockfile_cache(&dir).ok_or_else(changed)? != held.size() {
+        return Err(changed());
     }
-    for file in &files {
+    files.push(index);
+    Ok(files)
+}
+
+/// Keep the identifying index until last. An interrupted, incomplete set whose
+/// address table can no longer be verified stays in Recovery for manual review.
+pub(super) fn discard_block_dir(held: &Target, files: &[Target]) -> Result<()> {
+    held.open_block()?;
+    let dir = held.path();
+    let mut entries = fs::read_dir(&dir)?;
+    for file in files {
+        entries.next().ok_or_else(changed)??;
+        file.identity.check(&file.path())?;
+    }
+    if entries.next().is_some() {
+        return Err(changed());
+    }
+    drop(entries);
+    for file in files {
         remove_verified(file)?;
     }
     fs::remove_dir(&dir)?;

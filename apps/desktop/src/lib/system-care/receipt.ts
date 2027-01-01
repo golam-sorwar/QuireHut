@@ -78,6 +78,12 @@ export function spaceWords({ action, before, after }: Measured, bin: string) {
     restore: 'Putting files back frees nothing.',
   }[action];
   return {
+    summary:
+      change === null
+        ? 'Free-space change could not be measured.'
+        : change > 0
+          ? `${bytes(change)} more free space measured.`
+          : 'No increase in free space measured.',
     reading:
       change === null
         ? 'Could not be measured this time'

@@ -923,7 +923,7 @@ pub enum Command {
     },
     /// The person looked at these open programs, and none of them installs anything now.
     CareNothingInstalling {
-        programs: Vec<crate::CareProgram>,
+        question: String,
     },
     CareRecovery,
     CareShowRecovery,
