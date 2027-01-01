@@ -145,7 +145,7 @@ function toggle() {
           }}
         </p>
         <p v-if="current.allowed">
-          Undo in Safety Net.
+          You can undo the move in Recovery.
           {{
             mode === 'cleanup' || mode === 'privacy'
               ? 'Deleting the held copy ends undo.'

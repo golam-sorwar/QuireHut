@@ -56,7 +56,7 @@ Check [Windows, macOS and Linux recording differences](guides/media-capture.md#p
 
 ### QuireHut Computer Care {#quirehut-computer-care}
 
-[Space Map, Hidden space and duplicate finder](guides/computer-care.md#space-map-and-duplicates) · [Cleanup, Apps, Privacy and Safety Net Recovery](guides/computer-care.md#cleanup-apps-and-recovery)
+[Space Map, Hidden space and duplicate finder](guides/computer-care.md#space-map-and-duplicates) · [Cleanup, Apps, Privacy and Recovery](guides/computer-care.md#cleanup-apps-and-recovery)
 
 ### Files, automation & developer tools {#files-and-automation}
 

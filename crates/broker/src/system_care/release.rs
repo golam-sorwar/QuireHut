@@ -85,6 +85,10 @@ impl Release {
         self.set(on);
     }
 
+    pub(crate) fn on(&self) -> bool {
+        self.0.lock().on
+    }
+
     pub(crate) fn set(&self, on: bool) {
         let mut state = self.0.lock();
         state.on = on;

@@ -1,4 +1,15 @@
-import { computed, onBeforeUnmount, provide, reactive, ref, shallowRef, watch, type ComputedRef, type InjectionKey } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  provide,
+  reactive,
+  ref,
+  shallowRef,
+  watch,
+  type ComputedRef,
+  type InjectionKey,
+  type Ref,
+} from 'vue';
 import { call } from '@/lib/bridge';
 import type { CareFolder } from '@/bindings/CareFolder';
 import { working, tabs, isRunning, hasUnsaved, settings, savingSettings } from '@/lib/store';
@@ -15,6 +26,8 @@ export const folderControls: InjectionKey<{
   readonly personal: boolean;
   readonly libraries?: boolean;
   readonly mapping: boolean;
+  /** The map was asked for and starts by itself when the current job ends. */
+  readonly queued?: boolean;
   readonly mapIssue: string;
   mapDrive(personal?: boolean, libraries?: boolean): Promise<void>;
   stopMap(): void;
@@ -29,7 +42,29 @@ export const folderControls: InjectionKey<{
   protect(): void;
 }> = Symbol('Storage navigation');
 
-/** One observation per refresh. A hidden tab never restarts a folder scan on its own. */
+/** Whether a reading waits until others have finished. It goes on by itself, so this is asked only until then. */
+export function useWaiting(id: Ref<string>) {
+  const waiting = ref(false);
+  watch(id, (current, _, invalidate) => {
+    waiting.value = false;
+    if (!current) return;
+    let active = true;
+    let timer = setTimeout(ask, 400);
+    async function ask() {
+      const reading = await call('careScanProgress', { id: current }).catch(() => null);
+      if (!active) return;
+      waiting.value = reading?.waiting === true;
+      if (waiting.value) timer = setTimeout(ask, 500);
+    }
+    invalidate(() => {
+      active = false;
+      clearTimeout(timer);
+    });
+  });
+  return waiting;
+}
+
+/** One observation per refresh. A hidden tab finishes what was asked for and never starts a scan on its own. */
 export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   const snapshot = shallowRef<SystemCareSnapshot | null>(null);
   const folder = shallowRef<SystemCareContext['folder']>(null);
@@ -52,21 +87,24 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       working.value > 0 ||
       tabs.some((tab) => tab.kind === 'tool' && tab.tool === 'capture' && (isRunning(tab) || hasUnsaved(tab))),
   );
-  let queued = false;
+  const waitingForJob = 'Waiting for the current job to finish. The map starts by itself.';
+  const queued = ref(false);
+  const inLine = useWaiting(mapping);
   let requestedPersonal = false;
   let requestedLibraries = false;
   function stopMap() {
-    queued = false;
+    const waited = queued.value;
+    queued.value = false;
     const id = mapping.value;
-    if (!id) return;
+    if (!id && !waited) return;
     mapping.value = '';
     mapIssue.value = 'Check stopped. The previous map is unchanged.';
-    void call('cancelSystemCare', { id }).catch(() => {});
+    if (id) void call('cancelSystemCare', { id }).catch(() => {});
   }
   async function finishDrive(id: string, include: boolean, media: boolean, remembered: boolean) {
     try {
       const reading = await call('careSpaceDeep', { id, personal: include, libraries: media });
-      if (mapping.value !== id || !visible.value) return;
+      if (mapping.value !== id) return;
       if (!reading?.space || !Array.isArray(reading.rows)) throw new Error();
       drive.value = reading;
       fromSaved.value = false;
@@ -92,7 +130,9 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     { flush: 'sync' },
   );
   async function mapDrive(include = approved.value, media = approved.value) {
-    if (!visible.value || mapping.value) return;
+    if (visible.value && !mapping.value) await readMap(include, media);
+  }
+  async function readMap(include: boolean, media: boolean) {
     requestedPersonal = include;
     requestedLibraries = media;
     if ((!include && personal.value) || (!media && libraries.value)) {
@@ -102,11 +142,11 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       mappedAt.value = 0;
     }
     if (occupied.value) {
-      mapIssue.value = 'Waiting for the current job to finish.';
-      queued = true;
+      mapIssue.value = waitingForJob;
+      queued.value = true;
       return;
     }
-    queued = false;
+    queued.value = false;
     const id = crypto.randomUUID();
     mapping.value = id;
     mapIssue.value = '';
@@ -114,7 +154,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     if (include && !drive.value && settings.careSaveMap === true) {
       try {
         const cached = await call('careSavedMap');
-        if (mapping.value === id && visible.value && cached?.map && typeof cached.map === 'object') {
+        if (mapping.value === id && cached?.map && typeof cached.map === 'object') {
           remembered = drive.value = cached.map as CareFolder;
           personal.value = include;
           libraries.value = media;
@@ -127,7 +167,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     }
     try {
       const reading = await call('careSpace', { id, personal: include, ...(media ? { libraries: true } : {}) });
-      if (mapping.value !== id || !visible.value) return;
+      if (mapping.value !== id) return;
       if (!reading || !Array.isArray(reading.rows)) throw new Error();
       const early = remembered && reading.space?.continuing === true;
       // The first reading stops early, so the saved map says more. Free space is always the current one.
@@ -158,9 +198,9 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   watch(occupied, (count) => {
     if (count && mapping.value) {
       stopMap();
-      queued = true;
-      mapIssue.value = 'Waiting for the current job to finish.';
-    } else if (!count && queued && visible.value) void mapDrive(requestedPersonal, requestedLibraries);
+      queued.value = true;
+      mapIssue.value = waitingForJob;
+    } else if (!count && queued.value) void readMap(requestedPersonal, requestedLibraries);
   });
   const error = ref('');
   const revision = ref(0);
@@ -212,7 +252,9 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   }
 
   async function refresh(scope = folder.value, navigating = false) {
-    if (!visible.value || busy.value) return;
+    if (visible.value && !busy.value) await review(scope, navigating);
+  }
+  async function review(scope: SystemCareContext['folder'], navigating: boolean) {
     const current = ++revision.value;
     pending.value = 'review';
     if (!navigating && folder.value?.grant !== scope?.grant) {
@@ -265,7 +307,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
         return;
       }
       pending.value = null;
-      await refresh({ grant: chosen.grant, name: chosen.name });
+      await review({ grant: chosen.grant, name: chosen.name }, false);
     } catch {
       if (current === revision.value) error.value = 'Could not open the folder picker. Try choosing a folder again.';
     } finally {
@@ -286,10 +328,10 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     pending.value = 'choose';
     try {
       const next = await call('enterCareFolder', { grant: parent.grant, token });
-      if (current !== revision.value || !visible.value) return forget(next);
+      if (current !== revision.value) return forget(next);
       parents.value = [...parents.value, parent];
       pending.value = null;
-      await refresh({ grant: next.grant, name: next.name }, true);
+      await review({ grant: next.grant, name: next.name }, true);
     } catch {
       if (current === revision.value) error.value = 'Could not open this folder. Go back or refresh the reading.';
     } finally {
@@ -336,7 +378,10 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       personal,
       libraries,
       mapping: computed(() => !!mapping.value),
-      mapIssue,
+      queued,
+      mapIssue: computed(
+        () => mapIssue.value || (inLine.value ? 'Waiting for other checks to finish. The map goes on by itself.' : ''),
+      ),
       mapDrive,
       stopMap,
       trail: computed(() => parents.value.map((p) => p.name)),
@@ -356,10 +401,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   watch(
     visible,
     (shown) => {
-      if (!shown) {
-        cancel();
-        stopMap();
-      } else if (!revision.value) void refresh();
+      if (shown && !revision.value) void refresh();
     },
     { immediate: true, flush: 'sync' },
   );

@@ -1,4 +1,4 @@
-import { defineComponent, h, nextTick, shallowRef } from 'vue';
+import { defineComponent, h, nextTick, ref, shallowRef } from 'vue';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CareItem } from '@/bindings/CareItem';
@@ -76,6 +76,8 @@ async function open() {
     folder: null,
     snapshot: null,
   });
+  /** Another room of Computer Care, such as Recovery, can be in front instead of the receipt. */
+  const front = ref(true);
   const change = (patch: Partial<SystemCareContext>) => {
     context.value = { ...context.value, ...patch };
   };
@@ -93,7 +95,12 @@ async function open() {
       setup() {
         const run = useCareRun(() => context.value, receive);
         plan = shareCarePlan(run, () => (run.stage.value = 'review'));
-        return () => h(CareCheck, { context: context.value, enabled: !context.value.busy, onRequest: receive });
+        return () =>
+          h(CareCheck, {
+            context: { ...context.value, visible: context.value.visible && front.value },
+            enabled: !context.value.busy,
+            onRequest: receive,
+          });
       },
     }),
   );
@@ -106,7 +113,7 @@ async function open() {
     expect(plan.add('copies', group('personal', copy), ['copy'])).toBe(true);
     expect(plan.add('leftovers', group('old', leftover), ['left'])).toBe(true);
   }
-  return { view, plan, run, change, combine, refreshes };
+  return { view, plan, run, change, front, combine, refreshes };
 }
 const moves = [
   { plan: 'cache', items: ['script'] },
@@ -122,7 +129,7 @@ describe('A shared review across rooms', () => {
     settings[key] = true;
     expect(run.stage.value).toBe('results');
     run.review();
-    expect(run.stage.value).toBe('confirm');
+    expect(run.stage.value).toBe('review');
     settings[key] = false;
     expect(run.stage.value).toBe('stopped');
     expect(run.data.value).toEqual({});
@@ -147,6 +154,66 @@ describe('A shared review across rooms', () => {
     await run.finish(1, 'restore', '');
     expect(requestFor('careRestore')).toEqual([{ batch: 'receipt-builds', items: ['build'] }]);
   });
+  it('asks again for closed apps when a file joins the selection, also under a name that was covered', async () => {
+    const { plan, run } = await open();
+    expect(plan.add('leftovers', group('old', leftover), ['left'])).toBe(true);
+    run.confirmed.value = true;
+    const before = run.toClose.value;
+    expect(plan.add('copies', group('personal', copy), ['copy'])).toBe(true);
+    expect(run.toClose.value).toEqual(before);
+    expect(run.confirmed.value).toBe(false);
+    run.confirmed.value = true;
+    run.keys.value = run.keys.value.filter((id) => id !== 'copy');
+    expect(run.confirmed.value).toBe(true);
+  });
+
+  it('says what left Recovery in another room since the move and keeps the date that was promised', async () => {
+    const before = settings.careAutoReleaseDays;
+    settings.careAutoReleaseDays = 7;
+    try {
+      const { run, view, change, front } = await open();
+      const dated = { ...script, releases: true };
+      run.data.value = { ...run.data.value, cleanup: group('cache', dated, pkg, thumbnail) };
+      run.keys.value = ['script', 'archive', 'preview'];
+      run.review();
+      run.confirmed.value = true;
+      await run.apply();
+      await flushPromises();
+      change({ busy: false });
+      const text = () => view.get('[data-testid=sc-receipt]').text();
+      const year = String(new Date(Date.now() + 7 * 86_400_000).getFullYear());
+      expect(text()).toContain('Automatic release can delete what rebuilds itself from');
+      expect(text()).toContain(year);
+      settings.careAutoReleaseDays = 30;
+      const expires = new Date(2031, 4, 6, 12).getTime();
+      const batch = { batch: 'receipt-cache', cache: true, when: 1, expires, items: [dated] };
+      const real = call.getMockImplementation()!;
+      let unavailable = 1;
+      call.mockImplementation(async (name, args) =>
+        name === 'careRecovery' ? { batches: [batch], unavailable, released: 0 } : real(name, args),
+      );
+      const look = async () => {
+        front.value = false;
+        await flushPromises();
+        front.value = true;
+        await flushPromises();
+      };
+      await look();
+      expect(text(), 'an unreadable file is no proof that it is gone').not.toContain('No longer in Recovery');
+      unavailable = 0;
+      await look();
+      expect(text()).toContain('2031');
+      expect(text()).toContain('No longer in Recovery');
+      expect(text()).toContain('held in Recovery');
+      await view.get('[data-testid=sc-check-undo]').trigger('click');
+      await flushPromises();
+      expect(requestFor('careRestore')).toEqual([{ batch: 'receipt-cache', items: ['script'] }]);
+      expect(view.find('[data-testid=sc-check-undo]').exists()).toBe(false);
+    } finally {
+      settings.careAutoReleaseDays = before;
+    }
+  });
+
   it('requires a new project preview when its consent expires', async () => {
     vi.useFakeTimers();
     const { plan, run } = await open();
@@ -164,10 +231,12 @@ describe('A shared review across rooms', () => {
     combine();
     await nextTick();
     expect(run.amount.value).toBe(140);
-    await view.get('[data-testid=sc-review-plan]').trigger('click');
-    const choices = view.get('[aria-label="Files in this plan"]').findAll('li');
-    expect(choices).toHaveLength(4);
-    for (const file of [script, web, copy, leftover]) expect(choices.some((c) => c.text().includes(file.name))).toBe(true);
+    run.review();
+    await nextTick();
+    const marked = view.findAll('.group.marked').map((g) => g.text());
+    expect(marked).toHaveLength(4);
+    for (const file of [script, web, copy, leftover]) expect(marked.some((text) => text.includes(file.source))).toBe(true);
+    expect(view.get('[data-testid=sc-confirm-keeper]').text()).toBe('Keep Original');
     expect(view.findAll('[data-testid=sc-check-closed]')).toHaveLength(1);
     const apply = view.get('[data-testid=sc-check-apply]');
     expect(apply.attributes('disabled')).toBeDefined();
@@ -207,23 +276,20 @@ describe('A shared review across rooms', () => {
     expect(run.keys.value).toEqual([script.id]);
     plan.toggle(key);
     expect(run.keys.value).toEqual([script.id, copy.id]);
+    // The selection and its confirmation share one screen, so a group can still be taken out there.
     run.review();
     plan.toggle(key);
-    expect(run.amount.value).toBe(50);
+    expect(run.amount.value).toBe(script.bytes);
   });
-  it('requires fresh confirmation after losing visibility, changing scope or ignoring a source', async () => {
+  it('requires fresh confirmation after changing scope or ignoring a source', async () => {
     const { run, combine, change } = await open();
     combine();
-    for (const patch of [{ visible: false }, { revision: 1 }]) {
-      run.review();
-      run.confirmed.value = true;
-      change(patch);
-      await nextTick();
-      change({ visible: true });
-      await nextTick();
-      expect(run.confirmed.value).toBe(false);
-      await run.apply();
-    }
+    run.review();
+    run.confirmed.value = true;
+    change({ folder: { name: 'Another folder', grant: 'other' } });
+    await nextTick();
+    expect(run.confirmed.value).toBe(false);
+    await run.apply();
     run.review();
     run.confirmed.value = true;
     settings.careIgnored = ['Firefox'];
@@ -256,8 +322,8 @@ describe('A shared review across rooms', () => {
     expect(requestFor('careDismiss')).toContainEqual({ plan: 'personal' });
     expect(run.parts.value.find((p) => p.kind === 'copies')?.skipped).toEqual([copy]);
   });
-  it('does not send further moves after the tab is hidden mid-run, even if Apply was pressed twice', async () => {
-    const { run, combine, change } = await open();
+  it('sends each move once although Apply was pressed twice', async () => {
+    const { run, combine } = await open();
     combine();
     let done!: (report: CareResult) => void;
     call.mockImplementationOnce(
@@ -270,15 +336,13 @@ describe('A shared review across rooms', () => {
     run.confirmed.value = true;
     const move = run.apply();
     await run.apply();
-    change({ visible: false });
     done(receipt(moves[0]!, 'moved'));
     await move;
-    expect(requestFor('careApply')).toEqual(moves.slice(0, 1));
-    expect(run.parts.value.map((p) => p.skipped.length)).toEqual([0, 1, 1, 1]);
-    expect(run.parts.value[0]?.moved).toEqual([script]);
+    expect(requestFor('careApply')).toEqual(moves);
+    expect(run.parts.value.map((p) => p.moved.length)).toEqual([1, 1, 1, 1]);
   });
   it('restores only verified outcomes after a denial or a mismatched reply and reports a conflict separately', async () => {
-    const { run, combine, change } = await open();
+    const { view, run, combine, change } = await open();
     combine();
     call.mockImplementation(async (name, args) => {
       if (name === 'careApply' && args.plan === 'cache') throw new Error('permission denied at private-location');
@@ -293,7 +357,9 @@ describe('A shared review across rooms', () => {
     change({ busy: false });
     await run.restoreAll();
     expect(requestFor('careRestore')).toEqual(undo.slice(2));
-    expect(run.parts.value[2]?.skipped).toEqual([copy]);
+    // A taken name leaves the copy in Recovery, so undo is still offered.
+    expect(run.parts.value[2]?.moved).toEqual([copy]);
+    expect(view.text()).toContain('Another file has that name now');
     expect(run.parts.value[3]?.restored).toEqual([leftover]);
     expect(JSON.stringify(run.parts.value)).not.toContain('private-location');
   });
@@ -355,8 +421,8 @@ describe('A shared review across rooms', () => {
     await run.apply();
     change({ busy: false });
     await nextTick();
-    // Headline leads with Ready to free, not 0 B freed.
-    expect(view.get('[data-testid=sc-check-finished]').text()).toContain('Ready to free');
+    // The headline names what happened. It never calls the size of the files freed space.
+    expect(view.get('[data-testid=sc-check-finished]').text()).toBe('40 B moved to Recovery');
 
     // Browser cache (part 1) and compiled script (part 0) need one confirm button, no typed DELETE.
     await view.findAll('[data-testid=sc-check-delete]')[0]!.trigger('click');

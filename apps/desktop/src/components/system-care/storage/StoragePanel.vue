@@ -38,9 +38,14 @@ import {
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 const task = ref('');
+let guided: string | undefined;
 watch(
-  () => props.context.guidedTask,
-  (id) => {
+  [() => props.context.guidedTask, () => props.context.visible],
+  ([id, shown]) => {
+    // Coming back to the same task must not undo what the person opened since.
+    if (!shown && !id) guided = undefined;
+    if (!shown || id === guided) return;
+    guided = id;
     if (id === 'hidden') task.value = '';
     if (id && ['large', 'copies', 'archive', 'growth', 'drive'].includes(id)) task.value = id;
   },

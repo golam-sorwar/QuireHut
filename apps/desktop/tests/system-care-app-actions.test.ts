@@ -79,6 +79,7 @@ it('says that another copy of the app still uses the files and offers none', asy
 it('offers the other files only after the app is verified as gone', async () => {
   call
     .mockResolvedValueOnce(review)
+    .mockResolvedValueOnce({ ...files, reset: true })
     .mockResolvedValueOnce({ ...review, state: 'requested' })
     .mockResolvedValueOnce({ ...review, state: 'absent' })
     .mockResolvedValueOnce(files);

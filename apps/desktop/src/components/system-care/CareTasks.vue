@@ -34,7 +34,10 @@ watch(
       received = undefined;
       return;
     }
-    if (disabled || received === id) return;
+    if (received === id) return;
+    // Asked for while a change runs, the list would close the result as soon as it appears.
+    if (id === 'tools' && disabled && props.modelValue === 'result') received = id;
+    if (disabled) return;
     received = id;
     if (id === 'tools') {
       if (props.modelValue) emit('update:modelValue', '');

@@ -156,6 +156,20 @@ An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,
 
 With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
+## QuireHut Computer Care duplicate search on Linux
+
+The debug browser harness searched a made-up library of 60,800 files on a virtual Linux machine with four processors and 8 GB of memory. It held 400 pairs of equal files of about 200 KB. The version before and the new one ran by turns, twice each, with a warm filesystem cache.
+
+| | Version 1.5.0 | In parts |
+| --- | --- | --- |
+| First groups to review | 5.3 and 6.2 s | 0.49 and 0.51 s |
+| All parts | 5.3 and 6.2 s | 6.7 and 6.8 s, in six parts |
+| Groups that could be reviewed | 80 of 400 | 400 of 400 |
+| Peak memory of the harness | 38 and 39 MiB | 41 MiB |
+| Time until Stop answered | 11 ms | 10 and 11 ms |
+
+The search of the whole library took longer, because each part looks at the files again. The time a person needs to review the groups is not included. Windows and macOS were not measured.
+
 ## Mixed order on macOS
 
 On an Apple M3 Pro with 18 GiB, macOS 27.3 arm64, a debug CLI run compressed the synthetic `mixed-order.pdf` from 1,490,780 to 481,403 bytes with `compress --max 500000`. The 4.98 s run overlapped other tests. The original SHA-256 stayed unchanged. Generate the file with `python3 tests/fixtures/make.py <folder>`.

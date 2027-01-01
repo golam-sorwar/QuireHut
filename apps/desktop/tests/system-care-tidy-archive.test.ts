@@ -60,17 +60,28 @@ it('reads contents with a distinct Care grant, filters verified results and forg
   w.unmount();
 });
 
-it('stops a content comparison on hide and ignores late reports', async () => {
+it('finishes a content comparison behind another tab, and stops it for another folder', async () => {
   let finish!: (value: CareArchiveComparison) => void;
-  read
-    .mockResolvedValueOnce(picked)
-    .mockReturnValueOnce(new Promise((r) => (finish = r)))
-    .mockResolvedValue(null);
+  const start = async () => {
+    read
+      .mockReset()
+      .mockResolvedValueOnce(picked)
+      .mockReturnValueOnce(new Promise((r) => (finish = r)))
+      .mockResolvedValue(null);
+    await w.get('[data-testid=sc-archive-content]').trigger('click');
+    await flushPromises();
+  };
   const w = mount(ArchiveReview, { props: { context } });
-  await w.get('[data-testid=sc-archive-content]').trigger('click');
-  await flushPromises();
-  const id = read.mock.calls[1]![1].id;
+  await start();
   await w.setProps({ context: { ...context, visible: false } });
+  expect(read).not.toHaveBeenCalledWith('cancelSystemCare', expect.anything());
+  finish(report);
+  await flushPromises();
+  await w.setProps({ context });
+  expect(w.text()).toContain('Draft.pdf');
+  await start();
+  const id = read.mock.calls[1]![1].id;
+  await w.setProps({ context: { ...context, revision: 2 } });
   expect(read).toHaveBeenLastCalledWith('cancelSystemCare', { id });
   finish(report);
   await flushPromises();

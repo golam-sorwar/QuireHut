@@ -95,7 +95,11 @@ const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
           <option :value="30">After 30 days</option>
         </select>
       </label>
-      <p class="hint">Only caches that rebuild themselves are released automatically.</p>
+      <p class="hint" data-testid="sc-release-rule">
+        Deletes held caches that rebuild themselves, and only those you move after you choose this. Each group keeps the date it
+        was given, also if you change the days. Groups without a date stay. Off keeps everything. If you turn it on again, earlier
+        dates count again.
+      </p>
       <p>Ignored sources stay out of cleanup across Computer Care. You can still restore files from Recovery.</p>
       <ul class="care-list scroll readings" v-if="settings.careIgnored.length">
         <li v-for="name in settings.careIgnored" :key="name">

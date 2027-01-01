@@ -13,7 +13,7 @@ export const rooms = {
   performance: ['Speed', 'speed', '#e98a2b', '#a84d10', '#43170f'],
   privacy: ['Privacy', 'privacy', '#9270f4', '#5d3bc4', '#20114a'],
   maintenance: ['Fix it', 'fix', '#86b636', '#4a7118', '#182c0e'],
-  safety: ['Safety Net', 'safety', '#2bb27a', '#0f6e4c', '#072a20'],
+  safety: ['Recovery', 'safety', '#2bb27a', '#0f6e4c', '#072a20'],
 } as const;
 export type Room = keyof typeof rooms;
 export const rail = Object.keys(rooms) as Room[];
@@ -113,7 +113,7 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
             : partial
               ? 'Some places weren’t checked'
               : 'No eligible files in this check',
-        subtitle: amount ? 'You choose what moves to Safety Net.' : 'Your files and unsaved work stay protected.',
+        subtitle: amount ? 'You choose what moves to Recovery.' : 'Your files and unsaved work stay protected.',
         facts: [
           ['clean', 'App caches', count(data.cleanup?.items.length, 'file', 'found'), 'review'],
           ['privacy', 'Browser caches', count(data.privacy?.items.length, 'file', 'found'), 'review'],
@@ -189,8 +189,8 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
       };
     case 'safety':
       return {
-        title: held === null ? 'Check your Safety Net' : held ? bytes(held) + ' in Recovery' : 'No files held in Recovery',
-        subtitle: 'Open Recovery to restore files or undo Downloads moves.',
+        title: held === null ? 'See what Recovery holds' : held ? bytes(held) + ' in Recovery' : 'No files held in Recovery',
+        subtitle: 'Restore files here, or undo Downloads moves.',
         facts: [
           ['safety', 'Recovery', count(data.recovery?.batches.length, 'group', 'available'), 'recovery'],
           ['document', 'History', 'Recent changes and saved totals', 'history'],

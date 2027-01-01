@@ -47,6 +47,9 @@ const COPY_LIMIT: u64 = 16 << 30;
 /// Both sides are read, so this is 32 GiB of extra copies.
 const MAX_COPY_BYTES: u64 = 64 << 30;
 const COPY_LIFETIME: Duration = Duration::from_secs(300);
+/// A Stop can overtake the change it is meant for. One that is older than this was for an earlier change.
+const EARLY_STOP: Duration = Duration::from_secs(3);
+const DAY_MS: u64 = 86_400_000;
 
 fn changed() -> FfError {
     FfError::InputChanged
@@ -116,6 +119,40 @@ struct CareSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     returns: Option<String>,
+    /// What was found here and stays, with the reason. A bounded list, the largest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<CareExcluded>>", optional)]
+    excluded: Vec<CareExcluded>,
+}
+
+/// One folder that was found but is not offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub(super) struct CareExcluded {
+    name: String,
+    reason: CareReason,
+    /// What was counted before the check ended. A lower bound when the reason is `large`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub(super) enum CareReason {
+    /// It holds a key, a certificate, an environment file or a repository.
+    Private,
+    /// It has more entries than one check reads.
+    Large,
+    /// Someone worked on it lately.
+    Recent,
+    /// The system refused access to a part of it.
+    Denied,
+    /// Git keeps files of it, or does not ignore it.
+    Tracked,
+    /// A part of it could not be read or is not an ordinary file.
+    Unreadable,
 }
 
 #[derive(Default, Serialize, TS)]
@@ -167,6 +204,10 @@ struct CareItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     open: Option<Vec<CareProgram>>,
+    /// The automatic release would free this kind of item, if the person turned it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    releases: Option<bool>,
 }
 
 #[derive(Serialize, TS)]
@@ -190,9 +231,15 @@ struct CareBatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     project: Option<bool>,
+    /// When the automatic release frees the items that have `releases`. Absent when it never does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    expires: Option<u64>,
     items: Vec<CareItem>,
 }
 
+/// The free space is read from the drive that holds Recovery. It is never a sum of file sizes, and other
+/// programs change it too.
 #[derive(Serialize, TS)]
 #[ts(export)]
 pub(crate) struct CareResult {
@@ -207,6 +254,28 @@ pub(crate) struct CareResult {
     #[ts(optional)]
     available_after: Option<u64>,
     outcomes: Vec<CareOutcome>,
+}
+
+impl CareResult {
+    fn unchanged(outcomes: Vec<CareOutcome>) -> Self {
+        Self {
+            batch: String::new(),
+            outcomes,
+            available_change: None,
+            available_before: None,
+            available_after: None,
+        }
+    }
+
+    fn measured(batch: &str, outcomes: Vec<CareOutcome>, before: Option<u64>, after: Option<u64>) -> Self {
+        Self {
+            batch: batch.into(),
+            outcomes,
+            available_before: before,
+            available_after: after,
+            available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
+        }
+    }
 }
 
 #[derive(Serialize, TS)]
@@ -418,7 +487,12 @@ impl Pick {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |t| t.as_millis() as u64),
             open: None,
+            releases: self.releases().then_some(true),
         }
+    }
+
+    fn releases(&self) -> bool {
+        self.keeper.is_none() && catalog::released_later(self)
     }
 
     fn held(&self, root: &Root) -> Result<Target> {
@@ -462,6 +536,30 @@ struct Receipt {
     picks: Vec<Pick>,
 }
 
+/// What `receipt.json` holds.
+#[derive(Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    receipt: Receipt,
+    /// When the files moved. Versions up to 1.5 know only `when` and release by their own setting, whatever the
+    /// person was told here. They leave a group without a time alone, so `when` is 0 beside this.
+    #[serde(default)]
+    moved: Option<u64>,
+    /// The days after which the automatic release may free this group, as the person was told at the move.
+    /// Absent when it was off then. Turning it on or changing the days later never adds or shortens this.
+    #[serde(default)]
+    release: Option<u32>,
+}
+
+impl Record {
+    /// Absent for a record without a believable time or term, which then stays until the person acts.
+    fn expires(&self) -> Option<u64> {
+        let days = self.release.filter(|days| matches!(days, 7 | 30))?;
+        let when = self.receipt.when;
+        (when != 0).then(|| when.saturating_add(u64::from(days) * DAY_MS))
+    }
+}
+
 /// Finder writes this file into a folder it shows.
 const VIEW_NOTE: &str = ".DS_Store";
 
@@ -475,8 +573,30 @@ pub(crate) struct Cleanup {
     idle: Mutex<HashMap<CareProgram, (Instant, Processes)>>,
     /// How many held caches the automatic release freed.
     released: AtomicUsize,
-    /// Ends the comparison of large copies. What was not compared stays in place.
+    /// Ends the running change before its next item, and the comparison of large copies.
     stop: AtomicBool,
+    gate: Mutex<Gate>,
+}
+
+/// Tells a Stop for the running change from one that arrived before its change.
+#[derive(Default)]
+struct Gate {
+    /// The plan or batch of the change that runs now.
+    running: Option<String>,
+    /// When it came, and the plan or batch of the change that it is for.
+    early: Option<(Instant, String)>,
+}
+
+/// One change to held or chosen files. Only the holder of `Cleanup::change` may begin one.
+struct Running<'a>(&'a Cleanup);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        // A Stop for this change must not reach the next one.
+        let mut gate = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.running = None;
+        self.0.stop.store(false, Relaxed);
+    }
 }
 
 // Permission is sampled after the generation. A rapid opt-out and opt-in
@@ -647,13 +767,10 @@ impl Cleanup {
                 _ => outcome(p, "waiting"),
             })
             .collect();
-        outcomes.iter().any(|o| o.status == "ask").then(|| CareResult {
-            batch: String::new(),
-            outcomes,
-            available_change: None,
-            available_before: None,
-            available_after: None,
-        })
+        outcomes
+            .iter()
+            .any(|o| o.status == "ask")
+            .then(|| CareResult::unchanged(outcomes))
     }
 
     fn permit(&self) -> Permit<'_> {
@@ -824,7 +941,7 @@ impl Cleanup {
 
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
-        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _running = self.begin(plan);
         let grant = self.permit();
         if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
             return Err(invalid());
@@ -839,6 +956,10 @@ impl Cleanup {
             return Err(invalid());
         }
         let selected = checked_selection(&items, &p.picks)?;
+        if self.stopped() {
+            let chosen = p.picks.iter().filter(|p| selected.contains(p.id.as_str()));
+            return Ok(CareResult::unchanged(chosen.map(|p| outcome(p, "stopped")).collect()));
+        }
         if let Some(question) = self.question(p.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
             // The review stays open for the answer.
             grant.run(|| {
@@ -868,10 +989,14 @@ impl Cleanup {
             return Err(changed());
         }
         grant.check()?;
+        let before = super::free(&root.path);
         let batch = ff_jobs::id();
+        let release = broker.care_release_days().filter(|_| picks.iter().any(Pick::releases));
         let receipt = Receipt { when: now(), picks };
-        let dir = journal(&root, &batch, &receipt)?;
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let dir = record(&root, &batch, &receipt, release)?;
+        #[cfg(test)]
+        move_file::pass("receipt");
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         let mut outcomes = Vec::with_capacity(receipt.picks.len());
         let mut touched_parents = HashSet::new();
         for p in &receipt.picks {
@@ -921,14 +1046,12 @@ impl Cleanup {
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
                 outcome(p, "unverified")
+            } else if self.stopped() {
+                outcome(p, "stopped")
             } else {
                 left_alone(&mut rules, p)
             };
-            broker.shell.emit(crate::Event::CareProgress {
-                item: p.id.clone(),
-                status: end.status.clone(),
-            });
-            outcomes.push(end);
+            tell(broker, &mut outcomes, end);
         }
         // The receipt was synced before the first move; sync each touched folder once at the end.
         if !touched_parents.is_empty() {
@@ -938,22 +1061,34 @@ impl Cleanup {
             }
         }
         tidy(&dir);
-        Ok(CareResult {
-            batch,
-            outcomes,
-            available_change: None,
-            available_before: None,
-            available_after: None,
-        })
+        Ok(CareResult::measured(&batch, outcomes, before, super::free(&root.path)))
+    }
+
+    fn begin(&self, change: &str) -> Running<'_> {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let early = gate
+            .early
+            .take()
+            .is_some_and(|(at, of)| of == change && at.elapsed() < EARLY_STOP);
+        gate.running = Some(change.to_owned());
+        self.stop.store(early, Relaxed);
+        Running(self)
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+        self.stop.load(Relaxed)
     }
 
-    /// Moves already made stay made. Everything after this is skipped.
-    pub(crate) fn stop(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    /// What is done stays done. Every item after the current one stays where it is. The page sends the change
+    /// and the Stop separately, so a Stop that comes first counts for its own change that follows at once. One that
+    /// comes too late, while the change of another tab runs, leaves that one alone.
+    pub(crate) fn stop(&self, change: &str) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.running.as_deref() == Some(change) {
+            self.stop.store(true, Relaxed);
+        } else {
+            gate.early = Some((Instant::now(), change.to_owned()));
+        }
     }
 
     pub(crate) fn show_recovery(&self, broker: &Broker) -> Result<()> {
@@ -961,6 +1096,17 @@ impl Cleanup {
         root.check()?;
         broker.shell.reveal(&root.path)?;
         Ok(())
+    }
+
+    /// What is held, with a date only where the automatic release will act on it as things are now.
+    pub(crate) fn review(&self, broker: &Broker) -> Result<CareRecovery> {
+        let mut held = self.recovery(broker.config())?;
+        let on = broker.care_release_days().is_some();
+        for batch in &mut held.batches {
+            let goes = |item: &CareItem| item.releases.is_some() && !broker.care_ignored(&item.source);
+            batch.expires = batch.expires.filter(|_| on && batch.items.iter().any(goes));
+        }
+        Ok(held)
     }
 
     /// Lists what is held. Nothing is ever deleted here.
@@ -988,13 +1134,15 @@ impl Cleanup {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
-            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
-                // A crash can leave an empty folder. The next move clears it away.
-                if !fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+            let Ok((dir, record)) = read_record(&root, &batch) else {
+                // A crash can leave a folder without a record. The next move clears it away.
+                if unwritten(&e.path()).is_none() {
                     unavailable += 1;
                 }
                 continue;
             };
+            let expires = record.expires();
+            let receipt = record.receipt;
             let mut items = vec![];
             for p in &receipt.picks {
                 let held = p.held(&dir)?;
@@ -1032,6 +1180,7 @@ impl Cleanup {
                         .iter()
                         .all(|p| matches!(p.kind, Kind::Leftover | Kind::LeftoverBlock))
                         .then_some(true),
+                    expires,
                     items,
                 });
             }
@@ -1067,10 +1216,11 @@ impl Cleanup {
     ) -> Result<CareResult> {
         let discard = confirmation.is_some();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let _running = self.begin(batch);
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
-        let before = if discard { super::free(&root.path) } else { None };
+        let before = super::free(&root.path);
         if discard
             && receipt
                 .picks
@@ -1100,23 +1250,28 @@ impl Cleanup {
                 return Err(FfError::invalid("confirm removal"));
             }
         }
-        if discard {
+        if discard && !self.stopped() {
             if let Some(question) = self.question(receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
                 return Ok(question);
             }
         }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         let mut restored_parents = HashSet::new();
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
-                outcomes.push(outcome(p, "skipped"));
+                tell(broker, &mut outcomes, outcome(p, "skipped"));
+                continue;
+            }
+            if self.stopped() {
+                tell(broker, &mut outcomes, outcome(p, "stopped"));
                 continue;
             }
             // Going back is always possible: it never replaces a file.
             if discard && rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(left_alone(&mut rules, p));
+                let end = left_alone(&mut rules, p);
+                tell(broker, &mut outcomes, end);
                 continue;
             }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
@@ -1135,7 +1290,9 @@ impl Cleanup {
                 {
                     "discarded"
                 } else {
-                    "skipped"
+                    // A refused deletion leaves the file under its waiting name. Take it back at once.
+                    let _ = move_file::reconcile(&held);
+                    still_held(&held)
                 }
             } else if !broker.care_available(&p.target.path())
                 || !catalog::local(&p.target.parent.path)
@@ -1159,9 +1316,9 @@ impl Cleanup {
                 restored_parents.insert(p.target.parent.path.as_path());
                 "restored"
             } else {
-                "skipped"
+                still_held(&held)
             };
-            outcomes.push(outcome(p, status));
+            tell(broker, &mut outcomes, outcome(p, status));
         }
         if !restored_parents.is_empty() {
             let _ = move_file::sync(&dir.path);
@@ -1170,25 +1327,18 @@ impl Cleanup {
             }
         }
         tidy(&dir);
-        let after = if discard { super::free(&root.path) } else { None };
-        Ok(CareResult {
-            available_before: before,
-            available_after: after,
-            // The account's available space may change for unrelated reasons during a discard.
-            available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
-            batch: batch.into(),
-            outcomes,
-        })
+        Ok(CareResult::measured(batch, outcomes, before, super::free(&root.path)))
     }
 
     /// Move reviewed extra copies, app leftovers or project files from Recovery to the system Trash.
     /// Always re-verifies the retained original before moving a copy. Never empties Trash.
     pub(crate) fn trash(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
-        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _running = self.begin(batch);
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
+        let before = super::free(&root.path);
         if receipt.picks.iter().any(|p| !p.kind.trashable()) {
             return Err(invalid());
         }
@@ -1196,23 +1346,29 @@ impl Cleanup {
         // A build folder already left its project, so no build can be working with it.
         let in_use = |p: &Pick| p.kind != Kind::ProjectFolder;
         let chosen = receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()));
-        if let Some(question) = self.question(chosen.filter(|p| in_use(p))) {
-            return Ok(question);
+        if !self.stopped() {
+            if let Some(question) = self.question(chosen.filter(|p| in_use(p))) {
+                return Ok(question);
+            }
         }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle(), &self.stop);
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
-                outcomes.push(outcome(p, "skipped"));
+                tell(broker, &mut outcomes, outcome(p, "skipped"));
+                continue;
+            }
+            if self.stopped() {
+                tell(broker, &mut outcomes, outcome(p, "stopped"));
                 continue;
             }
             if in_use(p) && rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(left_alone(&mut rules, p));
+                let end = left_alone(&mut rules, p);
+                tell(broker, &mut outcomes, end);
                 continue;
             }
-            let allowed = !self.stopped()
-                && !broker.care_ignored(&p.source)
+            let allowed = !broker.care_ignored(&p.source)
                 && !broker.care_reference(&p.target.path())
                 && if p.kind == Kind::Copy {
                     p.keeper.as_ref().is_some_and(|k| {
@@ -1225,7 +1381,12 @@ impl Cleanup {
                     true
                 };
             let status = if !allowed {
-                "skipped"
+                // A Stop during the comparison with the kept original is no finding about the copy.
+                if self.stopped() {
+                    "stopped"
+                } else {
+                    "skipped"
+                }
             } else if if p.kind.is_folder() {
                 move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
             } else {
@@ -1242,34 +1403,27 @@ impl Cleanup {
                 // Nothing changed here, so the system did not take it.
                 "untrashed"
             } else {
-                "skipped"
+                still_held(&held)
             };
-            outcomes.push(outcome(p, status));
+            tell(broker, &mut outcomes, outcome(p, status));
         }
         tidy(&dir);
-        Ok(CareResult {
-            available_before: None,
-            available_after: None,
-            available_change: None,
-            batch: batch.into(),
-            outcomes,
-        })
+        Ok(CareResult::measured(batch, outcomes, before, super::free(&root.path)))
     }
 
-    /// Release expired, rebuildable cache items held in Recovery when opted in (7 or 30 days).
-    /// Package downloads, thumbnails, copies, app leftovers and project files are never touched.
-    /// `now_ms` must come from a clock that can be believed.
-    pub(crate) fn release_expired(&self, broker: &Broker, days: u32, now_ms: u64) -> Result<usize> {
-        if !matches!(days, 7 | 30) {
-            return Err(invalid());
-        }
+    /// Release rebuildable cache items whose own record names a term that is over (7 or 30 days).
+    /// A record without one stays, and so do package downloads, thumbnails, copies, app leftovers and project
+    /// files. `now_ms` must come from a clock that can be believed.
+    /// It gives way before the next item when a permission goes, the setting is turned off or QuireHut closes.
+    pub(crate) fn release_expired(&self, broker: &Broker, now_ms: u64) -> Result<usize> {
+        let grant = self.permit();
+        let goes_on = || grant.check().is_ok() && broker.care_releasing();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         if matches!(broker.config().join("system-care").try_exists(), Ok(false)) {
             return Ok(0);
         }
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
-        let cutoff = now_ms.saturating_sub(u64::from(days) * 86_400_000);
         let mut released = 0;
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else { continue };
@@ -1277,18 +1431,21 @@ impl Cleanup {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
-            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
+            let Ok((dir, record)) = read_record(&root, &batch) else {
                 continue;
             };
-            // A group from the future has no known age.
-            if receipt.when == 0 || receipt.when > now_ms || receipt.when > cutoff {
+            // A group from the future has a date that is not over either.
+            if record.expires().is_none_or(|date| date > now_ms) {
                 continue;
             }
+            let receipt = record.receipt;
             // Nobody is there to ask, so an earlier answer does not count here.
             let mut rules = catalog::Rules::for_tools(catalog::Idle::new());
             for p in &receipt.picks {
-                if !catalog::released_later(p)
-                    || p.keeper.is_some()
+                if !goes_on() {
+                    break;
+                }
+                if !p.releases()
                     || broker.care_ignored(&p.source)
                     || broker.care_reference(&p.target.path())
                     || rules.tool_use(p) != ToolUse::Free
@@ -1306,6 +1463,8 @@ impl Cleanup {
                 };
                 if discarded {
                     released += 1;
+                } else {
+                    let _ = move_file::reconcile(&held);
                 }
             }
             tidy(&dir);
@@ -1363,25 +1522,72 @@ fn capacity(root: &Root, requested: usize) -> Result<()> {
     Ok(())
 }
 
+/// As an earlier version writes it, without a term.
+#[cfg(test)]
 fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
+    save(root, batch, &serde_json::to_vec(receipt).map_err(|_| invalid())?)
+}
+
+fn record(root: &Root, batch: &str, receipt: &Receipt, release: Option<u32>) -> Result<Root> {
+    #[derive(Serialize)]
+    struct Note<'a> {
+        when: u64,
+        picks: &'a [Pick],
+        moved: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        release: Option<u32>,
+    }
+    let note = Note {
+        when: 0,
+        picks: &receipt.picks,
+        moved: receipt.when,
+        release,
+    };
+    save(root, batch, &serde_json::to_vec(&note).map_err(|_| invalid())?)
+}
+
+fn save(root: &Root, batch: &str, data: &[u8]) -> Result<Root> {
     use std::io::Write;
-    let data = serde_json::to_vec(receipt).map_err(|_| invalid())?;
     if data.len() > MAX_RECEIPT {
         return Err(FfError::invalid("review fewer files together"));
     }
     let dir = new_directory(&root.path.join(batch))?;
     // A full disk, truncated write or replacement must fail before the first move.
-    settings::write_with(&dir.path.join("receipt.json"), |file| {
-        file.write_all(&data)?;
-        Ok(())
-    })?;
-    let (observed, saved) = read_receipt(root, batch)?;
-    if observed != dir || serde_json::to_vec(&saved).map_err(|_| invalid())? != data {
-        return Err(changed());
+    let written = (|| {
+        settings::write_with(&dir.path.join("receipt.json"), |file| {
+            file.write_all(data)?;
+            Ok(())
+        })?;
+        let (observed, _) = read_record(root, batch)?;
+        if observed != dir || fs::read(dir.path.join("receipt.json"))? != data {
+            return Err(changed());
+        }
+        move_file::sync(&dir.path)?;
+        move_file::sync(&root.path)
+    })();
+    if let Err(err) = written {
+        // Nothing moved yet, so an empty record would only count as a group that does not exist.
+        tidy(&dir);
+        return Err(err);
     }
-    move_file::sync(&dir.path)?;
-    move_file::sync(&root.path)?;
     Ok(dir)
+}
+
+fn tell(broker: &Broker, outcomes: &mut Vec<CareOutcome>, end: CareOutcome) {
+    broker.shell.emit(crate::Event::CareProgress {
+        item: end.id.clone().unwrap_or_default(),
+        status: end.status.clone(),
+    });
+    outcomes.push(end);
+}
+
+/// After a step that failed. Something that is no longer in Recovery is never called left in place.
+fn still_held(held: &Target) -> &'static str {
+    if matches!(fs::symlink_metadata(held.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        "unverified"
+    } else {
+        "skipped"
+    }
 }
 
 /// Why an item stays where it is, when the check just before the change refused it.
@@ -1453,6 +1659,9 @@ fn lock_vault(root: &Root) -> Result<Locked> {
     Locked::exclusive(f).ok_or_else(invalid)
 }
 fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
+    read_record(root, batch).map(|(dir, record)| (dir, record.receipt))
+}
+fn read_record(root: &Root, batch: &str) -> Result<(Root, Record)> {
     if !valid_id(batch) {
         return Err(invalid());
     }
@@ -1480,7 +1689,11 @@ fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
     if data.len() > MAX_RECEIPT || data.len() as u64 != meta.len() {
         return Err(invalid());
     }
-    let receipt: Receipt = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    let mut record: Record = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    if let Some(moved) = record.moved {
+        record.receipt.when = moved;
+    }
+    let receipt = &record.receipt;
     if receipt.picks.is_empty()
         || receipt.picks.iter().map(|p| &p.id).collect::<HashSet<_>>().len() != receipt.picks.len()
         || receipt.picks.len() > MAX_ITEMS
@@ -1494,7 +1707,20 @@ fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
     {
         return Err(invalid());
     }
-    Ok((dir, receipt))
+    Ok((dir, record))
+}
+/// The unfinished receipts of a folder that holds nothing else. Nothing moves before its receipt has its name,
+/// so such a folder never held a file of the person.
+fn unwritten(dir: &Path) -> Option<Vec<PathBuf>> {
+    fs::read_dir(dir)
+        .ok()?
+        .map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_prefix('.')?.strip_suffix(".tmp")?;
+            (valid_id(id) && entry.file_type().ok()?.is_file()).then(|| entry.path())
+        })
+        .collect()
 }
 // A crash can leave an empty directory or a journal before the first move.
 fn reconcile_empty(root: &Root) -> Result<()> {
@@ -1505,7 +1731,10 @@ fn reconcile_empty(root: &Root) -> Result<()> {
         }
         if let Ok((dir, _)) = read_receipt(root, &name) {
             tidy(&dir);
-        } else if fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+        } else if let Some(notes) = unwritten(&e.path()) {
+            for note in notes {
+                let _ = fs::remove_file(note);
+            }
             let _ = fs::remove_dir(e.path());
         }
     }

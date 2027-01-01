@@ -1,4 +1,6 @@
 use super::*;
+mod interruption;
+
 #[test]
 fn revocation_blocks_late_scan_publication_and_private_probe_results() {
     let cleanup = Cleanup::default();
@@ -199,6 +201,9 @@ fn recovery_lists_only_completed_moves_after_an_interruption() {
     let held = r.picks[0].held(&dir).unwrap();
     move_file::move_one(&r.picks[0].target, &held).unwrap();
     let abandoned = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+    // The process ended while it wrote the receipt. Anything else beside such a file is never cleared away.
+    let cut = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+    fs::write(cut.path.join(format!(".{}.tmp", ff_jobs::id())), b"{\"when\":1").unwrap();
     let journal = new_directory(&root.path.join(ff_jobs::id())).unwrap();
     settings::write(&journal.path.join("receipt.json"), &r).unwrap();
     let report = Cleanup::default().recovery(d.path()).unwrap();
@@ -206,7 +211,14 @@ fn recovery_lists_only_completed_moves_after_an_interruption() {
     // Looking changes nothing. The next move clears the empty records away.
     assert!(abandoned.path.exists() && journal.path.exists());
     capacity(&root, 1).unwrap();
-    assert!(!abandoned.path.exists() && !journal.path.exists());
+    assert!(!abandoned.path.exists() && !journal.path.exists() && !cut.path.exists());
+    let strange = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+    for name in [format!(".{}.tmp", ff_jobs::id()), ff_jobs::id()] {
+        fs::write(strange.path.join(name), b"unknown").unwrap();
+    }
+    capacity(&root, 1).unwrap();
+    assert_eq!(fs::read_dir(&strange.path).unwrap().count(), 2);
+    assert_eq!(Cleanup::default().recovery(d.path()).unwrap().unavailable, 1);
     assert!(report.batches[0].cache);
     assert_eq!(report.batches[0].items.len(), 1);
     assert_eq!(fs::read(d.path().join("two")).unwrap(), b"cache entry");
@@ -253,7 +265,8 @@ fn a_stopped_comparison_keeps_the_copy() {
     };
     let (keep, extra) = (make("keep.pdf"), make("extra.pdf"));
     assert!(compare(&keep, &extra, &cleanup.stop).unwrap());
-    cleanup.stop();
+    let _running = cleanup.begin("copies");
+    cleanup.stop("copies");
     assert!(cleanup.stopped() && !compare(&keep, &extra, &cleanup.stop).unwrap_or(false));
 }
 
@@ -510,6 +523,18 @@ fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downl
     assert_eq!(m_res["outcomes"][1]["status"], "discarded");
 }
 
+fn turn_on(broker: &Broker, days: u32) {
+    let on = crate::Settings {
+        care_auto_release_days: Some(days),
+        ..Default::default()
+    };
+    assert!(on.check().is_ok());
+    let settings = Box::new(on);
+    broker
+        .run(crate::Command::SetSettings { settings, review: None })
+        .unwrap();
+}
+
 #[test]
 fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer() {
     use super::super::activity::set_test_programs;
@@ -538,17 +563,18 @@ fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer()
             source: "Gradle build cache".into(),
         }],
     };
-    let dir = journal(&root, &ff_jobs::id(), &receipt).unwrap();
+    let dir = record(&root, &ff_jobs::id(), &receipt, Some(7)).unwrap();
+    turn_on(&broker, 7);
     let held = receipt.picks[0].held(&dir).unwrap();
     move_file::move_one(&receipt.picks[0].target, &held).unwrap();
 
     let cleanup = Cleanup::default();
     set_test_programs(&["java"]);
     cleanup.nothing_installing(&[CareProgram::Java]).unwrap();
-    assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 0);
+    assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 0);
     assert!(held.path().exists());
     set_test_programs(&[]);
-    assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 1);
+    assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 1);
     assert!(!held.path().exists());
 }
 
@@ -694,7 +720,7 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     let keep_orig = base.join("orig.pdf");
     fs::write(&keep_orig, b"important").unwrap();
 
-    let stage = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>| {
+    let hold = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>, term: Option<u32>| {
         let p = base.join(name);
         fs::write(&p, b"important").unwrap();
         let pick = Pick {
@@ -709,9 +735,13 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
             when,
             picks: vec![pick],
         };
-        let dir = journal(&root, &batch, &receipt).unwrap();
+        let dir = record(&root, &batch, &receipt, term).unwrap();
         move_file::move_one(&receipt.picks[0].target, &receipt.picks[0].held(&dir).unwrap()).unwrap();
         batch
+    };
+    // Moved while the release was on with 7 days.
+    let stage = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>| {
+        hold(name, kind, source, when, keeper, Some(7))
     };
 
     let old_script = stage("s1", Kind::Script, "VS Code · compiled scripts", old_ms, None);
@@ -735,17 +765,27 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
         current_ms + 86_400_000,
         None,
     );
+    // Moved before the person turned it on, or while the days were 30. A later choice changes neither.
+    let scripts = "VS Code · compiled scripts";
+    let before_it_was_on = hold("s4", Kind::Script, scripts, old_ms, None, None);
+    let longer_term = hold("s5", Kind::Script, scripts, old_ms, None, Some(30));
+    let strange_term = hold("s6", Kind::Script, scripts, old_ms, None, Some(1));
     let listed = || {
         let reply = broker.run(crate::Command::CareRecovery).unwrap();
         let crate::Reply::Json(val) = reply else { panic!("json") };
         val
     };
-    assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
+    assert_eq!(listed()["batches"].as_array().unwrap().len(), 11);
 
-    // Off by default: the background releases nothing.
+    // Off by default: the background releases nothing, and no date is shown.
+    assert!(listed()["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.get("expires").is_none()));
     assert_eq!(broker.care_monitor().settings.weekly, None);
     broker.release_held_caches(current_ms);
-    assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
+    assert_eq!(listed()["batches"].as_array().unwrap().len(), 11);
 
     // Invalid day choices are rejected; 7 and 30 are accepted.
     let bad = crate::Settings {
@@ -755,22 +795,22 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     assert!(bad.check().is_err());
 
     // Turn on 7-day automatic release via settings.
-    let on = crate::Settings {
-        care_auto_release_days: Some(7),
-        ..Default::default()
+    turn_on(&broker, 7);
+    let val = listed();
+    let date = |batch: &str| {
+        let all = val["batches"].as_array().unwrap();
+        all.iter().find(|b| b["batch"] == batch).unwrap()["expires"].as_u64()
     };
-    assert!(on.check().is_ok());
-    broker
-        .run(crate::Command::SetSettings {
-            settings: Box::new(on),
-            review: None,
-        })
-        .unwrap();
+    assert_eq!(date(&fresh_script), Some(fresh_ms + 7 * 86_400_000));
+    assert_eq!(date(&longer_term), Some(old_ms + 30 * 86_400_000));
+    for never in [&before_it_was_on, &strange_term, &old_npm, &old_copy] {
+        assert_eq!(date(never), None, "no date for {never}");
+    }
 
     // Opening Recovery shows expired caches and leaves them.
     for _ in 0..2 {
         let val = listed();
-        assert_eq!(val["batches"].as_array().unwrap().len(), 8);
+        assert_eq!(val["batches"].as_array().unwrap().len(), 11);
         assert_eq!(val["released"], 0);
     }
 
@@ -779,7 +819,7 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     clock.release(&broker, current_ms - 400 * 86_400_000, 0);
     clock.release(&broker, current_ms, 20 * minute);
     clock.release(&broker, current_ms + 10 * minute, 30 * minute);
-    assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
+    assert_eq!(listed()["batches"].as_array().unwrap().len(), 11);
 
     // The weekly check is off, and the background releases all the same.
     clock.release(&broker, current_ms + 15 * minute, 35 * minute);
@@ -793,7 +833,17 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     assert!(!remaining.contains(&old_script.as_str()));
     assert!(!remaining.contains(&old_browser.as_str()));
     assert_eq!(val["released"], 2, "the person is told what was released");
-    for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project, &ahead] {
+    for kept in [
+        &fresh_script,
+        &old_npm,
+        &old_copy,
+        &old_leftover,
+        &old_project,
+        &ahead,
+        &before_it_was_on,
+        &longer_term,
+        &strange_term,
+    ] {
         assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
     }
 }
@@ -940,4 +990,35 @@ fn an_item_returns_to_its_own_place_before_the_trash_takes_it() {
     move_file::trash(&held, &pick.target).unwrap();
     assert!(!held.path().exists());
     assert_eq!(fs::read(&taken).unwrap(), b"new");
+}
+
+#[test]
+fn old_and_new_receipts_read_in_both_versions() {
+    let d = tempfile::tempdir().unwrap();
+    let root = vault(d.path(), true).unwrap();
+    let path = d.path().join("one");
+    fs::write(&path, b"made up").unwrap();
+    let receipt = Receipt {
+        when: 1_000,
+        picks: vec![Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&path.canonicalize().unwrap()).unwrap(),
+            keeper: None,
+            kind: Kind::Script,
+            source: "VS Code · compiled scripts".into(),
+        }],
+    };
+    let note = |dir: &Root| fs::read(dir.path.join("receipt.json")).unwrap();
+    let (old, new) = (ff_jobs::id(), ff_jobs::id());
+    let plain = journal(&root, &old, &receipt).unwrap();
+    // An earlier version writes and reads exactly these two fields.
+    assert_eq!(note(&plain), serde_json::to_vec(&receipt).unwrap());
+    assert_eq!(read_record(&root, &old).unwrap().1.expires(), None);
+    let dated = record(&root, &new, &receipt, Some(7)).unwrap();
+    let earlier: Receipt = serde_json::from_slice(&note(&dated)).unwrap();
+    assert_eq!(earlier.picks[0].id, receipt.picks[0].id);
+    // Its own release skips a group without a time. Otherwise going back would delete what was promised to stay.
+    assert_eq!(earlier.when, 0);
+    assert_eq!(read_record(&root, &new).unwrap().1.receipt.when, 1_000);
+    assert_eq!(read_record(&root, &new).unwrap().1.expires(), Some(1_000 + 7 * DAY_MS));
 }

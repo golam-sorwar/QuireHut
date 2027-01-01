@@ -112,13 +112,17 @@ impl Snapshot {
     }
 }
 
+/// A name that ends with `*` stands for all names with that start.
 fn running_in(running: &Snapshot, names: &[&str]) -> bool {
     running.partial
         || running.items.is_empty()
         || running.items.iter().any(|r| {
             let name = r.name.to_ascii_lowercase();
             let name = name.strip_suffix(".exe").unwrap_or(&name);
-            names.contains(&name)
+            names.iter().any(|own| match own.strip_suffix('*') {
+                Some(start) => name.starts_with(start),
+                None => *own == name,
+            })
         })
 }
 
