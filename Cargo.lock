@@ -5012,6 +5012,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "web-engine",
  "webkit2gtk",
  "windows",
  "wry",

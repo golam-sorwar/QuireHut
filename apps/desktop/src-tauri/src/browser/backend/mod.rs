@@ -8,9 +8,9 @@
 //!    or notifications).
 //! 3. Expose zero desktop IPC bridges, custom schemes, or document handles to page content.
 use super::{
-    address::{classify, search_needs_confirmation, Intent},
+    address::{classify, Intent},
     project::{Movement, Status},
-    reader, Action, Host,
+    Action, Host,
 };
 use std::fmt;
 use tao::event_loop::EventLoopProxy;
@@ -195,24 +195,14 @@ fn valid_local_project_path(path: &str) -> bool {
         )
 }
 
-// A destination eligible for toolbar review is not necessarily safe for a page to open.
-fn public_destination(url: &Url) -> Option<Intent> {
-    if !reader::allowed(url) {
-        return None;
-    }
-    let intent = classify(url.as_str(), "");
-    match &intent {
-        // Reordered parameters or an escaped q can hide a sensitive query
-        // from the exact search format. They cannot receive a search review.
-        Intent::Read(target) if target == url && !search_needs_confirmation(url) => Some(intent),
-        Intent::Search(target) if target == url => Some(intent),
-        _ => None,
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
-pub(super) fn public_navigation(url: &Url) -> bool {
-    matches!(public_destination(url), Some(Intent::Read(_)))
+/// Whether a website may open as the page of a tab.
+pub(super) fn public_destination(url: &Url) -> bool {
+    use web_engine::site_policy::{decide, Verdict, Visit};
+    let visit = Visit {
+        main: true,
+        ..Visit::default()
+    };
+    decide(url, visit) == Verdict::Open
 }
 
 impl SessionSpec {
@@ -241,7 +231,7 @@ impl SessionSpec {
                 }
             }
             SessionMode::PublicBrowse => {
-                if public_destination(&self.url).is_none() {
+                if !public_destination(&self.url) {
                     return Err(BackendError("URL is not a permitted public HTTPS destination.".into()));
                 }
             }

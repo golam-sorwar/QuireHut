@@ -63,6 +63,9 @@ impl<V> Tab<V> {
     pub fn loaded(&self) -> bool {
         self.project.is_some() || self.view.is_some()
     }
+    pub fn local_project(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| !p.live())
+    }
     pub fn url(&self) -> Option<&Url> {
         self.history.get(self.index)
     }

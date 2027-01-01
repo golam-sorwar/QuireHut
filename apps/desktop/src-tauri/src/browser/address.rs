@@ -292,7 +292,7 @@ fn search(input: &str, engine: &str) -> Intent {
                 })
             })
         {
-            return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
+            return Intent::Reject(LOCAL_WORD);
         }
     }
     let Some((_, endpoint)) = ENGINES.iter().find(|(name, _)| *name == engine) else {
@@ -388,6 +388,83 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
         return classify(input, engine);
     }
     search(word, engine)
+}
+
+const LOCAL_WORD: &str = "For a local site, enter its full address. Nothing was sent.";
+
+/// The web address in typed text, whatever words it contains.
+fn website(text: &str) -> Option<Url> {
+    use web_engine::site_policy::{decide, Verdict, Visit};
+    if text.contains(['\\']) || text.chars().any(|c| c.is_whitespace() || invisible(c)) {
+        return None;
+    }
+    let explicit = text.contains("://");
+    let url = if explicit {
+        Url::parse(text).ok()?
+    } else {
+        Url::parse(&format!("https://{text}")).ok()?
+    };
+    // A file name or an e-mail address is not a site, unless the person wrote https:// before it.
+    if !url.username().is_empty() || url.password().is_some() || !explicit && looks_like_file(url.host_str()?) {
+        return None;
+    }
+    let visit = Visit {
+        main: true,
+        ..Visit::default()
+    };
+    match decide(&url, visit) {
+        Verdict::Open => Some(url),
+        Verdict::Secure(url) => Some(url),
+        _ => None,
+    }
+}
+
+/// What typed text means while websites can open. `Read` opens at once. `Search` holds words that look private,
+/// so the person is asked before they go to the search engine.
+pub fn browse(input: &str, engine: &str) -> Intent {
+    let text = input.trim();
+    if let Some(url) = website(text) {
+        return Intent::Read(url);
+    }
+    let words = text.strip_prefix("? ").map_or(text, str::trim);
+    let ordinary = match submitted(input, engine) {
+        Intent::External(url) => return Intent::External(url),
+        Intent::Search(url) => !search_needs_confirmation(&url),
+        Intent::Reject(LOCAL_WORD) => return Intent::Reject(LOCAL_WORD),
+        _ => {
+            !words.starts_with(['/', '~'])
+                && !words.contains(['@', '\\'])
+                && !sensitive(&search_comparison(words))
+                && !looks_private(words)
+        }
+    };
+    let scheme = text.split_once(':').map_or("", |(scheme, _)| scheme);
+    if words.is_empty()
+        || words.len() > 2048
+        || words.chars().any(invisible)
+        || text.contains("://")
+        || ["about", "blob", "data", "file", "javascript", "view-source"]
+            .iter()
+            .any(|refused| scheme.eq_ignore_ascii_case(refused))
+    {
+        return EDIT;
+    }
+    let endpoint = match engine {
+        // The address in ENGINES is the version without scripts, for reading view.
+        "duckduckgo" => "https://duckduckgo.com/",
+        "google" | "bing" => ENGINES
+            .iter()
+            .find(|(name, _)| *name == engine)
+            .map_or("", |(_, url)| url),
+        _ => return Intent::Reject("Choose a supported search engine."),
+    };
+    let Ok(mut url) = Url::parse(endpoint) else { return EDIT };
+    url.query_pairs_mut().append_pair("q", words);
+    if ordinary {
+        Intent::Read(url)
+    } else {
+        Intent::Search(url)
+    }
 }
 
 /// The shape a saved v1 address always had. Name rules tighten over time,

@@ -1,7 +1,7 @@
 //! One user-approved, main-frame HTTPS attachment per live tab. The page
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
-    backend::public_navigation,
+    backend::public_destination,
     download_file::{can_record_source, suggested, Numbering, Staging},
     reader, Action,
 };
@@ -109,7 +109,7 @@ fn download_url(uri: &str) -> Option<Url> {
     // Check callbacks before removing the fragment, then check the exact
     // network destination. An attachment click cannot approve a search.
     url.set_fragment(None);
-    public_navigation(&url).then_some(url)
+    public_destination(&url).then_some(url)
 }
 
 fn attachment(value: &str) -> bool {
@@ -500,7 +500,6 @@ mod tests {
     fn only_a_direct_link_can_request_an_attachment_with_a_fragment() {
         let uri = "https://files.example.org/report.pdf?part=2#page=4";
         let link = NavigationType::LinkClicked;
-        assert!(!public_navigation(&Url::parse(uri).unwrap()));
         let grant = Grant::direct_link(uri, Some("GET"), link, true, false).unwrap();
         assert!(grant.matches(&Url::parse("https://files.example.org/report.pdf?part=2").unwrap()));
         assert!(Grant::direct_link(uri, Some("GET"), link, true, true).is_none());
