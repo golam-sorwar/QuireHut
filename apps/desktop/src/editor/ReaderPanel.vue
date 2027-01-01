@@ -4,7 +4,7 @@ import { computed, inject, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import SliderField from '@/components/SliderField.vue';
 import { editors } from '@/lib/carry';
-import { editorKey, handoffRequest, openPdfTool } from '@/lib/editor';
+import { editorKey, handoffRequest, openPdfTool, pdfScope } from '@/lib/editor';
 import { toolById } from '@/lib/tools';
 import AllDocumentsSearch from './AllDocumentsSearch.vue';
 import ReadAloud from './ReadAloud.vue';
@@ -32,27 +32,27 @@ const emit = defineEmits<{
 const ed = inject(editorKey)!,
   aloud = ref<{ stop: () => void; playing: () => boolean } | null>(null);
 
-const handoffTools = [
-    ['extract', 'Extract pages'],
-    ['remove-pages', 'Remove pages'],
-    ['rotate-pdf', 'Rotate pages'],
-    ['number-pages', 'Page numbers'],
-    ['watermark-pdf', 'Watermark PDF'],
-    ['find-replace', 'Find and replace text'],
-    ['ocr', 'Recognise text'],
-    ['compress-pdf', 'Compress PDF'],
-    ['protect', 'Protect PDF'],
-    ['sign', 'Sign with a certificate'],
-    ['pdf-details', 'Title and details'],
-    ['comments', 'List comments'],
-    ['check', 'Check document'],
-  ] as const,
+const handoffTools = computed(() =>
+    [
+      'extract',
+      'remove-pages',
+      'rotate-pdf',
+      'number-pages',
+      'watermark-pdf',
+      'find-replace',
+      'ocr',
+      'compress-pdf',
+      'protect',
+      'sign',
+      'pdf-details',
+      'comments',
+      'check',
+    ].flatMap((id) => toolById(id) ?? []),
+  ),
   handoffTool = ref<string>('extract'),
   request = computed(() => {
     const tool = toolById(handoffTool.value);
-    return tool
-      ? handoffRequest(tool, { page: ed.current.value, chosen: [...ed.chosen.value], selectedText: ed.selected.value?.text })
-      : null;
+    return tool ? handoffRequest(tool, { ...pdfScope(ed), selectedText: ed.selected.value?.text }) : null;
   });
 const others = computed(() =>
     [...editors.entries()].filter(([id]) => id !== ed.tab.id).map(([id, e]) => ({ id, title: e.tab.title })),
@@ -167,7 +167,7 @@ defineExpose({ stop: () => aloud.value?.stop(), playing: () => !!aloud.value?.pl
     <section class="stack aids" aria-label="Hand off to another tool">
       <h3>Hand off to a tool</h3>
       <select v-model="handoffTool" class="select" aria-label="Tool">
-        <option v-for="[id, name] in handoffTools" :key="id" :value="id">{{ name }}</option>
+        <option v-for="{ id, name } in handoffTools" :key="id" :value="id">{{ name }}</option>
       </select>
       <button
         v-if="request"

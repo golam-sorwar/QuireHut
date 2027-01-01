@@ -960,7 +960,7 @@ function save() {
 }
 </script>
 <template>
-  <ToolShell title="Build a form" summary="Suggest, place and order fields, and add sums and checks">
+  <ToolShell title="Create form fields" summary="Suggest, place and order fields, and add sums and checks">
     <FileList v-if="!session" v-model="files" :kinds="['pdf']" />
     <p v-if="busy && !session" class="muted" role="status">Reading the document…</p>
     <template v-if="session && sheet">

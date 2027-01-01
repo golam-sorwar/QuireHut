@@ -7,7 +7,7 @@ const more = {
   'download-safety': ['shield', 'Download safety'],
   tools: ['layers', 'Features'],
   'whats-new': ['layers', 'What’s new'],
-  pdfs: ['pdf', 'PDFs and forms guide'],
+  pdfs: ['pdf', 'PDF Studio guide'],
   spreadsheets: ['table', 'Spreadsheet Studio guide'],
   documents: ['text', 'Document Studio guide'],
   notes: ['book', 'Notes & Reminders guide'],

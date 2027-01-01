@@ -150,7 +150,7 @@ function fill() {
 }
 </script>
 <template>
-  <ToolShell title="Fill many copies of a form" summary="One finished form for every row of a spreadsheet">
+  <ToolShell title="Fill forms from a spreadsheet" summary="One finished form for every row of a spreadsheet">
     <FileList v-model="files" :kinds="['pdf']" />
     <section v-if="view && !problem" class="plan scroll" aria-label="How the data fits">
       <h2>{{ plural(view.rows, 'row') }}, {{ plural(view.rows, 'copy', 'copies') }}</h2>

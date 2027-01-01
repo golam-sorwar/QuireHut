@@ -70,4 +70,4 @@ It uses only the processor and is slow: about 2 minutes of processor time for ea
 
 ## Questions and overviews
 
-There is no language model that writes answers or summaries in its own words. Ones small enough for an ordinary computer invent facts, and none was tried here. **Ask a document** ranks passages by the words they share with the question and quotes them exactly with their pages. It names words of the question that the document never uses. **Key sentences** chooses sentences of the document, on request for every part. Both work without any model.
+There is no language model that writes answers or summaries in its own words. Ones small enough for an ordinary computer invent facts, and none was tried here. **Find related passages** ranks passages by the words they share with the question and quotes them exactly with their pages. It names words of the question that the document never uses. **Key sentences** chooses sentences of the document, on request for every part. Both work without any model.

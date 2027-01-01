@@ -46,10 +46,21 @@ import type { DataTable, RecoveredReview } from './data';
 import type { Studio } from './studio';
 import { start as first, toolById, type Field, type Values } from './tools';
 
+import type { PdfTask } from './pdfTask';
+export const pdfChoices = ref<OpenedFile[]>([]);
 export type Tab =
   | { id: string; kind: 'home' | 'tools' | 'batch' | 'history' | 'settings'; title: string }
   | { id: string; kind: 'tool'; title: string; tool: string; files: OpenedFile[]; values?: Values }
-  | { id: string; kind: 'document'; title: string; session: Session; file: OpenedFile; mode: string; visualSignature?: boolean };
+  | {
+      id: string;
+      kind: 'document';
+      title: string;
+      session: Session;
+      file: OpenedFile;
+      mode: string;
+      visualSignature?: boolean;
+      task?: PdfTask;
+    };
 
 const defaults: Settings = {
   theme: 'system',
@@ -178,6 +189,7 @@ export const imageEdits = new Map<string, { changed: () => boolean; showExport: 
 export const handovers = new Map<
   string,
   {
+    scope?: () => { page: number; chosen: number[] };
     unfinished: () => boolean;
     ready: () => Promise<boolean>;
     markedOnly?: () => object | null;
@@ -317,6 +329,19 @@ function prepareSources(files: OpenedFile[], next: (current: OpenedFile[]) => vo
   })().catch(report);
   return true;
 }
+export function changePdfTask(id: string, next?: PdfTask, after?: () => void) {
+  const doc = documents.value.find((d) => d.id === id);
+  if (!doc) return;
+  const previous = doc.task;
+  const apply = () => {
+    if (activeId.value !== id || previous !== doc.task) return;
+    doc.task = next;
+    after?.();
+  };
+  if (previous?.guard) previous.guard(apply);
+  else apply();
+}
+
 /** Opens a tool with files and, where a form is concerned, values already filled in. */
 export function openTool(tool: string, files: OpenedFile[] = [], values: Values = {}, finished = false): void {
   const t = toolById(tool);
@@ -333,7 +358,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const decision = decideOpen(
     {
       view: t.view,
-      mode: t.view === 'document' ? t.mode : undefined,
+      mode: t.view === 'document' ? (values.find === true ? 'find' : t.mode) : undefined,
       panel: t.view === 'image' ? t.panel : undefined,
       kinds: t.kinds,
     },
@@ -356,12 +381,23 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   }
   if (decision.do === 'switch') {
     const tab = tabs.find((x) => x.id === decision.tabId);
-    if (tab?.kind === 'document') focusMode(tab, decision.mode, values.visualSignature === true);
+    if (tab?.kind === 'document') {
+      activeId.value = tab.id;
+      changePdfTask(tab.id, undefined, () => focusMode(tab, decision.mode, values.visualSignature === true));
+    }
     return;
   }
   if (decision.do === 'pick' || decision.do === 'open-files') {
     const mode =
-      decision.do === 'open-files' ? decision.mode : t.view === 'document' ? t.mode : t.view === 'image' ? t.panel : '';
+      decision.do === 'open-files'
+        ? decision.mode
+        : t.view === 'document'
+          ? values.find === true
+            ? 'find'
+            : t.mode
+          : t.view === 'image'
+            ? t.panel
+            : '';
     void (async () => {
       try {
         await openFiles(
@@ -377,7 +413,20 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
     return;
   }
   const from = decision.filesFrom ? tabs.find((x) => x.id === decision.filesFrom) : undefined;
-  const input = tool === 'system-care' ? [] : files.length ? files : from?.kind === 'document' ? [carryDocument(from)] : [];
+  const input =
+    tool === 'system-care' || (tool === 'pdf-studio' && values.start)
+      ? []
+      : files.length
+        ? files
+        : from?.kind === 'document'
+          ? [carryDocument(from)]
+          : [];
+  if (tool === 'pdf-studio' && input.length) {
+    const doc = sourceOf(input[0]!);
+    if (doc && doc.session.info.type === 'pdf') activeId.value = doc.id;
+    else void openFiles(input);
+    return;
+  }
   if (tool === 'capture' && !files.length) {
     const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool);
     if (open) {
@@ -389,13 +438,37 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   if (editedImage(input)) return;
   if (!finished && prepareSources(input, (current) => openTool(tool, current, values, true))) return;
   const chosen = preferSessions(input);
+  const source = chosen.length === 1 && sourceOf(chosen[0]!);
+  if (
+    source &&
+    source.session.info.type === 'pdf' &&
+    (tool === 'convert-pdf' || (t.pdf && t.view === 'form' && t.kinds.includes('pdf')))
+  ) {
+    activeId.value = source.id;
+    const scope = handovers.get(source.id)?.scope?.();
+    const selected = scope?.chosen.length ? [...scope.chosen].sort((a, b) => a - b).map((n) => n + 1) : [];
+    const defaults: Values = {};
+    if (tool === 'split' && selected.length) {
+      defaults.by = 'ranges';
+      defaults.ranges = selected.join('; ');
+    }
+    if (scope && t.view === 'form') {
+      for (const f of t.fields) {
+        if (f.key === 'pages' && f.type === 'pages' && (selected.length || tool === 'extract' || tool === 'remove-pages'))
+          defaults.pages = selected.length ? selected.join(', ') : String(scope.page + 1);
+        if (f.key === 'page' && f.type === 'number') defaults.page = scope.page + 1;
+      }
+    }
+    changePdfTask(source.id, { tool, files: chosen, values: { ...defaults, ...values }, serial: ++routeSerial });
+    return;
+  }
   const same = tabs.find(
     (x) =>
       x.kind === 'tool' &&
       x.tool === tool &&
       !x.files.length &&
       !chosen.length &&
-      !Object.keys(values).length &&
+      (!Object.keys(values).length || tool === 'pdf-studio') &&
       // Its start page may have become a document since.
       (tool !== 'markdown-studio' || x.title === t.name),
   );
@@ -475,7 +548,8 @@ export function openCommand(text: string, option: number, files: OpenedFile[]): 
 
 /** Tabs holding work outside the native document: unapplied form entries, unsaved results. */
 export const unsaved = shallowReactive(new Map<string, () => boolean>());
-export const hasUnsaved = (t: Tab): boolean => (t.kind === 'document' && t.session.dirty) || !!unsaved.get(t.id)?.();
+export const hasUnsaved = (t: Tab): boolean =>
+  (t.kind === 'document' && (t.session.dirty || !!t.task?.dirty?.())) || !!unsaved.get(t.id)?.();
 
 /** Reviewed tables waiting for the Data Studio tab that was opened for them. */
 export const reviewedTables = new Map<string, DataTable>();
@@ -621,6 +695,30 @@ function waitForDialog(): Promise<void> {
 export const several = shallowRef<{ count: number; done: (choice: 'all' | 'batch' | 'cancel') => void } | null>(null);
 export const batchFiles = shallowRef<OpenedFile[]>([]);
 export async function openFiles(files: OpenedFile[], mode = '', again = false, visual = false): Promise<void> {
+  if (
+    !mode &&
+    active.value.kind === 'tool' &&
+    active.value.tool === 'pdf-studio' &&
+    files.length > 1 &&
+    files.every((f) => f.info?.type === 'pdf' || /\.pdf$/i.test(f.name))
+  ) {
+    const owner = activeId.value;
+    const identified: OpenedFile[] = [];
+    await whileOpening('pdf-choices', 'PDFs', async () => {
+      for (const file of files) {
+        while (dialogPending()) await waitForDialog();
+        if (activeId.value !== owner) return;
+        try {
+          identified.push(await identify(file));
+        } catch (error) {
+          report(error);
+          return;
+        }
+      }
+      if (activeId.value === owner) pdfChoices.value = identified;
+    });
+    return;
+  }
   if (files.length > 5) {
     while (dialogPending()) await waitForDialog();
     const choice = await new Promise<'all' | 'batch' | 'cancel'>((done) => {
@@ -768,7 +866,7 @@ export async function pickAndOpen(): Promise<void> {
 
 /** Tabs with work under way that closing them would stop or lose sight of. */
 export const running = shallowReactive(new Map<string, () => boolean>());
-export const isRunning = (t: Tab): boolean => !!running.get(t.id)?.();
+export const isRunning = (t: Tab): boolean => !!running.get(t.id)?.() || (t.kind === 'document' && !!t.task?.busy?.());
 /** True while a job has not come to an end. */
 export function underWay(job: string): boolean {
   const s = jobs.get(job);

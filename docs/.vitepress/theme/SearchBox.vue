@@ -13,8 +13,8 @@ const { theme } = useData()
 const router = useRouter()
 
 const popular = [
-  ['pdf', 'Compress a PDF', 'Meet the size limit of an upload form', '/guides/pdfs#compress-a-pdf-to-500-kb'],
-  ['sign', 'Fill and sign a PDF', 'Complete a form without printing it', '/guides/pdfs#fill-and-sign-a-pdf'],
+  ['pdf', 'Compress PDF', 'Meet the size limit of an upload form', '/guides/pdfs#compress-a-pdf-to-500-kb'],
+  ['sign', 'Fill & Sign', 'Complete a form without printing it', '/guides/pdfs#fill-and-sign-a-pdf'],
   ['scan', 'Make a scan searchable', 'Find words in scanned pages', '/guides/images-scans#make-a-scan-searchable'],
   ['table', 'Compare spreadsheets', 'See missing and changed rows', '/guides/spreadsheets#compare-spreadsheets-offline'],
   ['media', 'Convert or cut a video', 'Change the format or take out the sound', '/guides/media-capture#convert-video-or-extract-audio'],

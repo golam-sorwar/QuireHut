@@ -14,9 +14,11 @@ Use these default shortcuts while QuireHut is open. On Mac, ⌘ means Command, �
 | Check for updates | ⌘⇧U | Ctrl+Shift+U |
 | Next view in Markdown Studio | ⌥⇧V | Alt+Shift+V |
 
-Search for an action such as **Compress PDF**, **Capture and record** or **Compare documents**. Use **Tab** to move forward through controls and **Shift+Tab** to go back.
+Search for an action such as **Compress PDF**, **Capture and record** or **Compare PDFs**. Use **Tab** to move forward through controls and **Shift+Tab** to go back.
 
 ## Editing PDFs and pictures
+
+In [PDF Studio](guides/pdfs.md), **Find a tool** searches for a task. **Find in document** looks for words on the pages. Press **Escape** to close a menu. In a narrow window, choose **Show all tools** to see more actions.
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |

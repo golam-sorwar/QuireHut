@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, nextTick } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { IconName } from '@/lib/icons';
 import { shelfOf, shelves, type Shelf } from '@/lib/navigate';
@@ -13,19 +13,14 @@ import {
   settings,
   togglePin,
 } from '@/lib/store';
-import { catalogue } from '@/lib/search';
-import type { Tool } from '@/lib/tools';
+import { catalogue, needsChoice, searchLabel } from '@/lib/search';
+import { pdfSections, quickPdfTools, type Tool } from '@/lib/tools';
 const query = ref('');
 const chosen = ref<Shelf | null>(null);
 const page = ref<HTMLElement>();
 const icons: Record<Shelf, IconName> = {
   Studios: 'layers',
-  'Edit PDF': 'pen',
-  'Organise pages': 'grid',
-  'Convert to PDF': 'page',
-  'Convert from PDF': 'extract',
-  'Scan and read': 'scan-text',
-  'Protect and review': 'shield',
+  PDF: 'page',
   Images: 'image',
   'Video Tools': 'video',
   'Audio Tools': 'audio',
@@ -56,8 +51,9 @@ const sections = computed<Section[]>(() => {
         list: found.value,
       },
     ];
+  if (chosen.value === 'PDF') return pdfSections();
   if (chosen.value) return filled.value.filter((s) => s.name === chosen.value);
-  return filled.value.map((s) => ({ ...s, brief: true }));
+  return filled.value.map((s) => ({ ...s, list: s.name === 'PDF' ? quickPdfTools() : s.list, brief: true }));
 });
 /** The studios stand in a strip of their own above the columns. */
 const rows = computed(() => {
@@ -73,11 +69,20 @@ function choose(name: Shelf | null) {
   query.value = '';
   if (page.value) page.value.scrollTop = 0;
 }
+async function allPdfActions() {
+  choose('PDF');
+  await nextTick();
+  page.value?.querySelector<HTMLElement>('.shelves h2')?.focus();
+}
 function toggleFavourite(id: string) {
   const favourites = settings.favourites.includes(id)
     ? settings.favourites.filter((x) => x !== id)
     : [...settings.favourites, id];
   void saveSettings({ favourites });
+}
+function firstResult() {
+  if (needsChoice(query.value)) page.value?.querySelector<HTMLButtonElement>('.card')?.focus();
+  else openFound((searching.value ? found.value[0]?.id : sections.value[0]?.list[0]?.id) ?? '');
 }
 function openFound(id: string) {
   if (searching.value) openSearched(query.value, id || undefined);
@@ -101,7 +106,7 @@ function openFound(id: string) {
           @keydown.enter="
             if (!$event.isComposing) {
               $event.preventDefault();
-              openFound((searching ? found[0]?.id : sections[0]?.list[0]?.id) ?? '');
+              firstResult();
             }
           "
       /></label>
@@ -133,7 +138,7 @@ function openFound(id: string) {
         </p>
         <div v-for="row in rows" :key="row.look" :class="row.look">
           <section v-for="s in row.list" :key="s.name">
-            <h2>
+            <h2 tabindex="-1">
               {{ s.name }}<span v-if="s.list.length" class="count num">{{ s.list.length }}</span>
             </h2>
             <p v-if="!s.list.length" class="muted">Try a simpler word, such as “shrink”, “join” or “scan”.</p>
@@ -146,7 +151,7 @@ function openFound(id: string) {
                     :data-studio="s.name === 'Studios' ? (colours[t.id] ?? '') : undefined"
                     ><AppIcon :name="t.icon" :size="s.brief ? 17 : 21" /></span
                   ><span class="grow"
-                    ><strong>{{ t.name }}</strong
+                    ><strong>{{ searchLabel(query, t) }}</strong
                     ><span v-if="!s.brief">{{ t.summary }}</span></span
                   >
                 </button>
@@ -174,6 +179,7 @@ function openFound(id: string) {
                 </span>
               </li>
             </ul>
+            <button v-if="s.name === 'PDF'" type="button" class="link all-pdf" @click="allPdfActions">All PDF actions</button>
           </section>
         </div>
       </div>
@@ -460,6 +466,10 @@ strong {
   border-radius: var(--r-l);
   background: var(--panel);
   break-inside: avoid;
+}
+.all-pdf {
+  justify-self: start;
+  margin: 4px 8px;
 }
 .brief h2 {
   padding: 0 8px;

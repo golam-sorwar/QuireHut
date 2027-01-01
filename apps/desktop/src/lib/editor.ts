@@ -433,13 +433,17 @@ export function handoffRequest(tool: Tool, ctx: HandoffContext) {
   } else if (values.page) label = `Open with page ${values.page} for the signature`;
   return { label, values };
 }
+/** Remember the grid selection when leaving Organise pages, but only offer it while working there. */
+export function pdfScope(ed: Editor): HandoffContext {
+  return { page: ed.current.value, chosen: ed.mode.value === 'pages' ? [...ed.chosen.value] : [] };
+}
 /** Hand over a settled session once. A changed scope needs a fresh choice in Reading tools. */
 export async function openPdfTool(ed: Editor, id: string, preview?: ReturnType<typeof handoffRequest>) {
   const tool = toolById(id);
   if (!tool || !(await ed.ready()) || !ed.open.value || activeId.value !== ed.tab.id) return;
+  const scope = pdfScope(ed);
   const { values } = handoffRequest(tool, {
-    page: ed.current.value,
-    chosen: [...ed.chosen.value],
+    ...scope,
     selectedText: preview ? ed.selected.value?.text : undefined,
   });
   if (
@@ -449,6 +453,8 @@ export async function openPdfTool(ed: Editor, id: string, preview?: ReturnType<t
     notify('The selection changed', 'Check the selection and open the tool again.');
     return;
   }
+  // The reader can explicitly offer a single page. General exports default to the whole document.
+  if (!preview && !scope.chosen.length && id !== 'extract' && id !== 'remove-pages') delete values.pages;
   openTool(
     id,
     [carriedFile({ handle: ed.id, name: ed.tab.file.name, bytes: ed.tab.session.bytes, info: ed.tab.session.info })],

@@ -28,4 +28,4 @@ Write structured documents, project plans and technical reports beside a live pr
 
 ---
 
-**Related guides:** [Supported diagram syntax](../diagrams.md) · [What Markdown keeps per format](../formats.md#what-markdown-keeps) · [Full Markdown manual](../help.md#markdown-studio)
+**Related guides:** [Create a PDF from Markdown in PDF Studio](pdfs.md#convert-pdfs-and-office) · [Supported diagram syntax](../diagrams.md) · [What Markdown keeps per format](../formats.md#what-markdown-keeps) · [Full Markdown manual](../help.md#markdown-studio)

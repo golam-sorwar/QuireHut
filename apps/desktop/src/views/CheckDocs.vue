@@ -18,7 +18,7 @@ import { explainFinding, pageGroups, pictureFindings } from '@/lib/findings';
 import { bytes, exact, fromPt, plural } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import { notify, openTool, report, settings } from '@/lib/store';
-const props = defineProps<{ files: OpenedFile[] }>();
+const props = defineProps<{ files: OpenedFile[]; section?: string }>();
 const files = ref<OpenedFile[]>(props.files.slice(0, 1)),
   result = ref<DocumentCheck | null>(null),
   busy = ref(false);
@@ -157,6 +157,14 @@ const facts = computed(() => {
   return rows;
 });
 const pictures = computed(() => (file.value?.info?.type === 'image' ? pictureFindings(file.value.info) : []));
+const signatures = ref<HTMLElement>();
+watch(
+  signatures,
+  (element) => {
+    if (props.section === 'signatures') element?.focus();
+  },
+  { flush: 'post' },
+);
 const groups = computed(() => pageGroups(result.value?.pages ?? []));
 const readable = computed(() => {
   const all = result.value?.pages ?? [];
@@ -218,7 +226,10 @@ async function look() {
           <button type="button" class="btn" @click="stop">Cancel</button></template
         ><template v-else
           ><button type="button" class="btn primary" @click="look">Check every page</button>
-          <p class="hint grow">Text, scans, picture resolution, missing letters, signatures and hidden data.</p></template
+          <p v-if="section === 'signatures'" class="hint grow">
+            Check every page to review certificate signatures. A drawn mark has no certificate.
+          </p>
+          <p v-else class="hint grow">Text, scans, picture resolution, missing letters, signatures and hidden data.</p></template
         >
       </div>
       <ul v-if="pictures.length">
@@ -251,8 +262,9 @@ async function look() {
           </li>
         </ul>
       </section>
-      <section v-if="result.signatures.length" class="card stack">
+      <section v-if="result.signatures.length || section === 'signatures'" ref="signatures" tabindex="-1" class="card stack">
         <h2>{{ plural(result.signatures.length, 'signature') }}</h2>
+        <p v-if="!result.signatures.length">No certificate signatures were found.</p>
         <article v-for="(s, i) in result.signatures" :key="i" class="sign">
           <span class="mark" :class="verdict(s).tone"><AppIcon :name="icon[verdict(s).tone]" :size="18" /></span>
           <div class="grow">
