@@ -68,13 +68,21 @@ const difference = computed(() => {
 });
 const reason = ref('');
 let serial = 0;
-watch([() => props.mode, () => props.context.visible, () => props.context.tabId], () => {
+watch([() => props.mode, () => props.context.tabId], () => {
   serial++;
   pending.value = false;
   samples.value = [];
   comparison.value = [];
   reason.value = '';
 });
+// The sizes stay behind another tab. The pictures do not, in case someone else looks next.
+watch(
+  () => props.context.visible,
+  (shown) => {
+    if (!shown) samples.value = samples.value.map(({ name, size, kind }) => ({ name, size, kind }));
+  },
+  { flush: 'sync' },
+);
 onBeforeUnmount(() => {
   serial++;
 });
@@ -112,7 +120,7 @@ async function compare(visual = false) {
           if (difference) comparison.value = differs(difference);
         }
       }
-      samples.value = pair;
+      samples.value = props.context.visible ? pair : pair.map(({ name, size, kind }) => ({ name, size, kind }));
     } finally {
       if (handles.length) await call('forget', { handles });
     }

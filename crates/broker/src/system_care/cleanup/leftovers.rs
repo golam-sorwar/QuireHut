@@ -209,6 +209,7 @@ pub(super) fn review(home: &Path, label: &str, stop: &AtomicBool) -> Result<Scan
             sources: vec![CareSource {
                 waiting: None,
                 returns: None,
+                excluded: vec![],
                 name: "App cache".into(),
                 status: "No supported cache rule".into(),
                 count: 0,

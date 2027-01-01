@@ -148,6 +148,24 @@ pub(super) fn directory(root: &ff_export::transfer::Root) -> Result<File> {
     Ok(handle)
 }
 
+/// Lets a test hold this process still at one exact step, to kill it there. `QH_CARE_HALT` names the step and
+/// how often it is passed first.
+#[cfg(test)]
+pub(super) fn pass(step: &str) {
+    static PASSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let Some(wanted) = std::env::var_os("QH_CARE_HALT") else {
+        return;
+    };
+    let wanted = wanted.to_str().unwrap();
+    let (name, count) = wanted.split_once(':').unwrap_or((wanted, "0"));
+    if name == step && PASSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == count.parse::<usize>().unwrap() {
+        fs::write(std::env::var_os("QH_CARE_HALTED").unwrap(), step).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -239,6 +257,8 @@ pub(super) fn move_one(from: &Target, to: &Target) -> Result<()> {
     }
     from.identity.check(&from.path())?;
     exclusive(from, to)?;
+    #[cfg(test)]
+    pass("moved");
     if to.open().is_err() || Identity::of_file(&source)? != from.identity {
         // A different object may now own the name. Preserve it for review without another rename.
         return Err(changed());
@@ -890,6 +910,8 @@ fn remove_verified(held: &Target) -> Result<()> {
     let name = std::ffi::CString::new(isolated.leaf.as_bytes()).map_err(|_| invalid())?;
     held.identity.check(&held.path())?;
     exclusive(held, &isolated)?;
+    #[cfg(test)]
+    pass("isolated");
 
     // Verify the new name through the same directory descriptor used for unlink.
     let parent = directory(&held.parent)?;

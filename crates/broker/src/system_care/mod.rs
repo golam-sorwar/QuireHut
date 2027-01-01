@@ -15,6 +15,7 @@ pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
 pub(crate) mod permissions;
+pub(crate) mod phones;
 pub(crate) mod release;
 pub(crate) mod removal;
 pub(crate) mod repairs;
@@ -41,7 +42,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -51,6 +52,9 @@ const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 24;
 const MAX_ROWS: usize = 100;
 const MAX_BYTES: u64 = (1 << 53) - 1;
+/// Reviews that read at the same time. Further ones wait for their turn.
+const MAX_RUNNING: usize = 4;
+const MAX_WAITING: usize = 16;
 
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -165,6 +169,8 @@ pub(crate) struct Scope {
 }
 
 struct Task {
+    /// Its place in the line while it waits.
+    waits: Option<u64>,
     scope: Option<String>,
     scan: Arc<scan::Scan>,
     stop: Arc<AtomicBool>,
@@ -181,11 +187,32 @@ struct State {
     /// The last comparison of the personal folders. It only allows a review of the copies it found.
     home_copies: Option<(String, Scope)>,
     running: HashMap<String, Task>,
+    line: u64,
+}
+
+impl State {
+    fn reading(&self) -> usize {
+        self.running.values().filter(|t| t.waits.is_none()).count()
+    }
+}
+
+/// Gives the place to the next review, also when a reading ends with a fault.
+struct Turn<'a> {
+    reviews: &'a Reviews,
+    id: &'a str,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.reviews.state().running.remove(self.id);
+        self.reviews.turn.notify_all();
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Reviews {
     inner: Mutex<State>,
+    turn: Condvar,
     pub(crate) map_session: space::MapSession,
 }
 
@@ -279,21 +306,45 @@ impl Reviews {
 
     fn begin(&self, id: &str, grant: Option<&str>) -> Result<(Option<Scope>, Arc<AtomicBool>)> {
         let mut state = self.state();
-        if id.is_empty() || id.len() > 128 || state.running.len() >= 4 || state.running.contains_key(id) {
+        if id.is_empty()
+            || id.len() > 128
+            || state.running.len() >= MAX_RUNNING + MAX_WAITING
+            || state.running.contains_key(id)
+        {
             return Err(FfError::invalid("review already in progress"));
         }
         let scope = grant
             .map(|g| state.scopes.get(g).cloned().ok_or_else(unavailable))
             .transpose()?;
         let stop = Arc::new(AtomicBool::new(false));
+        state.line += 1;
+        let place = state.line;
         state.running.insert(
             id.into(),
             Task {
+                waits: Some(place),
                 scope: grant.map(String::from),
                 scan: Arc::default(),
                 stop: stop.clone(),
             },
         );
+        // First come, first served. A Stop and a withdrawn permission reach a waiting review too.
+        while state.reading() >= MAX_RUNNING || state.running.values().any(|t| t.waits.is_some_and(|n| n < place)) {
+            if stop.load(Relaxed) {
+                state.running.remove(id);
+                self.turn.notify_all();
+                return Err(FfError::Cancelled);
+            }
+            state = self
+                .turn
+                .wait_timeout(state, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        if let Some(task) = state.running.get_mut(id) {
+            task.waits = None;
+        }
+        self.turn.notify_all();
         Ok((scope, stop))
     }
 
@@ -332,8 +383,9 @@ impl Reviews {
         work: impl FnOnce(Option<Scope>, &AtomicBool) -> Result<T>,
     ) -> Result<T> {
         let (scope, stop) = self.begin(id, grant)?;
+        let turn = Turn { reviews: self, id };
         let result = work(scope, &stop);
-        self.state().running.remove(id);
+        drop(turn);
         if stop.load(Relaxed) {
             Err(FfError::Cancelled)
         } else {

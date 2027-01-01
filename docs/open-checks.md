@@ -8,12 +8,13 @@ each still needs, and the system that check needs.
 
 | Card | State | What works | Still to check | Needs |
 | --- | --- | --- | --- | --- |
-| REL-3 | blocked | The 1.4.0 installers passed, and the list of limits matches them. | The changes and limits of 1.5.0 against its own installers | A private draft of 1.5.0 |
+| REL-3 | blocked | The installers of 1.4.0 and 1.5.0 passed their automatic tests. | The changes and limits of 1.6.0 against its own installers | A private draft of 1.6.0 |
 | REL-4 | partial | Automatic updates through 0.4.0 and 1.0.0 to 1.4.0 passed on Windows, Mac and Linux. On Linux, 1.3.2 and 1.4.0 open a copy of newer data. | Going back to an earlier version on Windows and Mac | A Windows computer and a Mac |
-| TEST-5 | partial | On Linux, the installed 1.4.0 passed a damaged file, a locked folder, a stopped worker and a stopped app. | The damaged file and its retry with the 1.5.0 installers | A private draft of 1.5.0 |
+| TEST-5 | partial | On Linux, the installed 1.4.0 passed a damaged file, a locked folder, a stopped worker and a stopped app. | The damaged file and its retry with the 1.6.0 installers | A private draft of 1.6.0 |
 | NAT-21 | partial | A missed reminder appears once after a pause, in tests with a moved clock. | A real computer that sleeps and wakes | A person at a computer |
 | NAT-25 | partial | Quiet start is offered once, stays off until chosen and can be turned off. | A real sign-in with only the tray icon showing | A person at a computer |
 | Browser | partial | Reader Mode opens pages on Linux. The programs for Windows and Mac contain it. | Reading a page, a link, the shortcuts and a restart on a real computer | A Windows computer and a Mac |
+| Computer Care | partial | On Linux, a check, one confirmation, a move, Undo, Trash, permanent deletion and Stop passed with made-up files. Automatic tests cover parts of it on Windows and Mac, but not finding a closed browser. | The same steps on real Windows and Mac computers, browsers from Snap and Flatpak, a full disk in the middle of a move or Undo, people who use it for the first time, and two weeks of daily use | A Windows computer, a Mac and several people |
 | NET-25 | unscheduled | — | Needs a permission that only the owner can give | The owner |
 | NET-26 | unscheduled | — | Needs a permission that only the owner can give | The owner |
 | NET-27 | unscheduled | — | Needs a permission that only the owner can give | The owner |

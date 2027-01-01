@@ -730,6 +730,10 @@ pub enum Command {
     CareExtraSources {
         id: String,
     },
+    /// Sizes and ages of phone backups and device support files. Nothing here can move one.
+    CarePhones {
+        id: String,
+    },
     CareDevice,
     CareApps,
     CareActivity,
@@ -871,10 +875,17 @@ pub enum Command {
         grant: String,
         recursive: bool,
         photos: bool,
+        /// Where the last part of a large library ended.
+        #[serde(default)]
+        #[ts(optional)]
+        from: Option<u64>,
     },
     CareHomeDuplicates {
         id: String,
         photos: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        from: Option<u64>,
     },
     CareSavedMap,
     CareSnapshots {
@@ -943,6 +954,10 @@ pub enum Command {
     },
     CancelSystemCare {
         id: String,
+        /// The plan or batch of the change that a Stop is for.
+        #[serde(default)]
+        #[ts(optional)]
+        change: Option<String>,
     },
     CacheBytes,
     ClearCache,

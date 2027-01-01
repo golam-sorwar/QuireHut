@@ -202,18 +202,18 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | Five seconds for the private workspace or home Trash | safety measure | `crates/broker/src/system_care/mod.rs` `Duration::from_secs(5)` | An operating system call may take longer |
 | 100 top-level rows | display | `crates/broker/src/system_care/mod.rs` `MAX_ROWS: usize = 100` | Totals can include more rows than shown |
 | 180 characters per name | display | `crates/broker/src/system_care/mod.rs` `.take(180)` | Labels cannot identify an object |
-| Four reviews, 16 folder grants per broker | concurrency | `crates/broker/src/system_care/mod.rs` `state.running.len() >= 4` | Close an existing review first |
+| Four running and 16 waiting reviews, 16 folder grants per broker | concurrency | `crates/broker/src/system_care/mod.rs` `MAX_RUNNING: usize = 4` and `MAX_WAITING: usize = 16` | First come, first served. Stop or close a review first |
 | Five recent readings | display | `apps/desktop/src/lib/system-care/storage/model.ts` | Retained for the current scope in memory |
 | 12 saved storage readings | user setting | `apps/desktop/src/components/system-care/storage/SavedReadings.vue` `keep.length >= 12` | Remove a reading before saving another |
 | 32 jobs and 256 files | display | `apps/desktop/src/lib/system-care/performance/model.ts` | Limit the visible queue review |
 | 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | One allowance for all folders of **Check allowed folders**. Stop early when the candidates fill the path budget |
 | 16 GiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 16 << 30` | Larger files are skipped in Storage |
 | 64 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 64 << 30` | Two-stage partial hashing avoids full reads of non-matching large files |
-| 120 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(120)` | A blocking filesystem call can take longer |
-| 80 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 80` | Other groups are counted |
+| 120 seconds for one part of a content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(120)` | Continue with the next part. Photos keep half of the time. A blocking filesystem call can take longer |
+| 80 exact groups per part | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 80` | The next part continues with smaller files. Groups of one size beyond 80 are counted |
 | 12 names per group | display | `crates/broker/src/system_care/duplicates.rs` `LABELS: usize = 12` | Use a smaller folder to narrow results |
 | 64 MiB per photo, 4 GiB per video | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT` and `VIDEO_LIMIT` | Skip oversized media previews |
-| 256 photo attempts, 48 video attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS` and `VIDEOS` | Covers JPEG, PNG, WebP, HEIC and common video containers |
+| 256 photo attempts, 48 video attempts per part | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS` and `VIDEOS` | Covers JPEG, PNG, WebP, HEIC and common video containers |
 | 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Uses colour grids and rotation-invariant 8 × 8 dHash; videos compare five moments |
 | 2 to 128 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 128` | Choose files together in the native picker or exact review |
 | 16 GiB per selected copy | safety measure | `crates/broker/src/system_care/duplicates.rs` `COPY_MOVE_LIMIT: u64 = 16 << 30` | Larger files are excluded from moves |
@@ -221,7 +221,10 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 2,000,000 entries and 60 seconds for one folder in **Browse folders** | safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `scan_tree` | The amount then shows **At least** |
 | 200 listed items and 100 places that always stay | display and safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `ENTRIES` and `LEFT` | Smaller items are counted |
 | 100,000 cache entries in about 15 seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 100_000` | The scanner takes turns across recognised sources within one budget |
-| 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `profiles.len() < 12` | Chromium includes Default and numbered profiles from the first 128 entries. Firefox examines up to 12 entries |
+| 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog/profiles.rs` `PROFILES: usize = 12` | Clear other profiles in the browser |
+| 300,000 entries per whole build or cache folder | safety measure | `crates/broker/src/system_care/cleanup/catalog/rules.rs` `FOLDER_ENTRIES: usize = 300_000` | The folder stays and is named as too large |
+| 5,000 folders and 15 seconds to find projects | safety measure | `crates/broker/src/system_care/cleanup/catalog/rules.rs` `PROJECT_VISITS: usize = 5_000` and `PROJECT_TIME: Duration = Duration::from_secs(15)` | Starting folders take turns. The source is then marked as partly checked |
+| 64 phone backups or support folders and 2,000,000 entries | display and safety measure | `crates/broker/src/system_care/phones.rs` `MAX_ROWS: usize = 64` and `MAX_ENTRIES: usize = 2_000_000` | The size then shows **At least** |
 | 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time. A packed block-file cache folder has no age limit |
 | 32,768 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 32_768` | Review another batch separately |
 | Eight active nonempty plans | concurrency | `crates/broker/src/system_care/cleanup/mod.rs` `plans.len() >= 8` | Close or finish an earlier review |
