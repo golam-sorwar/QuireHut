@@ -370,8 +370,7 @@ jobs:
         env:
           SETTINGS: ${{ needs.scope.outputs.profile }}
         run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
-      # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
-      # excluding workspace packages that the cache action could mistake for ff-<hash>.
+      # Keep the path list stable. The libraries step separates new workspace packages without changing the cache version.
       # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
@@ -385,18 +384,10 @@ jobs:
             !target/debug/build/quirehut-desktop
             !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - name: Look for restored Rust libraries
+      - &found
+        name: Look for restored Rust libraries
         id: found
-        run: |
-          # The list above leaves our own packages out by name. Should one be stored all the same,
-          # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
-            if [ -d "$package" ]; then
-              mkdir -p "$RUNNER_TEMP/previous-workspace"
-              mv "$package" "$RUNNER_TEMP/previous-workspace/"
-            fi
-          done
-          if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
+        run: node .github/ci-packages.mjs libraries
       - name: Choose a package mirror
         if: runner.os == 'Linux'
         id: apt
@@ -438,9 +429,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets --features ff-worker/heif -- -D warnings
+      # Selecting the desktop package alone changes shared dependency features and rebuilds them.
       - name: Project preview Clippy
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
-        run: node .github/ci-report.mjs run "Project preview Clippy" -- cargo clippy --config .github/ci-profile.toml --locked -p quirehut-desktop --all-targets --features quirehut-desktop/project-preview -- -D warnings
+        run: node .github/ci-report.mjs run "Project preview Clippy" -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets --features ff-worker/heif,quirehut-desktop/project-preview -- -D warnings
       # The standard libraries of the other systems let this machine read the crates written only in Rust for them.
       - name: Standard libraries of the other systems
         run: rustup target add --toolchain 1.101.0 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
@@ -544,8 +536,7 @@ jobs:
         env:
           SETTINGS: ${{ needs.scope.outputs.profile }}
         run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
-      # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
-      # excluding workspace packages that the cache action could mistake for ff-<hash>.
+      # Keep the path list stable. The libraries step separates new workspace packages without changing the cache version.
       # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
       # The action restores the newest entry with the same prefix when the lockfile part of the key changed.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -560,18 +551,7 @@ jobs:
             !target/debug/build/quirehut-desktop
             !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - name: Look for restored Rust libraries
-        id: found
-        run: |
-          # The list above leaves our own packages out by name. Should one be stored all the same,
-          # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
-            if [ -d "$package" ]; then
-              mkdir -p "$RUNNER_TEMP/previous-workspace"
-              mv "$package" "$RUNNER_TEMP/previous-workspace/"
-            fi
-          done
-          if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
+      - *found
       - if: runner.os == 'Linux'
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libheif-dev nasm
       - if: runner.os == 'Windows'
@@ -756,19 +736,7 @@ jobs:
             !target/debug/build/quirehut-desktop
             !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - &found
-        name: Look for restored Rust libraries
-        id: found
-        run: |
-          # The list above leaves our own packages out by name. Should one be stored all the same,
-          # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
-            if [ -d "$package" ]; then
-              mkdir -p "$RUNNER_TEMP/previous-workspace"
-              mv "$package" "$RUNNER_TEMP/previous-workspace/"
-            fi
-          done
-          if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
+      - *found
       - name: Read the nextest archive
         id: nextest
         if: needs.scope.outputs.packages != 'none'
@@ -1034,7 +1002,10 @@ jobs:
       - name: Project preview security tests
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
         run: >-
-          node .github/ci-report.mjs run "Project preview security tests" -- cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::
+          node .github/ci-report.mjs run "Project preview security tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --bin QuireHut --features ff-worker/heif,quirehut-desktop/project-preview browser::
+      - name: Keep workspace outputs out of the Rust cache
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.found.outcome == 'success' && steps.rust.outputs.cache-hit != 'true'
+        run: node .github/ci-packages.mjs libraries
       - *times
       - name: Write summary
         if: always()

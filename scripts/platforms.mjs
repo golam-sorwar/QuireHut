@@ -107,8 +107,10 @@ export function linuxRecipe(workflow = readFileSync(join(root, '.github/workflow
 }
 
 const gib = 1024 ** 3;
-/** Docker as it is now, or why it cannot be used. */
-function dockerTools() {
+// Read the machine once. The result and the container must name the same processor.
+let machine;
+const dockerTools = () => (machine ??= dockerInfo());
+function dockerInfo() {
   const info = read('docker', ['info', '--format', '{{.NCPU}} {{.MemTotal}} {{.OSType}} {{.Architecture}}']).trim();
   if (!info) return { missing: 'start Docker, or install it' };
   const [cpus, memory, os, cpu] = info.split(' ');
@@ -195,7 +197,9 @@ function linux(arch, script, args = [], extra = {}) {
   // Crates that were fetched here need no second download.
   const cache = join(process.env.CARGO_HOME ?? join(homedir(), '.cargo'), 'registry/cache');
   if (existsSync(cache)) mounts.push(`type=bind,source=${cache},target=/crates,readonly`);
-  const fresh = Object.values(volumes).filter((name) => !read('docker', ['volume', 'inspect', name]));
+  const known = execFileSync('docker', ['volume', 'ls', '--quiet', '--filter', 'name=quirehut-'], { cwd: root, encoding: 'utf8' });
+  const existing = new Set(known.split(/\s+/));
+  const fresh = Object.values(volumes).filter((name) => !existing.has(name));
   if (fresh.length) {
     // A new volume belongs to the administrator.
     const at = Object.entries(volumes).filter(([, name]) => fresh.includes(name));
@@ -259,7 +263,11 @@ done
 node scripts/setup.mjs > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
 `;
 const page = 'pnpm --dir apps/desktop install --frozen-lockfile --prefer-offline --reporter=silent';
-const lintLinux = 'cargo clippy --locked --workspace --all-targets --features ff-worker/heif -- -D warnings';
+// The Linux release also compiles the live Browser. Keep both configurations, as in CI.
+const preview = 'ff-worker/heif,quirehut-desktop/project-preview';
+const lintLinux = ['ff-worker/heif', preview]
+  .map((features) => `cargo clippy --locked --workspace --all-targets --features ${features} -- -D warnings`)
+  .join('\n');
 
 const windowsLint = ['clippy', '--locked', '--workspace', '--all-targets', '--target', windows, '--', '-D', 'warnings'];
 /** Cargo for another target. Its results have a folder of their own, so that nothing here waits for it or changes with it. */
@@ -388,7 +396,8 @@ export const systems = {
 };
 for (const system of [systems.linux, systems['linux-amd64']]) {
   system.lint = () => linux(system.arch(), lintLinux);
-  system.test = () => linux(system.arch(), `${page}\nsh scripts/test.sh`);
+  system.test = () =>
+    linux(system.arch(), `${page}\nsh scripts/test.sh\ncargo test --locked --workspace --bin QuireHut --features ${preview} browser::`);
   system.installer = () =>
     linux(
       system.arch(),
@@ -401,7 +410,7 @@ const source = (file) => (existsSync(join(root, file)) ? readFileSync(join(root,
 function conditions(file, text) {
   // A file that `path` chooses for one system is at least named after it.
   const named = /(^|[/_])(windows|linux|mac|macos|unix)(?=_|\/|\.rs$)/.exec(file) ? ['unix'] : [];
-  const inside = [...named, ...text(file).matchAll(/\bcfg(?:_attr)?!?\s*\(([^\n]*)/g)].map((found) =>
+  const inside = [...named, ...text(file).matchAll(/\bcfg(?:_attr)?!?\s*\(([^\];{}]*)/g)].map((found) =>
     typeof found === 'string' ? found : found[1],
   );
   for (let at = file; /\/src\/./.test(at);) {
@@ -409,7 +418,7 @@ function conditions(file, text) {
     const dir = posix.dirname(at);
     const module = name === 'mod' ? posix.basename(dir) : name;
     const outer = name === 'mod' ? posix.dirname(dir) : dir;
-    const declared = new RegExp(`((?:#\\[[^\\n]*\\]\\s*)+)(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+${module}\\s*[;{]`, 'g');
+    const declared = new RegExp(`((?:#\\[[^\\]]*\\]\\s*)+)(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+${module}\\s*[;{]`, 'g');
     const parents = [`${outer}.rs`, ...['mod', 'lib', 'main'].map((n) => `${outer}/${n}.rs`)].filter((p) => p !== at && text(p));
     for (const parent of parents) for (const [, marks] of text(parent).matchAll(declared)) inside.push(marks);
     // Go on with the module around this one, until the crate itself.
@@ -433,7 +442,8 @@ export function systemsOf(files, text = source) {
     if (/^\.github\/ci-linux\.sh$|^scripts\/(linux\.Dockerfile|platforms\.mjs)$/.test(file)) found.add('linux');
     if (!file.endsWith('.rs')) continue;
     const said = conditions(file, text);
-    if (/\bwindows\b|\bunix\b|target_(os|family)/.test(said)) found.add('windows').add('linux');
+    if (/\bwindows\b|\bunix\b|target_(os|family|env)/.test(said)) found.add('windows').add('linux');
+    if (/feature\s*=\s*"project-preview"/.test(said)) found.add('linux');
     if (/target_(arch|pointer_width|feature)/.test(said)) for (const id of Object.keys(systems)) found.add(id);
   }
   return Object.keys(systems).filter((id) => found.has(id));
@@ -478,7 +488,7 @@ export function runTask(task, names, again = false) {
       continue;
     }
     const compiler = read('rustc', ['-vV']);
-    const state = () => createHash('sha256').update(`${filesNow()} ${compiler}`).digest('hex');
+    const state = () => createHash('sha256').update(`${filesNow()} ${compiler} ${system.arch?.() ?? id}`).digest('hex');
     const now = state();
     if (!again && task !== 'installer' && results()[`${task} ${id}`] === now) {
       console.log(`${system.name}: passed before on exactly these files.`);

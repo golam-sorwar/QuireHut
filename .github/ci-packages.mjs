@@ -1,8 +1,9 @@
 // Cargo knows package dependencies. The source also names test fixtures and programs that tests launch.
 // An unreadable workspace asks the caller to run every test.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { dirname, join, posix, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const within = (file, place) => file === place || file.startsWith(`${place}/`);
 
@@ -26,13 +27,14 @@ const quiet = (file) =>
   ) &&
     !within(file, 'apps/desktop/src/bindings'));
 
-// The scope job has the runner's stable toolchain. Metadata reads manifests without fetching or building dependencies.
+// The scope job has the runner's stable toolchain. A local image can have only the numbered compiler.
 // Include optional, build, development and target-specific edges, even for platforms other than the runner.
-function cargoPackages(root) {
-  const args = ['run', 'stable', 'cargo', 'metadata', '--format-version', '1', '--offline', '--locked', '--no-deps'];
+function cargoPackages(root, toolchain = process.env.GITHUB_ACTIONS === 'true' ? 'stable' : undefined) {
+  const command = toolchain ? ['rustup', 'run', toolchain, 'cargo'] : ['cargo'];
+  const [file, ...args] = [...command, 'metadata', '--format-version', '1', '--offline', '--locked', '--no-deps'];
   let metadata;
   try {
-    metadata = JSON.parse(execFileSync('rustup', args, { cwd: root, encoding: 'utf8', stdio: 'pipe', timeout: 15_000 }));
+    metadata = JSON.parse(execFileSync(file, args, { cwd: root, encoding: 'utf8', stdio: 'pipe', timeout: 15_000 }));
   } catch {
     throw new Error('Cargo could not read a manifest or a dependency is not a member.');
   }
@@ -47,6 +49,28 @@ function cargoPackages(root) {
     const paths = dependencies.filter((d) => d.path).map((d) => path(d.path));
     return { dir, name, paths, programs, needs: new Set(), reads: new Set() };
   });
+}
+
+// Changing even a negative cache path invalidates all the libraries. Keep the path list
+// stable and move workspace packages away on both sides of the cache, including new names.
+export function separateLibraries(root, names) {
+  const build = join(root, 'target/debug/build');
+  if (!existsSync(build)) return false;
+  const own = new Set([...names, 'quirehut-desktop', 'web-engine']);
+  let outside;
+  for (const name of readdirSync(build)) {
+    if (!name.startsWith('ff-') && !own.has(name)) continue;
+    outside ??= mkdtempSync(join(root, 'target/workspace-'));
+    renameSync(join(build, name), join(outside, name));
+  }
+  return readdirSync(build).length > 0;
+}
+
+if (process.argv[2] === 'libraries' && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const root = process.cwd();
+  const names = cargoPackages(root, process.env.RUSTUP_TOOLCHAIN).map((p) => p.name);
+  if (!names.length || !process.env.GITHUB_OUTPUT) throw new Error('Cannot identify the workspace packages for CI.');
+  appendFileSync(process.env.GITHUB_OUTPUT, `libraries=${separateLibraries(root, names)}\n`);
 }
 
 export function readWorkspace(root) {
