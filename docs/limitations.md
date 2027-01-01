@@ -19,7 +19,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut |
+| Converting a web page from its address | Open the page in Browser and choose **More → Send to Markdown Studio**, or save it in your usual browser and open the file in QuireHut |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
@@ -172,29 +172,37 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser disabled; turn it on in **Settings → Manage Features**. When you update QuireHut, your saved Browser choice (enabled or disabled) carries over automatically. Disabling it or resetting feature settings keeps saved Browser data, and you can turn it back on anytime. Reset leaves Browser off.
+Browser opens websites on Linux and on a Mac with macOS 14 or later. It is a Preview. It starts off, and a later version can turn it off again if a problem needs it. **On Windows, and on a Mac with macOS 12 or 13, Browser cannot open websites.** It keeps your bookmarks there and opens websites in your default browser.
 
-Interactive **Browse** (live websites and local projects) is not in the installers on any system; it runs only in the Linux preview build. Use your usual browser for sites that need scripts, sign-ins or file downloads.
+**Not possible in Browser yet:**
 
-Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
+- Video calls, and everything else that needs a camera or a microphone.
+- Passkeys on a Mac.
+- Films and series with copy protection, as on most streaming services.
+- Addresses on your own network, such as a router, and addresses made only of numbers.
+- Websites without an encrypted connection.
+- Saved passwords, extensions and blocking advertising.
+- Going on with a download that stopped.
 
-If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
+**Not tried yet:** signing in to a Google account, Macs with Intel processors, macOS 14, screen readers on real websites, and Linux systems other than the one used for the tests. Google and some other services refuse sign-ins in programs they do not know. Use **Open in default browser** for those.
 
-Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
+Thirty well-known websites were opened on Linux and on a Mac with Apple silicon. On each system the first page of 28 showed correctly, without signing in. Some sites ask for proof that you are not a robot. Browser cannot get around that.
 
-Reader may refuse a page with overlapping or unusually large merged cells. Markdown Studio leaves blanks instead of merging cells. Tables with a few unusually wide rows may appear as lists.
+On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your system. The download does not contain them. [How to install them](help.md#try-browser-on-linux-or-windows). Some systems forbid the protection that websites need. Browser then says so and offers your default browser.
 
-Opening an article in Studio does not save it. If Browser warns you when you close the tab or window, choose **Keep open** and save a copy. With **Keep unfinished work** off, save the received document before printing or exporting it.
+**What Browser keeps is shortened for privacy.** A bookmark or a saved tab never holds the part after a question mark. Many pages, such as a video or a search, therefore come back as the start page of their site. A closed tab with such an address cannot be reopened.
 
-Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows and Mac still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in versions 1.3.0 and 1.3.1 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
+Browser never frees the memory of an open website by itself. Put a tab to sleep or close it when your computer gets slow. Text you typed on a page is lost when its tab sleeps.
 
-The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
+Some sites never warn about unsaved changes, so Browser cannot ask. Save your work on the site first. If a page does not answer when you close Browser, it asks whether to close anyway.
 
-In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
+If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Browser leaves damaged lists of tabs, profiles and site choices untouched.
 
-Right-click rewriting supports some plain text fields. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Turning recovery off leaves an earlier Browser copy unchanged. Website fields and sign-ins cannot be recovered. Save important text yourself.
+**Send to Markdown Studio** takes the text of the page, not its look. Merged cells become blank cells, and tables with a few unusually wide rows may appear as lists. Opening a page in Studio does not save it. With **Keep unfinished work** off, save the received document before closing it.
 
-Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately. Local Browser trials can check for updates but cannot install them.
+Right-click rewriting on a website works on Linux only, in plain text boxes. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Text you typed on a website cannot. Save important text yourself.
+
+Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
 
 If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
 

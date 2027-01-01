@@ -20,7 +20,7 @@ Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main
 ::: details What is in the download?
 One installer holds every tool. You can edit a PDF, shrink a photo, compare two spreadsheets or trim a video with it. [See all tools](tools.md) and [what’s new](whats-new.md) in each version.
 
-Browser Reader Mode is available on Linux, Mac and Windows through **Settings → Manage Features**. Your saved enabled or off choice carries over across updates. Writing Assistant still works in Markdown Studio, on this computer.
+Browser is a Preview that opens websites on Linux and on a Mac with macOS 14 or later. It starts off. Turn it on in **Settings → Manage Features**. Writing Assistant works in Markdown Studio without it, on this computer.
 :::
 
 ::: details Will my original file change?

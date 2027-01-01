@@ -182,20 +182,22 @@ If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what
 
 ## Browser preview
 
-These limits apply to [Browser Reader Mode on Linux, Mac and Windows](help.md#browser-and-writing-assistant). Interactive browsing remains limited to the Linux preview build.
+These limits apply to [Browser](help.md#browser-and-writing-assistant) on Linux and on a Mac with macOS 14 or later.
 
-Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
+| What | Limit |
+| --- | --- |
+| Profiles | 8, each with a name of up to 32 characters |
+| Downloads at the same time | 10 in all tabs together |
+| Downloads in the list | The last 100 |
+| Tabs offered next time | 32 |
+| Closed tabs to reopen | 20, until Browser closes |
+| History of this session | The last 100 addresses |
+| A page sent to Markdown Studio | About 8 million characters of its source, and the same for the finished text |
+| A selection to rewrite | 16,384 characters. Some characters count twice |
+| A draft kept for recovery | About one million characters |
 
-Reader stops if merged cells overlap or if lining up a group of rows would take more than eight times its original number of cells. Try your usual browser instead. If padding short rows to the full table width would exceed the same limit for the whole table, Reader sends it to Markdown Studio as a list.
+There is no limit on open tabs, but each open website uses memory. A download has no size limit of its own. Your drive needs room for the whole file.
 
-Browser can keep up to 8,388,608 bytes of sent article text across tabs for retries. If you reach the limit, save those articles in Studio and close their Browser tabs before sending more.
+If a page is too large for Markdown Studio, Browser says so and sends nothing. Select the part you need and copy it instead. Longer drafts cannot be recovered; copy important text before closing. Recovery does not include text you typed on a website.
 
-The Linux preview is not in the installers. It accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.
-
-The Linux preview handles one download at a time per interactive tab. Finish or cancel it before starting another in that tab. The link must return an attachment within 30 seconds of the click. This protects against stale requests. The transfer itself has no countdown.
-
-**Offer open tabs next time** keeps up to 32 tabs.
-
-Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the Browser draft.
-
-With **Keep unfinished work** on, Browser can retain one draft of up to 1,048,576 bytes. Longer drafts cannot be recovered; copy important text before closing. Recovery does not include website fields or sign-ins.
+On Linux, a local project needs an address with a port of 1024 or higher. Some ports are reserved for private services.
