@@ -83,7 +83,7 @@ mod guard {
     };
     use tauri::Url;
     use tokio::{
-        io::{copy_bidirectional_with_sizes, AsyncRead, AsyncWrite, ReadBuf},
+        io::{copy_bidirectional_with_sizes, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
         net::TcpStream,
         sync::{Notify, OwnedSemaphorePermit, Semaphore},
         task::{spawn_blocking, JoinSet},
@@ -119,6 +119,12 @@ mod guard {
     const BUFFER: usize = 8 * 1024;
     const HEAD_BYTES: usize = 64 * 1024;
     const REASONS: usize = 32;
+    /// The first byte of SOCKS 5, its answer for a place that is not allowed, and its way in with a password.
+    const SOCKS: u8 = 5;
+    const NOT_ALLOWED: u8 = 2;
+    const PASSWORD: u8 = 2;
+    /// The first byte of an encrypted connection.
+    const TLS: u8 = 22;
 
     /// The system looks a name up on a thread of its own. This is the number of those for all guards together.
     static LOOKUPS: Semaphore = Semaphore::const_new(32);
@@ -213,15 +219,10 @@ mod guard {
     }
 
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
-    pub fn install_auth(
-        view: &WebView,
-        port: u16,
-        password: &str,
-        site: impl Fn(&WebView, &AuthenticationRequest) + 'static,
-    ) {
+    pub fn install_auth(view: &WebView, port: u16, password: &str) {
         let port = u32::from(port);
         let password = password.to_owned();
-        view.connect_authenticate(move |view, r| {
+        view.connect_authenticate(move |_, r| {
             if r.is_for_proxy()
                 && !r.is_retry()
                 && r.scheme() == AuthenticationScheme::HttpBasic
@@ -230,11 +231,8 @@ mod guard {
                 && r.realm().as_deref() == Some("qh-session")
             {
                 answer(r, "tab", &password);
-            } else if r.is_for_proxy() {
-                // Only the guard of this view is a proxy here. Nobody is ever asked for the password of one.
-                r.cancel();
             } else {
-                site(view, r);
+                r.cancel();
             }
             true
         });
@@ -321,17 +319,18 @@ mod guard {
 
         #[cfg(target_os = "linux")]
         pub fn address(&self) -> String {
-            format!("http://{}", self.address)
+            // The characters of base64 that mean something else in an address.
+            let password = self
+                .password
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D");
+            format!("socks5://tab:{password}@{}", self.address)
         }
 
         #[cfg(test)]
         pub(crate) fn credentials(&self) -> (&str, &str) {
             ("tab", &self.password)
-        }
-
-        #[cfg(target_os = "linux")]
-        pub fn install_auth(&self, view: &WebView, site: impl Fn(&WebView, &AuthenticationRequest) + 'static) {
-            install_auth(view, self.address.port(), &self.password, site);
         }
     }
 
@@ -595,6 +594,15 @@ mod guard {
         {
             return Err(Denied::Malformed);
         }
+        Ok(Target {
+            name: website(name)?,
+            port,
+            tunnel,
+        })
+    }
+
+    /// The name of a website in its only accepted spelling.
+    fn website(name: &str) -> Result<String, Denied> {
         let url = Url::parse(&format!("http://{name}/")).map_err(|_| Denied::Malformed)?;
         let host = url.host_str().ok_or(Denied::Malformed)?;
         if let Some(problem) = host_problem(&url) {
@@ -607,11 +615,7 @@ mod guard {
         {
             return Err(Denied::Malformed);
         }
-        Ok(Target {
-            name: host.to_owned(),
-            port,
-            tunnel,
-        })
+        Ok(host.to_owned())
     }
 
     async fn connect(name: String, port: u16, own: Arc<Semaphore>) -> Result<TcpStream, Failure> {
@@ -721,10 +725,102 @@ mod guard {
             close: Notify::new(),
             held: Mutex::new(vec![entry]),
         });
+        let talk = async {
+            let mut first = [0];
+            match timeout(HANDSHAKE, stream.peek(&mut first)).await {
+                Ok(Ok(1)) if first[0] == SOCKS => drop(relay(stream, &shared, &pulse, dial).await),
+                Ok(Ok(1)) => exchange(stream, &shared, &pulse, dial).await,
+                _ => (),
+            }
+        };
         tokio::select! {
-            () = exchange(stream, &shared, &pulse, dial) => (),
+            () = talk => (),
             () = shared.watch(&pulse) => (),
         }
+    }
+
+    /// WebKitGTK comes in as SOCKS 5 (RFC 1928 and 1929), where the password goes first and only once. With HTTP
+    /// every page could spoil it for its whole profile: libsoup answers the guard with the name and password of an
+    /// address such as `https://name:word@host/`, and never asks again once such a question was cancelled.
+    async fn relay<F, D>(mut engine: TcpStream, shared: &Shared, pulse: &Arc<Pulse>, dial: F) -> io::Result<()>
+    where
+        F: Fn(String, u16) -> D,
+        D: Future<Output = Result<TcpStream, Failure>>,
+    {
+        let _ = engine.set_nodelay(true);
+        let (name, port) = timeout(HANDSHAKE, greet(&mut engine, &shared.key)).await??;
+        let plain = shared.unencrypted.load(Relaxed);
+        let opened = match website(&name) {
+            Ok(name) if port == 80 && !plain => Err(shared.refuse(&name, Failure::NoSecureConnection)),
+            Ok(name) if port != 0 => {
+                let target = Target {
+                    name,
+                    port,
+                    tunnel: true,
+                };
+                shared
+                    .open(&target, pulse, dial)
+                    .await
+                    .map(|remote| (target.name, remote))
+            }
+            Err(Denied::Host(name, reason)) => Err(shared.refuse(&name, reason)),
+            _ => Err(StatusCode::FORBIDDEN),
+        };
+        let done = if opened.is_ok() { 0 } else { NOT_ALLOWED };
+        engine.write_all(&[SOCKS, done, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        let Ok((name, stream)) = opened else {
+            return Ok(());
+        };
+        let _ = stream.set_nodelay(true);
+        pulse.beat();
+        let mut first = [0];
+        if engine.peek(&mut first).await? == 0 {
+            return Ok(());
+        }
+        // Other ports carry both kinds, and only the first byte tells them apart.
+        if first[0] != TLS && !plain {
+            shared.refuse(&name, Failure::NoSecureConnection);
+            return Ok(());
+        }
+        let pulse = pulse.clone();
+        let mut remote = Watched { stream, pulse };
+        copy_bidirectional_with_sizes(&mut engine, &mut remote, BUFFER, BUFFER).await?;
+        Ok(())
+    }
+
+    /// Checks the password before anything else and returns the name and the port that the engine asks for.
+    async fn greet(engine: &mut TcpStream, key: &str) -> io::Result<(String, u16)> {
+        async fn text(engine: &mut TcpStream) -> io::Result<String> {
+            let mut text = vec![0; engine.read_u8().await?.into()];
+            engine.read_exact(&mut text).await?;
+            String::from_utf8(text).map_err(|_| ErrorKind::InvalidData.into())
+        }
+        let refused = || io::Error::from(ErrorKind::PermissionDenied);
+        let mut ways = [0; 2];
+        engine.read_exact(&mut ways).await?;
+        let mut offered = vec![0; ways[1].into()];
+        engine.read_exact(&mut offered).await?;
+        if !offered.contains(&PASSWORD) {
+            engine.write_all(&[SOCKS, 0xff]).await?;
+            return Err(refused());
+        }
+        engine.write_all(&[SOCKS, PASSWORD]).await?;
+        let version = engine.read_u8().await?;
+        let (user, password) = (text(engine).await?, text(engine).await?);
+        if version != 1 || user != "tab" || authorization(&password) != key {
+            engine.write_all(&[1, 1]).await?;
+            return Err(refused());
+        }
+        engine.write_all(&[1, 0]).await?;
+        let mut wish = [0; 4];
+        engine.read_exact(&mut wish).await?;
+        let name = match wish {
+            [SOCKS, 1, 0, 1] => Ipv4Addr::from(engine.read_u32().await?).to_string(),
+            [SOCKS, 1, 0, 3] => text(engine).await?,
+            [SOCKS, 1, 0, 4] => format!("[{}]", Ipv6Addr::from(engine.read_u128().await?)),
+            _ => return Err(refused()),
+        };
+        Ok((name, engine.read_u16().await?))
     }
 
     /// One request for each connection of the engine, so that no answer can end up at another host.
@@ -949,6 +1045,68 @@ mod guard {
             let right = format!("Proxy-Authorization: {}\r\n", authorization(&proxy.password));
             assert!(send(&proxy, "GET", &right).1.starts_with("HTTP/1.1 403"));
             assert!(send(&proxy, "CONNECT", &right).1.starts_with("HTTP/1.1 502"));
+        }
+
+        /// Signs in the way WebKitGTK does and returns the answers to the password and to the wish.
+        fn socks(proxy: &PublicProxy, password: &str, name: &str, port: u16) -> (Socket, [u8; 2], Option<u8>) {
+            let mut client = Socket::connect_timeout(&proxy.address, WAIT).unwrap();
+            client.set_read_timeout(Some(WAIT)).unwrap();
+            client.write_all(&[5, 2, 0, 2]).unwrap();
+            let mut answer = [0; 2];
+            client.read_exact(&mut answer).unwrap();
+            assert_eq!(answer, [5, 2], "never without a password");
+            let text = |text: &str| [&[text.len() as u8], text.as_bytes()].concat();
+            client
+                .write_all(&[vec![1], text("tab"), text(password)].concat())
+                .unwrap();
+            client.read_exact(&mut answer).unwrap();
+            if answer != [1, 0] {
+                return (client, answer, None);
+            }
+            client
+                .write_all(&[vec![5, 1, 0, 3], text(name), port.to_be_bytes().to_vec()].concat())
+                .unwrap();
+            let mut reply = [0; 10];
+            client.read_exact(&mut reply).unwrap();
+            (client, answer, Some(reply[1]))
+        }
+
+        #[test]
+        fn socks_opens_only_encrypted_connections_to_websites_for_the_right_password() {
+            let sink = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let addr = sink.local_addr().unwrap();
+            let proxy = PublicProxy::listen(move |name, port| async move {
+                assert_eq!((name.as_str(), port), ("docs.example.org", 443), "dialled");
+                TcpStream::connect(addr).await.map_err(|_| Failure::Other)
+            })
+            .unwrap();
+            let password = proxy.password.clone();
+            assert_eq!(socks(&proxy, "wrong", "docs.example.org", 443).1, [1, 1]);
+            for (name, port) in [
+                ("127.0.0.1", 443),
+                ("localhost", 443),
+                ("docs.example.org", 0),
+                ("docs.example.org", 80),
+                ("user@docs.example.org", 443),
+            ] {
+                let (mut client, _, reply) = socks(&proxy, &password, name, port);
+                assert_eq!(reply, Some(NOT_ALLOWED), "{name}:{port}");
+                assert_eq!(client.read(&mut [0]).unwrap(), 0);
+            }
+            for (sent, passes) in [([TLS, 3, 1, 0], true), (*b"GET ", false)] {
+                let (mut client, _, reply) = socks(&proxy, &password, "docs.example.org", 443);
+                assert_eq!(reply, Some(0));
+                let (upstream, _) = sink.accept().unwrap();
+                upstream.set_read_timeout(Some(WAIT)).unwrap();
+                client.write_all(&sent).unwrap();
+                let mut bytes = Vec::new();
+                upstream.take(4).read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, if passes { &sent[..] } else { &[] });
+                if !passes {
+                    let url = "https://docs.example.org/".parse().unwrap();
+                    assert_eq!(proxy.failure(&url), Some(Failure::NoSecureConnection));
+                }
+            }
         }
 
         #[test]
