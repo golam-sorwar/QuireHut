@@ -2,7 +2,7 @@ name: Documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/site.yml', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'scripts/readme-card.mjs', '.github/workflows/site.yml', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:

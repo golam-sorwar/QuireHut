@@ -116,7 +116,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
   <a href="https://quirehut.golamsorwar.com/start.html#install-on-linux"><img src="docs/screenshots/readme/linux.svg" alt="Install on Linux" width="32%"></a>
 </p>
 
-<p><a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://raw.githubusercontent.com/golam-sorwar/QuireHut/readme-card/card.svg" alt="The latest version and its date" width="100%"></a></p>
+<p><a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://quirehut.golamsorwar.com/card.svg" alt="The latest version and its date" width="100%"></a></p>
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 

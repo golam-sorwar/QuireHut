@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Draws the release card of the README and counts installer downloads.
+// The website draws it again in every build, and publishing a version starts one.
 // Usage: node scripts/readme-card.mjs <folder>, with GH_TOKEN set for a higher limit.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -102,17 +103,11 @@ async function main(folder) {
   const latest = await api('releases/latest');
   const count = countInstallers(releases);
   mkdirSync(folder, { recursive: true });
-  const history = join(folder, 'history.json');
-  const days = existsSync(history) ? JSON.parse(readFileSync(history, 'utf8')) : {};
-  days[new Date().toISOString().slice(0, 10)] = count;
-  writeFileSync(history, JSON.stringify(days, null, 1) + '\n');
   writeFileSync(
     join(folder, 'card.svg'),
     drawCard({ version: latest.tag_name.replace(/^v/, ''), date: latest.published_at, count }),
   );
-  const badge = { schemaVersion: 1, label: 'installer downloads', message: number(count.total), color: '0D5C36' };
-  writeFileSync(join(folder, 'downloads.json'), JSON.stringify(badge) + '\n');
   console.log(count);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv[2] ?? 'readme-card');
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv[2] ?? '.');
