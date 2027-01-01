@@ -112,7 +112,7 @@ test('a failed or oversized probe is refused even when it prints a passing repor
 });
 
 test('a disk image that is still in use is ejected a moment later, and other failures stop at once', () => {
-  const tries = (refusals, status) => {
+  const tries = (refusals, status, attached = true) => {
     const seen = [];
     const call = (...asked) => {
       seen.push(asked);
@@ -120,14 +120,22 @@ test('a disk image that is still in use is ejected a moment later, and other fai
     };
     let failed = false;
     try {
-      detach('/volume', call, () => {});
+      detach('/volume', call, () => {}, '/dev/disk5', () => attached);
     } catch {
       failed = true;
     }
     assert.deepEqual(seen[0], ['hdiutil', ['detach', '/volume']]);
+    // The first try can take the volume away and still leave the disk.
+    for (const again of seen.slice(1)) assert.deepEqual(again, ['hdiutil', ['detach', '/dev/disk5']]);
     return [seen.length, failed];
   };
   assert.deepEqual(tries(2, 16), [3, false]);
   assert.deepEqual(tries(99, 16), [13, true]);
   assert.deepEqual(tries(99, 1), [1, true]);
+  assert.deepEqual(tries(99, 16, false), [1, false]);
+  // Without the name of the disk, a missing folder is no proof that it was ejected.
+  const refuse = () => {
+    throw Object.assign(new Error('refused'), { status: 1 });
+  };
+  assert.throws(() => detach('/volume', refuse, () => {}, '/volume', () => false), { status: 1 });
 });

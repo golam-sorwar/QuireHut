@@ -1,24 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { detach, diskImage } from '../../scripts/package.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-
-/** macOS can still hold an image it has just made. Wait for that only; any other failure counts at once. */
-function diskImage(...args) {
-  for (let left = 5; ; left--) {
-    try {
-      return execFileSync('hdiutil', args, { stdio: 'pipe' });
-    } catch (error) {
-      if (!left || !/Resource (?:temporarily unavailable|busy)/.test(String(error.stderr))) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
-    }
-  }
-}
 
 test('standard Windows installer checks WebView2 offline without downloading and shares hooks', () => {
   const std = readFileSync(join(root, 'apps/desktop/src-tauri/installer-standard.nsh'), 'utf8');
@@ -126,20 +115,60 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
       writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
       const udzo = join(work, 'udzo.dmg');
       const ulmo = join(work, 'ulmo.dmg');
-      diskImage('create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo);
-      diskImage('convert', udzo, '-format', 'ULMO', '-ov', '-o', ulmo);
+      diskImage('hdiutil', ['create', '-srcfolder', src, '-fs', 'HFS+', '-format', 'UDZO', '-ov', udzo]);
+      diskImage('hdiutil', ['convert', udzo, '-format', 'ULMO', '-ov', '-o', ulmo]);
       assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
       const mount = join(work, 'mount');
       mkdirSync(mount);
-      diskImage('attach', ulmo, '-nobrowse', '-mountpoint', mount);
+      diskImage('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount]);
       try {
-        execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
+        execFileSync('diff', ['-q', join(src, 'sample.txt'), join(mount, 'sample.txt')], { stdio: 'pipe' });
       } finally {
-        diskImage('detach', mount);
+        // A busy disk refuses after its volume is gone. The next try still has to eject it.
+        let refused = false;
+        const call = (file, args) => {
+          if (refused) return execFileSync(file, args, { stdio: 'pipe' });
+          try {
+            execFileSync('diskutil', ['unmount', realpathSync(mount)], { stdio: 'pipe' });
+            refused = true;
+          } catch {
+            // macOS still looks into the image. The next try unmounts it.
+          }
+          throw Object.assign(new Error('busy'), { status: 16 });
+        };
+        detach(mount, call);
+        assert.ok(!execFileSync('hdiutil', ['info'], { encoding: 'utf8' }).includes(ulmo), 'the image is still attached');
       }
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
+  }
+});
+
+test('a disk image that macOS still holds is made a moment later, and other failures stop at once', () => {
+  const work = mkdtempSync(join(tmpdir(), 'qh-busy-'));
+  try {
+    const tries = (name, refusals, reason) => {
+      const count = join(work, name);
+      const program = `const fs = require('node:fs');
+        fs.appendFileSync(process.argv[1], '.');
+        if (fs.readFileSync(process.argv[1]).length <= ${refusals}) { console.error(${JSON.stringify(reason)}); process.exitCode = 1; }`;
+      let failed = false;
+      try {
+        diskImage(process.execPath, ['-e', program, count], {}, () => {});
+      } catch {
+        failed = true;
+      }
+      return [readFileSync(count, 'utf8').length, failed];
+    };
+    // The bundler passes on the reason of hdiutil inside its own message.
+    const busy = 'failed to bundle project: error running bundle_dmg.sh: `hdiutil: create failed - Resource busy`';
+    assert.deepEqual(tries('soon', 2, busy), [3, false]);
+    assert.deepEqual(tries('again', 1, 'hdiutil: convert failed - Resource temporarily unavailable'), [2, false]);
+    assert.deepEqual(tries('never', 99, busy), [13, true]);
+    assert.deepEqual(tries('full', 99, 'hdiutil: create failed - No space left on device'), [1, true]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
 

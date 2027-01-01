@@ -7,9 +7,10 @@
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { duplicateLibraries } from './size-guard.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -33,16 +34,59 @@ const built = join(root, trial ? 'target/trial/release' : 'target/release');
 const product = trial ? 'QuireHut Trial' : 'QuireHut';
 // Without a shell, which would read the spaces and signs in the name of a folder as its own.
 const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Starts a program that makes or opens a disk image. macOS can still look into files that were just written, and then
+ * they are busy for a moment. Waits for that only. Any other failure counts at once.
+ */
+export function diskImage(file, args, options = {}, pause = wait) {
+  for (let left = 12; ; left--) {
+    const { error, status, stderr } = spawnSync(file, args, {
+      cwd: root,
+      stdio: ['pipe', 'inherit', 'pipe'],
+      encoding: 'utf8',
+      maxBuffer: Infinity,
+      ...options,
+    });
+    if (error) throw error;
+    process.stderr.write(stderr);
+    if (status === 0) return;
+    if (!left || !/Resource (?:temporarily unavailable|busy)/.test(stderr)) throw new Error(`${file} ${args[0]} failed.`);
+    pause(5000);
+  }
+}
+
+/** The disk of a mounted HFS+ image, such as /dev/disk5 for the volume /dev/disk5s1. The folder when nobody knows. */
+function diskOf(mount) {
+  try {
+    return /^(\/dev\/disk\d+)(?:s\d+)*\s/m.exec(execFileSync('df', ['-P', mount], { encoding: 'utf8' }))[1];
+  } catch {
+    return mount;
+  }
+}
 
 /** Ejects a disk image. macOS can look into a new one for a moment and refuses until it is done. */
-export function detach(mount, call = run, pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
-  for (let left = 12; ; left--) {
+export function detach(
+  mount,
+  call = run,
+  pause = wait,
+  disk = diskOf(mount),
+  attached = existsSync,
+) {
+  // A missing folder alone proves nothing about the disk.
+  const gone = () => disk !== mount && !attached(disk);
+  for (let left = 12, at = mount; ; left--) {
     try {
-      return call('hdiutil', ['detach', mount]);
+      return call('hdiutil', ['detach', at]);
     } catch (error) {
+      if (gone()) return;
       // Another reason stays the same, however often it is tried. Never forced, because changes could be lost.
       if (error.status !== 16 || !left) throw error;
       pause(5000);
+      // A refused disk can have lost its volume already, and then the folder leads nowhere.
+      if (gone()) return;
+      at = disk;
     }
   }
 }
@@ -112,7 +156,7 @@ if (import.meta.main) {
     process.env.APPLE_SIGNING_IDENTITY = '-';
   const node = (...args) => run(process.execPath, args);
   // The program itself, as Windows can only start the shims of pnpm through a shell.
-  const tauri = (...args) => run(process.execPath, [join(app, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], app);
+  const tauri = join(app, 'node_modules/@tauri-apps/cli/tauri.js');
   const triple = /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1];
   const exe = platform === 'win32' ? '.exe' : '';
 
@@ -199,15 +243,18 @@ if (import.meta.main) {
   // The release check drives the installed worker. The harness stays outside the bundle.
   if (process.env.CI) packages.push('-p', 'ff-harness');
   const features = heif ? ['--features', 'ff-worker/heif'] : [];
-  tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
+  run(process.execPath, [tauri, 'build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features], app);
   for (const name of ['quirehut-worker', 'quirehut-cli']) {
     copyFileSync(join(built, name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
   }
 
   function bundleApp(name, options, formats) {
     checkBrowserBuild(join(built, `QuireHut${exe}`));
-    const bundle = () => tauri('bundle', '--config', config(name, options), '--bundles', formats);
-    if (platform === 'darwin' && formats.includes('dmg') && root.includes(' ')) withoutSpaces(bundle);
+    const args = [tauri, 'bundle', '--config', config(name, options), '--bundles', formats];
+    const image = platform === 'darwin' && formats.includes('dmg');
+    // Only for a Mac. Elsewhere Tauri writes the kind of package into the program, and a failure would leave it there.
+    const bundle = () => (image ? diskImage(process.execPath, args, { cwd: app }) : run(process.execPath, args, app));
+    if (image && root.includes(' ')) withoutSpaces(bundle);
     else bundle();
   }
 
@@ -301,7 +348,7 @@ function trialImage(appBundle) {
   mkdirSync(dir, { recursive: true });
   const work = mkdtempSync(join(dir, '.trial-'));
   run('cp', ['-cR', appBundle, work]);
-  run('hdiutil', ['create', '-quiet', '-ov', '-volname', product, '-srcfolder', work, '-format', 'ULFO', join(dir, `${product}.dmg`)]);
+  diskImage('hdiutil', ['create', '-ov', '-volname', product, '-srcfolder', work, '-fs', 'HFS+', '-format', 'ULFO', join(dir, `${product}.dmg`)]);
   rmSync(work, { recursive: true });
 }
 
@@ -320,10 +367,9 @@ function updateImage(appBundle, identity) {
   const verifyMount = join(mounts, 'verify');
   const result = join(work, 'signed.dmg');
   mkdirSync(mount);
-  execFileSync('hdiutil', ['attach', image, '-nobrowse', '-shadow', shadow, '-mountpoint', mount], {
+  diskImage('hdiutil', ['attach', image, '-nobrowse', '-shadow', shadow, '-mountpoint', mount], {
     input: 'Y\n',
     env: { ...process.env, PAGER: 'cat' },
-    stdio: ['pipe', 'inherit', 'inherit'],
   });
   try {
     const installed = join(mount, `${product}.app`);
@@ -336,12 +382,11 @@ function updateImage(appBundle, identity) {
     detach(mount);
   }
   // ULMO (LZMA) is native since macOS 10.15 (supported on macOS 12+) and shrinks the image noticeably.
-  run('hdiutil', ['convert', '-shadow', shadow, '-format', 'ULMO', '-o', result, image]);
+  diskImage('hdiutil', ['convert', '-shadow', shadow, '-format', 'ULMO', '-ov', '-o', result, image]);
   mkdirSync(verifyMount);
-  execFileSync('hdiutil', ['attach', result, '-nobrowse', '-mountpoint', verifyMount], {
+  diskImage('hdiutil', ['attach', result, '-nobrowse', '-mountpoint', verifyMount], {
     input: 'Y\n',
     env: { ...process.env, PAGER: 'cat' },
-    stdio: ['pipe', 'inherit', 'inherit'],
   });
   try {
     run('diff', ['-qr', appBundle, join(verifyMount, `${product}.app`)]);
