@@ -344,7 +344,7 @@ const iconMask = computed(() => {
             />
           </g>
 
-          <!-- Safety Net: recovery flow along the circular arrow shaft + arrowhead pulse + 3 tilted document lines -->
+          <!-- Recovery: recovery flow along the circular arrow shaft + arrowhead pulse + 3 tilted document lines -->
           <g v-else class="in-safety">
             <path
               class="sf-arrow"
@@ -653,7 +653,7 @@ button.fact:hover {
   animation: in-orbit-rev 6.2s linear infinite;
 }
 
-/* Safety Net: recovery light flowing counter-clockwise into the arrowhead + 3 restored document lines */
+/* Recovery: recovery light flowing counter-clockwise into the arrowhead + 3 restored document lines */
 .sf-arrow {
   stroke-dasharray: 28 72;
   opacity: 0.66;

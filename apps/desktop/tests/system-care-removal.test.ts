@@ -73,6 +73,20 @@ describe('Review uninstall', () => {
     expect(wrapper.find('[data-testid=sc-leftovers]').exists()).toBe(true);
     expect(call.mock.calls.filter(([name]) => name === 'careAppRemove')).toHaveLength(1);
   });
+  it('names the other files of the app before the decision, and that they stay', async () => {
+    const group = { id: 'one', category: 'Settings', name: 'com.example.Studio', bytes: 2048, partial: false, selected: false };
+    call
+      .mockResolvedValueOnce({ ...match, related: true })
+      .mockResolvedValueOnce({ plan: 'p', appName: props.name, reset: true, copy: false, groups: [group], kept: [] });
+    const wrapper = mount(RemovalReview, { props });
+    await wrapper.get(byId('review')).trigger('click');
+    await flushPromises();
+    const others = wrapper.get(byId('others'));
+    expect(others.text()).toContain('Its other files stay');
+    expect(others.text()).toContain('Settings');
+    expect(others.find('input, button').exists()).toBe(false);
+    expect(call).not.toHaveBeenCalledWith('careAppTrashRelated', expect.anything());
+  });
   it('reveals only the reviewed app via an opaque folder token when available', async () => {
     call.mockResolvedValueOnce({ ...match, method: 'manual' });
     const wrapper = mount(RemovalReview, { props: { ...props, revealToken: 'demo-capability' } });

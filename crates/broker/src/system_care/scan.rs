@@ -22,6 +22,10 @@ pub(crate) struct CareScanProgress {
     skipped: usize,
     logical: u64,
     paused: bool,
+    /// Other reviews are reading, and this one goes on by itself after them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    waiting: Option<bool>,
 }
 
 #[derive(Default)]
@@ -38,6 +42,7 @@ impl Scan {
             skipped: total.skipped + row.skipped,
             logical: total.logical,
             paused: false,
+            waiting: None,
         };
     }
 
@@ -59,12 +64,17 @@ impl Scan {
 
 impl Reviews {
     pub fn progress(&self, id: &str, paused: Option<bool>) -> Option<CareScanProgress> {
-        let scan = self.state().running.get(id)?.scan.clone();
+        let (scan, waits) = {
+            let state = self.state();
+            let task = state.running.get(id)?;
+            (task.scan.clone(), task.waits.is_some())
+        };
         if let Some(value) = paused {
             scan.pause.store(value, Relaxed);
         }
         let mut reading = scan.reading.lock().unwrap_or_else(|e| e.into_inner()).clone();
         reading.paused = scan.pause.load(Relaxed);
+        reading.waiting = waits.then_some(true);
         Some(reading)
     }
 
@@ -340,6 +350,49 @@ mod tests {
         assert!(reviews.reference(&nested.grant, true).is_err());
         assert!(reviews.enter(&parent.grant, token).is_err());
         assert!(!reviews.is_reference(&child.join("second")));
+    }
+
+    #[test]
+    fn a_fifth_review_waits_in_line_and_says_so_until_stop_or_its_turn() {
+        let reviews = Reviews::default();
+        for id in ["a", "b", "c", "d"] {
+            reviews.begin(id, None).unwrap();
+        }
+        let waits = |id: &str| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while reviews.progress(id, None).and_then(|p| p.waiting) != Some(true) {
+                assert!(Instant::now() < until, "{id} never waited");
+                std::thread::yield_now();
+            }
+        };
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            let run = |id: &'static str| {
+                let (reviews, order) = (&reviews, &order);
+                scope.spawn(move || {
+                    reviews.task(id, None, |_, _| {
+                        order.lock().unwrap().push(id);
+                        Ok(())
+                    })
+                })
+            };
+            let stopped = run("stopped");
+            waits("stopped");
+            let second = run("second");
+            waits("second");
+            let third = run("third");
+            waits("third");
+            reviews.cancel("stopped");
+            assert!(matches!(stopped.join().unwrap(), Err(FfError::Cancelled)));
+            assert!(order.lock().unwrap().is_empty());
+            drop(super::super::Turn {
+                reviews: &reviews,
+                id: "a",
+            });
+            assert!(second.join().unwrap().is_ok() && third.join().unwrap().is_ok());
+        });
+        assert_eq!(*order.lock().unwrap(), ["second", "third"]);
+        assert_eq!(reviews.state().running.len(), 3);
     }
 
     #[test]

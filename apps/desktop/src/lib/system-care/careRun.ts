@@ -18,16 +18,19 @@ import {
   type PlanKind,
   type Observations,
 } from './check';
-import { needsTypedDelete } from './cleanup/impact';
+import { appsToClose, needsStatement, needsTypedDelete, onlyTrash } from './cleanup/impact';
+import type { Left, Measured } from './receipt';
 import { useIdle } from './cleanup/idle';
 import { freshness } from './maintenance/model';
+import { useWaiting } from './review';
 
-type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'confirm' | 'moving' | 'finished' | 'expired';
+type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'moving' | 'finished';
+/** Scans that the broker can cancel. They read many files, so they wait while QuireHut is busy. */
+const scans = ['cleanup', 'privacy', 'folders'];
 interface Part {
   kind: PlanKind;
   batch: string;
   items: CareItem[];
-  report?: CareResult;
   pending: 'move' | 'restore' | 'discard' | 'trash' | null;
   moved: CareItem[];
   failed: CareItem[];
@@ -35,6 +38,12 @@ interface Part {
   restored: CareItem[];
   discarded: CareItem[];
   trashed: CareItem[];
+  /** Why an item was not changed, by its identifier. */
+  left: Map<string, Left>;
+  /** When the automatic release may delete what rebuilds itself. Decided at the move, not by the setting of today. */
+  expires?: number;
+  /** Moved by this run, and then put back, deleted or sent to the Trash somewhere else, such as in Recovery. */
+  gone: CareItem[];
 }
 export function useCareRun(context: () => SystemCareContext, request: (event: SystemCareRequest) => void) {
   const stage = ref<Stage>('welcome');
@@ -48,8 +57,9 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const rows = computed(() => eligibleRows(data.value, settings.careIgnored));
   const chosen = computed(() => new Set(keys.value));
   const selection = computed(() => rows.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
-  /** An open program such as Node is asked about on its own, so nothing has to be closed for it. */
-  const needsClosed = computed(() => selection.value.some((row) => !row.item.open));
+  /** Only the person can say that these are closed. The broker refuses or asks about the others itself. */
+  const toClose = computed(() => appsToClose(selection.value));
+  const needsClosed = computed(() => toClose.value.length > 0);
   const idle = useIdle();
   const amount = computed(() => total(selection.value.map((r) => r.item)));
   const finished = computed(() =>
@@ -69,6 +79,16 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const pending = computed(() => parts.value.some((p) => p.pending !== null));
   const held = computed(() => recoveryTotal(data.value.recovery));
   const message = ref('');
+  /** Free space around the last change, as the broker read it. Never a sum of file sizes. */
+  const space = shallowRef<Measured>();
+  /** The check chose nothing, although it found files. */
+  const unsuggested = ref(false);
+  const waiting = ref(false);
+  /** The scan that starts last, so it is the one that waits while other rooms read. */
+  const lastScan = ref('');
+  const inLine = useWaiting(lastScan);
+  let resume: (() => void) | undefined;
+  let interruptions = 0;
   let version = 0;
   let timeout: ReturnType<typeof setTimeout>;
   const aged = ref(false);
@@ -80,58 +100,82 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const dismiss = (plan?: CarePlan | null) => {
     if (plan?.plan && plan.items.length) void call('careDismiss', { plan: plan.plan }).catch(() => {});
   };
+  function cancelScans() {
+    for (const id of activeIds) void call('cancelSystemCare', { id }).catch(() => {});
+    activeIds = [];
+  }
   function release() {
     version++;
     clearTimeout(timeout);
-    for (const id of activeIds) void call('cancelSystemCare', { id }).catch(() => {});
-    activeIds = [];
+    cancelScans();
+    resume?.();
+    resume = undefined;
     for (const kind of kinds) dismiss(data.value[kind]);
     aged.value = false;
     data.value = {};
     keys.value = [];
     confirmed.value = false;
+    unsuggested.value = false;
   }
   function leave(next: Stage = 'welcome') {
     if (pending.value || stage.value === 'moving') return;
     release();
     parts.value = [];
     message.value = '';
+    space.value = undefined;
     stage.value = next;
     request({ type: 'checked' });
   }
   function expired() {
     return Date.now() < checked.value || Date.now() - checked.value >= freshness;
   }
-  function valid() {
+  let stated = 0;
+  watch(confirmed, () => (stated = Date.now()), { flush: 'sync' });
+  /** A reading and a statement about closed apps both grow old. */
+  function age() {
     if (expired()) aged.value = true;
+    if (confirmed.value && Date.now() - stated >= freshness) confirmed.value = false;
+  }
+  function valid() {
+    age();
     return context().visible && !context().busy && !savingSettings.value;
   }
   function review() {
-    if (!valid() || !['results', 'review'].includes(stage.value) || !selection.value.length) return;
-    confirmed.value = false;
-    stage.value = 'confirm';
+    if (stage.value === 'results') stage.value = 'review';
   }
   watch(
     () => settings.careIgnored.slice(),
     () => {
       keys.value = selection.value.map((r) => r.item.id);
-      if (stage.value === 'confirm') {
-        confirmed.value = false;
-        stage.value = 'review';
-      }
+      confirmed.value = false;
     },
+  );
+  // The statement covers the files that were selected when it was made.
+  watch(
+    () => new Set(selection.value.filter(needsStatement).map((row) => row.item.id)),
+    (next, previous) => {
+      if ([...next].some((id) => !previous.has(id))) confirmed.value = false;
+    },
+    { flush: 'sync' },
   );
   watch(
     () => context().visible,
     (shown) => {
-      if (!shown && stage.value === 'checking') leave('stopped');
-      if (!shown && stage.value === 'confirm') {
-        confirmed.value = false;
-        stage.value = 'results';
-      }
-      if (shown && ['results', 'review', 'confirm'].includes(stage.value) && expired()) aged.value = true;
+      if (shown && ['results', 'review'].includes(stage.value)) age();
     },
   );
+  /** Something more urgent runs. What was read stays, and the missing scans start again afterwards. */
+  function hold(on: boolean) {
+    if (waiting.value === on) return;
+    waiting.value = on;
+    if (on) {
+      interruptions++;
+      cancelScans();
+    } else {
+      resume?.();
+      resume = undefined;
+    }
+  }
   // A grant can expand the next check, never an existing preview. A
   // withdrawal also invalidates replies that are still in flight.
   watch(
@@ -140,20 +184,16 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (!previous.some((value, i) => value === true && next[i] !== true)) return;
       loginNames = undefined;
       newLogins.value = null;
+      if (stage.value === 'moving') stopMoves('access');
       if (!pending.value && stage.value !== 'moving') leave(stage.value === 'welcome' ? 'welcome' : 'stopped');
       else data.value = { ...data.value, apps: undefined };
     },
     { flush: 'sync' },
   );
-  // Folder observations are independent of reviewed cache identities.
+  // Another folder is another scope. A new reading of the same one changes nothing here.
   watch(
-    () => context().revision,
-    () => {
-      if (stage.value === 'confirm') {
-        confirmed.value = false;
-        stage.value = 'review';
-      }
-    },
+    () => context().folder?.grant,
+    () => (confirmed.value = false),
   );
   onBeforeUnmount(() => {
     opened = false;
@@ -172,17 +212,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     };
     checked.value = Date.now();
     checkedRecents.value = context().snapshot?.keepRecents;
-    timeout = setTimeout(() => {
-      aged.value = true;
-      if (stage.value === 'confirm') {
-        confirmed.value = false;
-        stage.value = 'review';
-      }
-    }, freshness);
+    timeout = setTimeout(age, freshness);
     async function observe<K extends keyof Observations>(key: K, task: Promise<Observations[K]>) {
+      const turn = interruptions;
       const value = await task.catch(() => null);
-      if (epoch !== version) {
-        if (key === 'cleanup' || key === 'privacy' || key === 'folders') dismiss(value as CarePlan | null);
+      if (epoch !== version || (scans.includes(key) && turn !== interruptions)) {
+        if (scans.includes(key)) dismiss(value as CarePlan | null);
         return;
       }
       data.value = { ...data.value, [key]: value ?? null };
@@ -190,7 +225,11 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     const operations = {
       cleanup: () => observe('cleanup', call('careCaches', { id: id(), browser: false })),
       privacy: () => observe('privacy', call('careCaches', { id: id(), browser: true })),
-      folders: () => observe('folders', call('careFolders', { id: id() })),
+      folders: async () => {
+        const token = (lastScan.value = id());
+        await observe('folders', call('careFolders', { id: token }));
+        if (lastScan.value === token) lastScan.value = '';
+      },
       apps: () => observe('apps', call('careApps')),
       performance: () => observe('performance', call('careActivity')),
       storage: () => observe('storage', call('careVitals')),
@@ -198,10 +237,15 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       recovery: () => observe('recovery', call('careRecovery')),
     };
     const sequence = Object.keys(operations) as (keyof typeof operations)[];
-    await Promise.all(sequence.sort((a, b) => Number(b === priority) - Number(a === priority)).map((k) => operations[k]()));
-    if (epoch !== version) return;
+    sequence.sort((a, b) => Number(b === priority) - Number(a === priority));
+    for (let missing = sequence; missing.length; missing = sequence.filter((key) => data.value[key] === undefined)) {
+      if (waiting.value) await new Promise<void>((done) => (resume = done));
+      if (epoch !== version) return;
+      await Promise.all(missing.map((key) => operations[key]()));
+      if (epoch !== version) return;
+    }
     activeIds = [];
-    if (expired()) return leave('expired');
+    age();
     stage.value = 'results';
     const result = data.value;
     const startup = result.apps?.sources.filter((s) => s.kind === 'startup') ?? [];
@@ -217,6 +261,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     keys.value = rows.value
       .filter((r) => r.kind === 'cleanup' && r.safety === 'Rebuilds itself' && !r.item.open)
       .map((r) => r.item.id);
+    unsuggested.value = !keys.value.length && rows.value.some((r) => r.allowed);
     request({
       type: 'checked',
       ...(result.apps ? { apps: result.apps } : {}),
@@ -233,9 +278,29 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (version === epoch && settings.careTotals[0]?.at !== reading.at) message.value = 'Could not save this reading.';
     }
   }
-  let halted = false;
+  /** The person can change held files in Recovery and then come back to this receipt. */
+  async function lookAgain() {
+    if (stage.value !== 'finished' || pending.value || !parts.value.some((part) => part.moved.length)) return;
+    const epoch = version;
+    const now = await call('careRecovery').catch(() => null);
+    // With something unreadable, a missing file is no proof that it is gone.
+    if (!now || now.unavailable || epoch !== version || stage.value !== 'finished' || pending.value) return;
+    for (const part of parts.value) {
+      if (!part.moved.length) continue;
+      const batch = now.batches.find((b) => b.batch === part.batch);
+      const ids = new Set(batch?.items.map((item) => item.id));
+      const gone = part.moved.filter((item) => !ids.has(item.id));
+      part.gone.push(...gone);
+      for (const item of gone) part.left.delete(item.id);
+      part.moved = part.moved.filter((item) => ids.has(item.id));
+      part.expires = batch?.expires;
+    }
+  }
+  let halted: 'stopped' | 'access' | undefined;
+  /** The plan or batch of the change that was sent last. A Stop names it, so it never reaches another one. */
+  let sent = '';
   async function apply() {
-    if (stage.value !== 'confirm' || (needsClosed.value && !confirmed.value) || !valid() || !selection.value.length) return;
+    if (stage.value !== 'review' || !valid() || (needsClosed.value && !confirmed.value) || !selection.value.length) return;
     parts.value = kinds.flatMap((kind) => {
       const items = selection.value.filter((r) => r.kind === kind).map((r) => r.item);
       return items.length
@@ -251,6 +316,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
               restored: [],
               discarded: [],
               trashed: [],
+              left: new Map<string, Left>(),
+              gone: [],
             },
           ]
         : [];
@@ -258,26 +325,33 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     clearTimeout(timeout);
     progress.value.clear();
     stage.value = 'moving';
-    halted = false;
+    halted = undefined;
+    space.value = { action: 'move' };
+    const leave = (part: Part, why: Left['why']) => {
+      part.skipped = part.items;
+      for (const item of part.items) part.left.set(item.id, { action: 'move', why });
+    };
     for (const part of parts.value) {
       const plan = data.value[part.kind];
       try {
-        if (
-          halted ||
-          !opened ||
-          !plan ||
-          ((part.kind === 'copies' || part.kind === 'project') &&
-            (Date.now() < added[part.kind] || Date.now() - added[part.kind] >= freshness)) ||
-          !context().visible ||
-          part.items.some((i) => protectedSource(i.source, settings.careIgnored))
-        ) {
+        const since = part.kind === 'copies' || part.kind === 'project' ? Date.now() - added[part.kind] : 0;
+        const old = since < 0 || since >= freshness;
+        const kept = part.items.some((i) => protectedSource(i.source, settings.careIgnored));
+        const why = halted ?? (!opened ? 'stopped' : old ? 'old' : kept ? 'kept' : undefined);
+        if (why || !plan) {
           dismiss(plan);
-          part.skipped = part.items;
+          leave(part, why ?? 'skipped');
           continue;
         }
 
-        const response = await idle.run(part.items, (items) =>
-          call('careApply', { plan: plan.plan, items: items.map((i) => i.id) }),
+        const days = settings.careAutoReleaseDays;
+        const response = await idle.run(
+          part.items,
+          (items) => {
+            sent = plan.plan;
+            return call('careApply', { plan: plan.plan, items: items.map((i) => i.id) });
+          },
+          () => !!halted || !opened,
         );
         if (!response.batch) dismiss(plan);
         const { done, skipped, failed } = summarise(response, part.items, 'moved');
@@ -285,36 +359,60 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         part.failed = failed;
         part.skipped = skipped;
         part.batch = response.batch;
-        part.report = response;
+        if (days && done.some((item) => item.releases)) part.expires = Date.now() + days * 86_400_000;
+        explain(part, response, 'move', 'moved');
+        measure(response);
       } catch {
+        dismiss(plan);
         part.failed = part.items;
+        for (const item of part.items) part.left.set(item.id, { action: 'move', why: 'unverified' });
       } finally {
         data.value = { ...data.value, [part.kind]: plan ? { ...plan, plan: '' } : null };
         part.pending = null;
       }
     }
     release();
+    if (!opened) return;
     stage.value = 'finished';
     request({ type: 'checked' });
     request({ type: 'refresh' });
   }
-  /** What already moved stays in Recovery. Everything else stays in place. */
-  function stopMoves() {
-    if (stage.value !== 'moving') return;
-    halted = true;
+  /** What already changed stays changed. Everything else stays where it is. */
+  function stopMoves(why: 'stopped' | 'access' = 'stopped') {
+    if ((stage.value !== 'moving' && !pending.value) || halted) return;
+    halted = why;
+    // While a question is open, no change runs that could be stopped.
+    const asked = !!idle.question.value;
     idle.answer(false);
-    void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
+    if (!asked) void call('cancelSystemCare', { id: 'care-moves', change: sent }).catch(() => {});
   }
-  async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, refreshAfter = true) {
+  function explain(part: Part, result: CareResult, action: Left['action'], word: string) {
+    const statuses = new Map(result.outcomes.map((o) => [o.id, o.status]));
+    const failed = new Set(part.failed);
+    for (const item of part.items) {
+      const status = statuses.get(item.id);
+      if (action !== 'move' && !status) continue;
+      if (failed.has(item)) part.left.set(item.id, { action, why: 'unverified' });
+      else if (status && status !== word) {
+        part.left.set(item.id, { action, why: status === 'stopped' && halted ? halted : (status as Left['why']) });
+      } else part.left.delete(item.id);
+    }
+  }
+  function measure(result: CareResult) {
+    const reading = space.value;
+    if (!reading || result.availableAfter == null) return;
+    space.value = { ...reading, before: reading.before ?? result.availableBefore, after: result.availableAfter };
+  }
+  /** `together` continues an undo of every group, which goes on in a hidden tab. */
+  async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, together = false) {
     const part = parts.value[index];
     if (
+      !opened ||
       !part?.moved.length ||
       !part.batch ||
       pending.value ||
       stage.value !== 'finished' ||
-      !context().visible ||
-      context().busy ||
-      savingSettings.value
+      (!together && (!context().visible || context().busy || savingSettings.value))
     )
       return;
     const items = part.moved;
@@ -328,49 +426,59 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       return;
     if (
       action === 'trash' &&
-      (!['copies', 'leftovers', 'project', 'folders'].includes(part.kind) ||
-        items.some((i) => protectedSource(i.source, settings.careIgnored)))
+      (!onlyTrash.includes(part.kind) || items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
       return;
     const { batch } = part;
     let left: CareItem[] = [];
     part.pending = action;
     message.value = '';
+    if (!together) {
+      space.value = { action };
+      halted = undefined;
+    }
     try {
-      const response = await idle.run(items, (some) => {
+      const change = (some: CareItem[]) => {
         const args = { batch, items: some.map((item) => item.id) };
+        sent = batch;
         return action === 'discard'
           ? call('careDiscardCache', { ...args, confirmation: word })
           : action === 'trash'
             ? call('careTrashItems', args)
             : call('careRestore', args);
-      });
+      };
+      const response = await idle.run(items, change, () => !!halted || !opened);
       const expected = action === 'discard' ? 'discarded' : action === 'trash' ? 'trashed' : 'restored';
       const { done, skipped, failed } = summarise(response, items, expected);
       if (action === 'discard') part.discarded.push(...done);
       else if (action === 'trash') part.trashed.push(...done);
       else part.restored.push(...done);
-      // What waits for an open program stays in Recovery and can be freed later.
-      const asked = new Set(response.outcomes.filter((o) => o.status === 'ask').map((o) => o.id));
-      left = skipped.filter((item) => asked.has(item.id));
-      part.skipped.push(...skipped.filter((item) => !asked.has(item.id)));
+      // These answers say that the item is still held, so it can be undone or freed later.
+      const kept = new Set(
+        response.outcomes
+          .filter((o) => ['ask', 'in-use', 'untrashed', 'conflict', 'stopped'].includes(o.status))
+          .map((o) => o.id),
+      );
+      left = skipped.filter((item) => kept.has(item.id));
+      part.skipped.push(...skipped.filter((item) => !kept.has(item.id)));
       part.failed.push(...failed);
-      part.report = response;
+      explain(part, response, action, expected);
+      measure(response);
     } catch {
       part.failed.push(...items);
+      for (const item of items) part.left.set(item.id, { action, why: 'unverified' });
     } finally {
       part.moved = left;
       part.pending = null;
-      if (part.failed.length || part.skipped.length)
-        message.value = part.report?.outcomes.some((o) => o.status === 'untrashed')
-          ? 'The Trash did not take every item. Those stay in Recovery. Check that Trash is on for this drive, or restore them.'
-          : 'Some changes could not be verified. Open Recovery to check what remains.';
-      if (refreshAfter) request({ type: 'refresh' });
+      if (!together) request({ type: 'refresh' });
     }
   }
   async function restoreAll() {
     if (pending.value || stage.value !== 'finished' || !context().visible || context().busy || savingSettings.value) return;
-    for (let i = 0; i < parts.value.length; i++) if (parts.value[i]?.moved.length) await finish(i, 'restore', '', false);
+    space.value = { action: 'restore' };
+    halted = undefined;
+    for (let i = 0; i < parts.value.length && !halted; i++)
+      if (parts.value[i]?.moved.length) await finish(i, 'restore', '', true);
     request({ type: 'refresh' });
   }
   function add(kind: 'copies' | 'leftovers' | 'project', plan: CarePlan, ids: string[]) {
@@ -415,7 +523,13 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     summary,
     rows,
     selection,
+    toClose,
     needsClosed,
+    space,
+    unsuggested,
+    waiting,
+    inLine,
+    hold,
     idle,
     amount,
     finished,
@@ -429,5 +543,6 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     apply,
     stopMoves,
     finish,
+    lookAgain,
   };
 }

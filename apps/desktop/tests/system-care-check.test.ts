@@ -78,7 +78,6 @@ describe('Care Check', () => {
     );
     expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
     await w.get('[data-testid=sc-check-item]').setValue(true);
-    await press('sc-review-plan');
     // Nothing has to be closed, so the only question is whether something is installing.
     expect(w.find('[data-testid=sc-check-closed]').exists()).toBe(false);
     await press('sc-check-apply');
@@ -113,7 +112,6 @@ describe('Care Check', () => {
     );
     expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
     await w.get('[data-testid=sc-check-item]').setValue(true);
-    await press('sc-review-plan');
     await press('sc-check-apply');
     expect(w.get('[data-testid=sc-idle-question]').text()).toContain('Java is open.');
     expect(w.get('[data-testid=sc-idle-yes]').text()).toBe('Nothing is building or installing');
@@ -184,12 +182,7 @@ describe('Care Check', () => {
     await flushPromises();
     await w.get('[data-testid=sc-check-cleanup]').trigger('click');
     await w.get('[data-testid=sc-check-item]').setValue(true);
-    await w
-      .findAll('button')
-      .find((b) => b.text() === 'Browser caches')!
-      .trigger('click');
-    await w.get('[data-testid=sc-check-item]').setValue(true);
-    await w.get('[data-testid=sc-review-plan]').trigger('click');
+    await w.get('[aria-label="Select Firefox · profile 1"]').setValue(true);
     await w.get('[data-testid=sc-check-closed]').setValue(true);
     const answer = call.getMockImplementation()!;
     let finish!: () => void;
@@ -200,7 +193,10 @@ describe('Care Check', () => {
     );
     await w.get('[data-testid=sc-check-apply]').trigger('click');
     await w.get('[data-testid=sc-moving-stop]').trigger('click');
-    expect(call).toHaveBeenCalledWith('cancelSystemCare', { id: 'care-moves' });
+    // The broker ignores a Stop that does not name the change that runs.
+    const { plan: running } = call.mock.calls.find(([name]) => name === 'careApply')![1];
+    expect(running).toBeTruthy();
+    expect(call).toHaveBeenCalledWith('cancelSystemCare', { id: 'care-moves', change: running });
     finish();
     await flushPromises();
     expect(call.mock.calls.filter(([name]) => name === 'careApply')).toHaveLength(1);
@@ -214,14 +210,11 @@ describe('Care Check', () => {
     expect(w.text()).toContain('Fix it');
     expect(w.text()).toContain('Not fully checked');
     await w.get('[data-testid=sc-check-cleanup]').trigger('click');
-    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
+    expect(w.get('[data-testid=sc-check-apply]').attributes('disabled')).toBeDefined();
     await w.get('[data-testid=sc-check-item]').setValue(true);
-    await w
-      .findAll('button')
-      .find((b) => b.text() === 'Browser caches')!
-      .trigger('click');
-    await w.get('[data-testid=sc-check-item]').setValue(true);
-    await w.get('[data-testid=sc-review-plan]').trigger('click');
+    // The broker refuses an open npm itself, so nobody has to say that it is closed.
+    expect(w.find('[data-testid=sc-check-closed]').exists()).toBe(false);
+    await w.get('[aria-label="Select Firefox · profile 1"]').setValue(true);
     expect(w.get('[data-testid=sc-check-apply]').attributes('disabled')).toBeDefined();
     expect(call.mock.calls.filter(([cmd]) => cmd === 'careApply')).toHaveLength(0);
     await w.get('[data-testid=sc-check-closed]').setValue(true);
@@ -229,7 +222,7 @@ describe('Care Check', () => {
     await flushPromises();
     expect(call.mock.calls.filter(([cmd]) => cmd === 'careApply').map(([, args]) => args.items)).toEqual([['a'], ['b']]);
     expect(w.text()).toContain('1 unverified');
-    expect(w.text()).toContain('Moving freed 0 B');
+    expect(w.get('[data-testid=sc-receipt]').text()).toContain('Moving frees nothing yet');
     expect(w.findAll('[data-testid=sc-check-undo]')).toHaveLength(1);
     await w.get('[data-testid=sc-check-undo]').trigger('click');
     await flushPromises();
@@ -275,12 +268,8 @@ describe('Care Check', () => {
     await flushPromises();
     expect(settings.careIgnored).toEqual(['npm downloads']);
     expect(w.find('[aria-label="Select npm downloads"]').exists()).toBe(false);
-    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
-    await w
-      .findAll('button')
-      .find((b) => b.text() === 'Browser caches')!
-      .trigger('click');
-    expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeUndefined();
+    expect(w.get('[data-testid=sc-check-apply]').attributes('disabled')).toBeDefined();
+    expect(w.get('[aria-label="Select Firefox · profile 1"]').attributes('disabled')).toBeUndefined();
   });
 
   it('preselects only rebuildable sources and never preselects old installers, project builds or downloads', () => {
@@ -320,7 +309,7 @@ describe('Care Check', () => {
     await press('Build folders and installers');
     expect(w.text()).toContain('Second.dmg');
     await w.findAll('[data-testid=sc-check-item]')[1]!.setValue(true);
-    expect(w.text()).toContain('1 selected');
+    expect(w.get('[aria-label="Before you confirm"]').text()).toContain('1 item');
   });
 
   it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {
@@ -360,6 +349,57 @@ describe('Care Check', () => {
     await run.finish(0, 'trash', '');
     expect(call).toHaveBeenCalledWith('careTrashItems', { batch: 'batch-c', items: ['c'] });
     expect(run.parts.value[0]!.trashed.map((i) => i.id)).toEqual(['c']);
+  });
+
+  it('needs three actions when the broker can check everything that was suggested', async () => {
+    const go: CareItem = { ...sample, source: 'Go build cache' };
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? null : plan(go);
+      if (name === 'careApply')
+        return {
+          batch: 'batch-a',
+          availableBefore: 5_000_000,
+          availableAfter: 4_000_000,
+          outcomes: [{ ...go, status: 'moved' }],
+        };
+      return reply(name, args);
+    });
+    const w = open();
+    for (const id of ['sc-start-check', 'sc-review-groups', 'sc-check-apply']) {
+      if (id === 'sc-check-apply') {
+        expect(w.get('[data-testid=sc-check-apply]').text()).toBe('Move 1.02 KB to Recovery');
+        expect(w.get('[data-testid=sc-plan-facts]').text()).toContain('Moving frees no space yet');
+      }
+      await w.get(`[data-testid=${id}]`).trigger('click');
+      await flushPromises();
+    }
+    expect(call.mock.calls.filter(([name]) => name === 'careApply')).toHaveLength(1);
+    // The reading of the drive stands beside the size of the files, and neither replaces the other.
+    expect(w.get('[data-testid=sc-check-finished]').text()).toBe('1.02 KB moved to Recovery');
+    expect(w.get('[data-testid=sc-free-space]').text()).toContain('5 MB before · 4 MB after · 1 MB less');
+  });
+
+  it('says why nothing is selected and that keeping everything is fine', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-unsuggested]').text()).toContain('Keeping everything is fine');
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    expect(w.get('[data-testid=sc-unsuggested]').text()).toContain('2 places');
+    expect(w.get('[data-testid=sc-check-apply]').attributes('disabled')).toBeDefined();
+  });
+
+  it('asks for a new statement when a source of another app is added', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    await w.get('[aria-label="Select Firefox · profile 1"]').setValue(true);
+    expect(w.get('[aria-label="Before you confirm"]').text()).toContain('I’ve closed Firefox.');
+    await w.get('[data-testid=sc-check-closed]').setValue(true);
+    await w.get('[aria-label="Select Firefox · profile 1"]').setValue(false);
+    await w.get('[aria-label="Select Firefox · profile 1"]').setValue(true);
+    expect(w.get<HTMLInputElement>('[data-testid=sc-check-closed]').element.checked).toBe(false);
   });
 
   it('says what comes back in the words of the source that was checked', async () => {

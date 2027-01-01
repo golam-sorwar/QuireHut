@@ -38,7 +38,7 @@ const occupied = computed(
   () => !!working.value || tabs.some((t) => t.kind === 'tool' && t.tool === 'capture' && (isRunning(t) || hasUnsaved(t))),
 );
 const previous = ref(settings.keepCareTotals ? settings.careTotals[0] : undefined);
-const deferred = ref(false);
+const outdated = ref(false);
 const loadedOnce = ref(false);
 const { recursive, busy, pending, revision, folder, snapshot, error, refresh, chooseFolder, cancel, drive, mapDrive, stopMap } =
   useCareReview(props.id, visible);
@@ -84,7 +84,10 @@ const context = computed<SystemCareContext>(() => ({
 const run = useCareRun(
   () => context.value,
   (e) => {
-    if (e.type === 'refresh') void refresh();
+    if (e.type !== 'refresh') return;
+    // A hidden tab reads nothing. It catches up when it is shown.
+    if (visible.value) void refresh();
+    else outdated.value = true;
   },
 );
 const { stage, data, held, amount, checked, pending: changing } = run;
@@ -138,30 +141,18 @@ async function receipts() {
     const r = await call('careRecovery');
     if (stage.value !== 'checking') data.value = { ...data.value, recovery: r };
   } catch {
-    data.value = { ...data.value, recovery: null };
+    if (stage.value !== 'checking') data.value = { ...data.value, recovery: null };
   }
 }
+watch(occupied, run.hold, { immediate: true });
 watch(
   [visible, busy, active, occupied],
   ([shown, working, room, occupiedNow]) => {
-    if (!shown || working || locked.value) return;
-    if (occupiedNow) {
-      if (stage.value === 'checking') {
-        run.leave('stopped');
-        stopMap();
-        deferred.value = true;
-      }
-      return;
-    }
+    if (!shown || working || locked.value || occupiedNow) return;
     if (!loadedOnce.value) {
       loadedOnce.value = true;
       if (previous.value && room === 'overview' && stage.value === 'welcome') void run.start();
     }
-    if (deferred.value && stage.value === 'stopped') {
-      deferred.value = false;
-      void run.start(section.value);
-    }
-
     if (room === 'privacy')
       void call('careHistory', { action: 'preview' }).then(
         (r) => (recents.value = r?.count ?? null),
@@ -177,15 +168,12 @@ watch(
   { immediate: true },
 );
 watch(visible, (shown) => {
-  if (!shown || occupied.value || locked.value || busy.value || !run.aged.value) return;
-  if (stage.value === 'results' && !run.keys.value.length) recheck();
+  if (!shown || !outdated.value) return;
+  outdated.value = false;
+  void refresh();
 });
 function select(room: Room, focus = false, action?: string, handoff?: InventoryRequest) {
   if (locked.value) return;
-  if (stage.value === 'confirm') {
-    run.confirmed.value = false;
-    stage.value = 'review';
-  }
   active.value = room;
   detail.value = !!action;
   task.value = action;
@@ -282,11 +270,13 @@ function request(action: SystemCareRequest) {
 }
 const views = computed(() =>
   sections.map((s) => {
-    const shown = visible.value && panelShown.value && section.value === s;
+    const current = panelShown.value && section.value === s;
+    const shown = visible.value && current;
     const ctx: SystemCareContext = {
       ...context.value,
       visible: shown,
-      ...(shown && task.value ? { guidedTask: task.value } : {}),
+      // It stays while another tab is in front. Otherwise coming back would start the task again.
+      ...(current && task.value ? { guidedTask: task.value } : {}),
       ...(s === 'apps' && inventory.value
         ? { inventory: inventory.value.kind, refreshInventory: !!inventory.value.refresh }
         : {}),
@@ -350,13 +340,9 @@ const views = computed(() =>
           data-testid="sc-return"
           @click="select('overview', true)"
         >
-          {{ stage === 'finished' ? 'Receipt' : 'Results' }}
+          {{ stage === 'finished' ? 'Receipt' : stage === 'review' ? 'Review' : 'Results' }}
         </button>
-        <button
-          v-if="amount && !locked && stage !== 'confirm' && stage !== 'review'"
-          class="utility selected"
-          @click="showReview"
-        >
+        <button v-if="amount && !locked && stage === 'results'" class="utility selected" @click="showReview">
           Review {{ bytes(amount) }}
         </button>
         <span class="grow"></span>
@@ -419,7 +405,11 @@ const views = computed(() =>
         >
         <button v-if="pending === 'review'" class="btn quiet" data-testid="sc-cancel" @click="cancel()">Cancel</button>
       </div>
-      <p v-if="occupied && active === 'overview'" role="status" class="care-note">
+      <p
+        v-if="occupied && stage !== 'moving' && (active === 'overview') === (stage !== 'checking')"
+        role="status"
+        class="care-note"
+      >
         Checks wait for your export or recording to finish.
       </p>
       <p v-if="previous && stage === 'checking'" class="care-note">

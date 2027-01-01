@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
 import { settings } from '@/lib/store';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
+import { useWaiting } from '@/lib/system-care/review';
 import AppIcon from '@/components/AppIcon.vue';
 import PhotoCompare from './PhotoCompare.vue';
 import { call } from '@/lib/bridge';
@@ -19,8 +20,15 @@ const canReview = computed(
 );
 const photos = ref(false);
 const pending = ref('');
+const waiting = useWaiting(pending);
+/** The comparison covers the allowed folders, so the folder of this review does not matter to it. */
+const home = ref(false);
 const message = ref('');
 const report = shallowRef<CareDuplicates | null>(null);
+/** A large library is compared in parts, the largest files first. */
+const part = ref(1);
+/** The size at which the next part begins. It stays when a change makes the list of this part old. */
+const next = ref<number>();
 const difference = ref(14);
 const blurred = ref(true);
 const search = ref('');
@@ -46,10 +54,14 @@ const similar = computed(() =>
     .filter((group) => group.length > 1),
 );
 
-function clear() {
+function halt() {
   const id = pending.value;
   pending.value = '';
-  report.value = null;
+  if (id) void call('cancelSystemCare', { id }).catch(() => {});
+}
+function show(result: CareDuplicates | null) {
+  report.value = result;
+  if (result) next.value = result.next;
   keep.value = {};
   picks.value = {};
   message.value = '';
@@ -57,7 +69,12 @@ function clear() {
   blurred.value = true;
   search.value = '';
   sort.value = 'copies';
-  if (id) void call('cancelSystemCare', { id }).catch(() => {});
+}
+function clear() {
+  halt();
+  show(null);
+  part.value = 1;
+  next.value = undefined;
 }
 
 function chooseKeeper(index: number, token: string) {
@@ -104,6 +121,7 @@ async function review() {
   )
     return;
   const id = crypto.randomUUID();
+  const begun = Date.now();
   message.value = '';
   pending.value = id;
   try {
@@ -114,7 +132,14 @@ async function review() {
       ...(additional.length ? { additional } : {}),
     });
     const ids = proposal.items.map((item) => item.id);
-    if (pending.value !== id || proposal.items.length !== extras || !plan.add('copies', proposal, ids)) {
+    // The shared review takes items only while it is shown.
+    if (!props.context.visible) await back(id);
+    if (
+      pending.value !== id ||
+      Date.now() - begun > 240_000 ||
+      proposal.items.length !== extras ||
+      !plan.add('copies', proposal, ids)
+    ) {
       if (proposal.plan) void call('careDismiss', { plan: proposal.plan }).catch(() => {});
       if (pending.value === id)
         message.value = 'Could not add these copies. Finish the current review or compare the files again.';
@@ -128,57 +153,80 @@ async function review() {
     if (pending.value === id) pending.value = '';
   }
 }
+/** Ends when the tab is shown again or this request is given up. */
+function back(id: string) {
+  return new Promise<void>((resolve) => {
+    const stop = watch([() => props.context.visible, pending], ([shown, current]) => {
+      if (!shown && current === id) return;
+      stop();
+      resolve();
+    });
+  });
+}
+/** What was found before stays, such as the part before the one that was stopped. */
 function cancel() {
-  clear();
+  halt();
   message.value = 'Comparison stopped. Your files are unchanged.';
 }
 
-watch([() => props.context.revision, () => props.context.folder?.grant, () => props.context.recursive, photos], clear, {
-  flush: 'sync',
-});
+watch(
+  () => props.context.revision,
+  () => {
+    if (home.value) return;
+    const ended = !!pending.value;
+    halt();
+    show(null);
+    if (ended) message.value = 'A refresh ended the comparison. Your files are unchanged.';
+  },
+  { flush: 'sync' },
+);
+watch(
+  [() => props.context.folder?.grant, () => props.context.recursive],
+  () => {
+    if (!home.value) clear();
+  },
+  { flush: 'sync' },
+);
+watch([photos, () => props.context.tabId], clear, { flush: 'sync' });
+// A withdrawn permission ends the comparison of the allowed folders.
+watch(
+  () => settings.careFolderChoice,
+  (choice) => {
+    if (home.value && choice !== true) clear();
+  },
+  { flush: 'sync' },
+);
+// The comparison and its result stay. Pictures are covered again, in case someone else looks next.
 watch(
   () => props.context.visible,
   (shown) => {
-    if (shown) return;
-    if (pending.value) clear();
-    else if (report.value?.similar.length || report.value?.similarVideos?.length) {
-      report.value = { ...report.value, similar: [], similarVideos: [], compared: 0, videos: 0 };
-      blurred.value = true;
-      message.value = 'Previews cleared. Compare again to see them.';
-    }
+    if (!shown) blurred.value = true;
   },
   { flush: 'sync' },
 );
 onBeforeUnmount(clear);
 
-async function compare() {
+async function compare(allowed: boolean, from?: number) {
   const { folder, recursive, busy, visible } = props.context;
-  if (!folder || !visible || busy || pending.value) return;
-  clear();
+  if ((!allowed && !folder) || !visible || busy || pending.value) return;
+  if (from === undefined) clear();
+  message.value = '';
+  home.value = allowed;
   const id = crypto.randomUUID();
   pending.value = id;
+  const options = { id, photos: photos.value, ...(from === undefined ? {} : { from }) };
   try {
-    const result = await call('careDuplicates', { id, grant: folder.grant, recursive: !!recursive, photos: photos.value });
-    if (pending.value === id) report.value = result;
+    const result = allowed
+      ? await call('careHomeDuplicates', options)
+      : await call('careDuplicates', { ...options, grant: folder!.grant, recursive: !!recursive });
+    if (pending.value !== id) return;
+    if (from !== undefined) part.value++;
+    show(result);
   } catch {
     if (pending.value === id)
-      message.value = 'Could not compare this folder. Choose a local folder outside cloud storage and managed photo libraries.';
-  } finally {
-    if (pending.value === id) pending.value = '';
-  }
-}
-
-async function compareHome() {
-  const { busy, visible } = props.context;
-  if (!visible || busy || pending.value) return;
-  clear();
-  const id = crypto.randomUUID();
-  pending.value = id;
-  try {
-    const result = await call('careHomeDuplicates', { id, photos: photos.value });
-    if (pending.value === id) report.value = result;
-  } catch {
-    if (pending.value === id) message.value = 'Could not compare your allowed folders. Turn on folder access in Space first.';
+      message.value = allowed
+        ? 'Could not compare your allowed folders. Turn on folder access in Space first.'
+        : 'Could not compare this folder. Choose a local folder outside cloud storage and managed photo libraries.';
   } finally {
     if (pending.value === id) pending.value = '';
   }
@@ -196,7 +244,7 @@ async function compareHome() {
         class="btn"
         data-testid="sc-compare"
         :disabled="!context.visible || context.busy"
-        @click="compare"
+        @click="compare(false)"
       >
         {{ report ? 'Compare again' : 'Compare file contents' }}
       </button>
@@ -206,7 +254,7 @@ async function compareHome() {
         class="btn"
         data-testid="sc-compare-home"
         :disabled="!context.visible || context.busy"
-        @click="compareHome"
+        @click="compare(true)"
       >
         Check allowed folders
       </button>
@@ -220,24 +268,45 @@ async function compareHome() {
       videos</label
     >
     <p v-if="photos" class="hint">
-      Creates temporary local previews of up to 256 JPEG, PNG, WebP or HEIC photos (up to 64 MiB each) and compares up to 48 local
-      videos by five pictures of each. Nothing is preselected. Previews clear when you leave Storage.
+      Each part creates temporary local previews of up to 256 JPEG, PNG, WebP or HEIC photos (up to 64 MiB each) and compares up
+      to 48 local videos by five pictures of each. Only pictures in the same part are compared with each other. Nothing is
+      preselected. Previews are covered when you leave Storage and cleared when you close this tab.
     </p>
     <details>
       <summary>What gets checked?</summary>
       <p class="hint">
         Checks size, then a quick start-and-end sample, then full SHA-256 content. Skips empty files, dot names, links, detected
-        cloud placeholders and managed libraries. Checks up to 100,000 entries, 24 levels, 16 GiB per file and 64 GiB of reads.
-        Stops after about 120 seconds.
+        cloud placeholders and managed libraries. Checks up to 100,000 entries, 24 levels and 16 GiB per file. Starts with the
+        largest files. A part ends after 80 matches, 64 GiB of reads or about 120 seconds, and you can go on with the next one.
       </p>
     </details>
-    <p v-if="pending || message" role="status" class="hint">{{ pending ? 'Comparing files locally…' : message }}</p>
+    <p v-if="pending || message" role="status" class="hint">
+      {{
+        waiting ? 'Waiting for other checks to finish. This goes on by itself.' : pending ? 'Comparing files locally…' : message
+      }}
+    </p>
+    <div v-if="next != null && context.visible" class="care-actions">
+      <p class="hint grow">
+        Files of {{ bytes(next) }} and smaller are left.
+        {{ report ? 'Finish with this part first, because the next one replaces it.' : 'A refresh cleared part ' + part + '.' }}
+      </p>
+      <button
+        type="button"
+        class="btn"
+        data-testid="sc-next-part"
+        :disabled="context.busy || !!pending"
+        @click="compare(home, next)"
+      >
+        Compare the next part
+      </button>
+    </div>
     <template v-if="report && context.visible">
       <div class="care-actions">
         <strong class="grow" role="status">{{
-          report.groups
+          (part > 1 || next != null ? `Part ${part} · ` : '') +
+          (report.groups
             ? plural(report.groups, 'exact content match', 'exact content matches')
-            : 'No exact matches found among the files checked.'
+            : 'No exact matches found among the files checked.')
         }}</strong>
         <button type="button" class="btn" @click="clear">Clear results</button>
       </div>
@@ -246,7 +315,7 @@ async function compareHome() {
         {{ report.linked }} repeated links
       </p>
       <p v-if="report.truncated || report.skipped || report.photoSkipped" class="care-note">
-        Partial comparison. <span v-if="report.truncated">A scan limit was reached. </span>
+        Partial comparison. <span v-if="report.truncated">A limit was reached. Choose a smaller folder to reach the rest. </span>
         <span v-if="report.skipped">{{ plural(report.skipped, 'entry', 'entries') }} skipped or changed. </span>
         <span v-if="report.photoSkipped">{{ plural(report.photoSkipped, 'photo preview') }} unavailable or over the limit. </span>
         Other matches may exist.
@@ -310,7 +379,7 @@ async function compareHome() {
                 <label class="row"
                   ><input
                     type="checkbox"
-                    :aria-label="'Move ' + item.name + ' to Safety Net'"
+                    :aria-label="'Move ' + item.name + ' to Recovery'"
                     :checked="picks[index]?.includes(item.token) ?? false"
                     :disabled="!!pending || !keep[index] || keep[index] === item.token"
                     @change="mark(index, item.token)"

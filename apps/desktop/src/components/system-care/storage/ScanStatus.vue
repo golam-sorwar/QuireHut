@@ -15,7 +15,15 @@ const controls = inject(folderControls, null);
       <div class="care-actions">
         <AppIcon name="folder" :size="21" />
         <div class="grow">
-          <h3>{{ controls.progress.paused ? 'Check paused' : 'Measuring your folder' }}</h3>
+          <h3>
+            {{
+              controls.progress.waiting
+                ? 'Waiting for other checks to finish'
+                : controls.progress.paused
+                  ? 'Check paused'
+                  : 'Measuring your folder'
+            }}
+          </h3>
           <p class="hint">
             {{ plural(controls.progress.files, 'file') }} · {{ plural(controls.progress.directories, 'folder') }}
             <template v-if="controls.progress.skipped"> · {{ controls.progress.skipped }} skipped</template>

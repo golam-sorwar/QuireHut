@@ -39,7 +39,12 @@ export function useIdle() {
     reply?.(idle);
     reply = undefined;
   }
-  async function run(items: CareItem[], change: (items: CareItem[]) => Promise<CareResult>): Promise<CareResult> {
+  /** `ended` says that the person stopped. Then nothing is asked and no other change is sent. */
+  async function run(
+    items: CareItem[],
+    change: (items: CareItem[]) => Promise<CareResult>,
+    ended: () => boolean,
+  ): Promise<CareResult> {
     const told = new Set<CareProgram>();
     const left: CareResult['outcomes'] = [];
     let todo = items;
@@ -51,15 +56,23 @@ export function useIdle() {
       const programs = [...new Set(asked.flatMap((o) => o.open ?? []))];
       const ids = new Set(asked.map((o) => o.id));
       const builds = hasBuilds(todo.filter((item) => ids.has(item.id)));
-      const idle = await new Promise<boolean>((resolve) => {
-        reply = resolve;
-        question.value = { programs, again: programs.some((p) => told.has(p)), builds };
-      });
-      if (idle) {
-        await call('careNothingInstalling', { programs });
+      const idle =
+        !ended() &&
+        (await new Promise<boolean>((resolve) => {
+          reply = resolve;
+          question.value = { programs, again: programs.some((p) => told.has(p)), builds };
+        }));
+      const noted =
+        idle &&
+        (await call('careNothingInstalling', { programs }).then(
+          () => true,
+          () => false,
+        ));
+      if (noted && !ended()) {
         programs.forEach((p) => told.add(p));
         continue;
       }
+      if (ended()) return { batch: '', outcomes: items.map(({ id, name, bytes }) => ({ id, name, bytes, status: 'stopped' })) };
       left.push(...asked);
       todo = todo.filter((item) => !ids.has(item.id));
       result = { batch: '', outcomes: [] };
