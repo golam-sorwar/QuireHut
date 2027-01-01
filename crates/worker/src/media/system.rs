@@ -401,8 +401,10 @@ mod macos {
             } else {
                 AVFileTypeMPEG4.ok_or_else(err)?
             };
-            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&out_url, file_type)
-                .map_err(|_| FfError::invalid("writer create failed"))?;
+            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&out_url, file_type).map_err(|_| {
+                let _ = fs::remove_file(&out);
+                FfError::invalid("writer create failed")
+            })?;
 
             // Decoded frames in, encoded working copy out.
             let pixel_key = NSString::from_str("PixelFormatType");
@@ -416,9 +418,18 @@ mod macos {
                 Some(&video_out),
             );
 
-            let codec_key = AVVideoCodecKey.ok_or_else(err)?;
-            let width_key = AVVideoWidthKey.ok_or_else(err)?;
-            let height_key = AVVideoHeightKey.ok_or_else(err)?;
+            let codec_key = AVVideoCodecKey.ok_or_else(err).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                e
+            })?;
+            let width_key = AVVideoWidthKey.ok_or_else(err).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                e
+            })?;
+            let height_key = AVVideoHeightKey.ok_or_else(err).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                e
+            })?;
             let (codec, width, height) = if deep {
                 (
                     AVVideoCodecTypeAppleProRes422.ok_or_else(err)?,
@@ -445,7 +456,10 @@ mod macos {
             // Keep the picture turned the same way.
             writer_video.setTransform(video_track.preferredTransform());
 
-            let reader = AVAssetReader::assetReaderWithAsset_error(&asset).map_err(|_| err())?;
+            let reader = AVAssetReader::assetReaderWithAsset_error(&asset).map_err(|_| {
+                let _ = fs::remove_file(&out);
+                err()
+            })?;
             if !reader.canAddOutput(&reader_video) || !writer.canAddInput(&writer_video) {
                 let _ = fs::remove_file(&out);
                 return Err(FfError::invalid("cannot add video"));
