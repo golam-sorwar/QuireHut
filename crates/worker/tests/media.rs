@@ -1680,6 +1680,7 @@ fn make_film_renders_titles_and_colour() {
             film,
             format: "mp4".into(),
             quality: None,
+            max_bytes: None,
         }],
         out: out_dir,
         threads: 2,
@@ -1817,6 +1818,7 @@ fn make_film_mixes_sound_ducks_and_limits() {
             film,
             format: "mp4".into(),
             quality: None,
+            max_bytes: None,
         }],
         out: out_dir,
         threads: 2,
@@ -1911,6 +1913,7 @@ fn make_film_no_sound_still_renders() {
             film,
             format: "mp4".into(),
             quality: None,
+            max_bytes: None,
         }],
         out: out_dir,
         threads: 2,
@@ -2043,7 +2046,7 @@ fn make_film_rejects_emoji_title() {
         out,
         threads: 2,
     };
-    let err = ff_worker::media::film::make(&work, &film, "mp4", None, &|_, _, _| {}).unwrap_err();
+    let err = ff_worker::media::film::make(&work, &film, "mp4", None, None, &|_, _, _| {}).unwrap_err();
     let msg = format!("{err:?}");
     assert!(msg.contains("emoji"), "{msg}");
 }
