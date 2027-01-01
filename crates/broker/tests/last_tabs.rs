@@ -1,4 +1,5 @@
 //! The tabs of an earlier day: what is kept, what never is, and what the page gets to see.
+mod built;
 use ff_broker::*;
 use ff_core::Result;
 use serde_json::{json, Value};
@@ -44,9 +45,7 @@ fn app() -> App {
 fn app_in(dir: tempfile::TempDir) -> App {
     let files = Arc::new(Files::default());
     let places = Places {
-        worker: Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug")
-            .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+        worker: built::worker(),
         config: dir.path().join("config"),
         cache: dir.path().join("cache"),
         version: "test".into(),

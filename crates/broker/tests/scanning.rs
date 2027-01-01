@@ -1,4 +1,5 @@
 //! Scanning through the commands of the interface, with the simulated devices that come with SANE.
+mod built;
 use ff_broker::*;
 use ff_core::*;
 use serde_json::{json, Value};
@@ -61,9 +62,7 @@ impl Desk {
         // SAFETY: the lock keeps every other test of this file from reading the environment now.
         unsafe { std::env::set_var("SANE_CONFIG_DIR", dir.path().join("settings")) };
         let (tx, rx) = mpsc::channel();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let worker = root.join("../../target/debug/quirehut-worker");
-        assert!(worker.is_file(), "build ff-worker first");
+        let worker = built::worker();
         // A system-provided temporary folder can sit below a symlink.
         #[cfg(unix)]
         let cache = {

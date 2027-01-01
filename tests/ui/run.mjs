@@ -1,6 +1,7 @@
 /**
  * Complete workflows through the real page, broker and workers, driven in Chromium.
  * `node tests/ui/run.mjs [name…]`. Set FF_SHOTS to a folder to keep screenshots.
+ * FF_DELAY=700 holds back every answer for a random time up to 700 ms, to find steps that rely on their order.
  * Every flow also fails on a script error, a blocked style, or a request that leaves this computer.
  */
 import assert from 'node:assert/strict';
@@ -82,6 +83,8 @@ const helpers = (app) => {
       await closed.finished();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
+    /** Ends when the result of the newest settings of a picture is there. It can be saved from then on. */
+    made: () => view().getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor({ timeout: 60000 }),
     /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
     menu: async (title, ...entries) => {
       const bar = view().locator('.studio-head .menu');
@@ -1539,7 +1542,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.deepEqual(remote, []);
   },
 
-  async images({ page, answer, shot, fx, view, notices }) {
+  async images({ page, answer, shot, fx, view, notices, made }) {
     const before = digest(join(fx, 'hills.jpg'));
     await shot('home');
     await answer('hills.jpg');
@@ -1548,7 +1551,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
       .getByRole('button', { name: /Resize image/ })
       .click();
     await page.getByRole('heading', { name: 'Resize', exact: true }).waitFor();
-    await page.waitForTimeout(2500);
+    await made();
     await shot('resize');
     await page.getByRole('tab', { name: 'Crop' }).click();
     await page.waitForTimeout(600);
@@ -1567,18 +1570,18 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await view().getByRole('button', { name: 'Choose another image' }).click();
     await answer('portrait.jpg');
     await view().getByRole('button', { name: 'Choose a file' }).click();
-    await page.waitForTimeout(3000);
+    await view().getByText('portrait.jpg').first().waitFor();
+    await made();
     await shot('compress');
     assert.equal(digest(join(fx, 'hills.jpg')), before, 'the original changed');
   },
 
   /** Curves, colours, the brush, a logo and a saved size, up to the pixels of the exported file. */
-  async 'picture-studio'({ page, answer, shot, fx, out, tool, view }) {
+  async 'picture-studio'({ page, answer, shot, fx, out, tool, view, made }) {
     const tab = (name) => page.getByRole('tab', { name, exact: true }).click();
-    const settle = () => page.waitForTimeout(2500);
     await answer('hills.jpg');
     await tool('Resize image', 'Resize', 2);
-    await settle();
+    await made();
     await view().getByRole('textbox', { name: 'Width' }).fill('600');
     await view().getByRole('textbox', { name: 'Width' }).press('Enter');
     await tab('Export');
@@ -1607,7 +1610,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.equal(await lossless.getAttribute('aria-checked'), 'true');
     await tab('Resize');
     await page.getByLabel('Guides for a face').selectOption('passport');
-    await settle();
+    await made();
     await shot('studio-size');
     await page.getByLabel('Guides for a face').selectOption('none');
 
@@ -1617,7 +1620,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await point.focus();
     for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowUp');
     await page.getByRole('button', { name: /point 2: 128 becomes 179/ }).waitFor();
-    await settle();
+    await made();
     await shot('studio-curve');
 
     await tab('Annotate');
@@ -1625,12 +1628,20 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await answer('mark.png');
     await page.getByRole('button', { name: 'Choose a picture' }).click();
     await page.getByRole('slider', { name: 'Size' }).waitFor();
-    await settle();
+    await made();
     await shot('studio-logo');
 
     await tab('Background');
     await page.getByRole('button', { name: 'Remove the background' }).click();
-    await page.waitForTimeout(12000);
+    // The preview is ready when the place that the brush brings back below is empty.
+    await page.waitForFunction(
+      () => {
+        const c = document.querySelector('.sheet canvas');
+        return c.getContext('2d').getImageData(c.width * 0.2, c.height * 0.1, 1, 1).data[3] < 255;
+      },
+      null,
+      { timeout: 60000 },
+    );
     const sheet = await page.locator('.sheet canvas').boundingBox();
     const at = (x, y) => [sheet.x + sheet.width * x, sheet.y + sheet.height * y];
     await page.getByRole('radio', { name: 'Bring back' }).click();
@@ -6236,6 +6247,11 @@ const one = async ([name, flow], port) => {
       app.refused,
       'said:',
       app.notices.slice(-6),
+      'on the screen:',
+      await app.page
+        .locator('[role="dialog"]:visible, [role="alert"]:visible, [role="status"]:visible')
+        .allInnerTexts()
+        .catch(() => []),
     );
     if (shots) await app.page.screenshot({ path: join(shots, `failed-${name}.png`) });
   } finally {

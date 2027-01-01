@@ -1,4 +1,5 @@
 //! A picture from the chosen file to the saved one, through the commands the page sends and the real worker.
+mod built;
 use ff_broker::*;
 use serde_json::{json, Value};
 use std::{
@@ -55,9 +56,7 @@ impl App {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let shell = Arc::new(Desk::default());
-        let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug")
-            .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+        let worker = built::worker();
         let b = Broker::new(
             shell.clone(),
             Places {

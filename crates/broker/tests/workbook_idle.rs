@@ -1,14 +1,13 @@
+mod built;
 use ff_core::protocol::{Answer, Ask, Input};
 use ff_jobs::Viewer;
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 #[test]
 fn idle_cleanup_releases_readers_but_preserves_workbook_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+    let worker = built::worker();
     let viewer = Viewer::new(worker, dir.path().to_owned());
     let file = Input {
         path: dir.path().join("prices.csv"),

@@ -4,8 +4,8 @@
 
 ## Checklist
 
-- [ ] The complete checks ran once and pass, and high-risk parts have their own tests
-- [ ] Test files are made up and contain nothing private
+- [ ] The complete checks ran once and pass, and someone who did not write the change reviewed it
+- [ ] Nothing here is private: no real files, computer details, folder names or addresses
 - [ ] The documentation matches
 
 ## Related issue and limitations

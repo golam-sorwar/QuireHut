@@ -22,7 +22,7 @@ function queue(t, path = process.env.PATH) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const log = join(home, 'log');
   writeFileSync(log, '');
-  const env = { ...process.env, HOME: home, PATH: path, QHEAVY_MIN_FREE_MB: '1', QHEAVY_MAX_WAIT_S: '0' };
+  const env = { ...process.env, QHEAVY_HELD: undefined, HOME: home, PATH: path, QHEAVY_MIN_FREE_MB: '1', QHEAVY_MAX_WAIT_S: '0' };
   const lines = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
   const start = (words) => {
     const job = spawn(has('bash'), [heavy, 'sh', '-c', words, log], { env, stdio: ['ignore', 'ignore', 'pipe'] });

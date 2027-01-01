@@ -1,4 +1,5 @@
 //! Screen pictures and recordings, from the pieces the window sends to the file that is saved.
+mod built;
 use ff_broker::*;
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::{json, Value};
@@ -59,9 +60,7 @@ impl App {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let shell = Arc::new(Desk::default());
-        let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug")
-            .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+        let worker = built::worker();
         let b = Broker::new(
             shell.clone(),
             Places {
@@ -514,9 +513,7 @@ fn another_window_cannot_release_an_active_recording() {
     let other = Broker::new(
         a.shell.clone(),
         Places {
-            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug")
-                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            worker: built::worker(),
             // Share the active recording in the cache while keeping each mailbox private.
             config: a.dir.path().join("other-config"),
             cache: a.dir.path().join("cache"),
@@ -1033,9 +1030,7 @@ fn undo_brings_back_every_file_and_a_restart_removes_leftover_discards() {
     let _restarted = Broker::new(
         a.shell.clone(),
         Places {
-            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug")
-                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            worker: built::worker(),
             config: a.dir.path().join("restart-config"),
             cache: a.dir.path().join("cache"),
             version: "test".into(),
@@ -1052,9 +1047,7 @@ fn a_take_being_recorded_is_not_discarded_from_another_window() {
     let other = Broker::new(
         a.shell.clone(),
         Places {
-            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug")
-                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            worker: built::worker(),
             config: a.dir.path().join("other-config"),
             cache: a.dir.path().join("cache"),
             version: "test".into(),

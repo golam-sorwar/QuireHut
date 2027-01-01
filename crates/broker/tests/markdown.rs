@@ -1,4 +1,5 @@
 //! Writing Markdown documents through the same commands the interface sends, with real worker processes.
+mod built;
 use ff_broker::*;
 use ff_core::*;
 use serde_json::{json, Value};
@@ -54,10 +55,7 @@ struct App {
     events: mpsc::Receiver<Event>,
 }
 fn app_in(dir: Arc<tempfile::TempDir>) -> App {
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
-    assert!(worker.is_file(), "build ff-worker first");
+    let worker = built::worker();
     let (tx, events) = mpsc::channel();
     let shell = Arc::new(Fake {
         events: Mutex::new(Some(tx)),

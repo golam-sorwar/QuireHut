@@ -1,4 +1,5 @@
 //! The queue and transfers under load, with real workers: long lists, heavy tasks, full disks and killed processes.
+mod built;
 use ff_broker::*;
 use ff_core::*;
 use serde_json::{json, Value};
@@ -59,15 +60,12 @@ struct App {
     home: PathBuf,
 }
 fn worker() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX))
+    built::worker()
 }
 fn open(home: &Path) -> App {
     open_with_worker(home, worker())
 }
 fn open_with_worker(home: &Path, worker: PathBuf) -> App {
-    assert!(worker.is_file(), "build ff-worker first");
     let desk = Arc::new(Desk::default());
     let places = Places {
         worker,

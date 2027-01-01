@@ -1,4 +1,5 @@
 //! Fonts a person adds. In a program of its own, because workers learn about the folder once.
+mod built;
 use ff_broker::*;
 use serde_json::{json, Value};
 use std::{
@@ -36,9 +37,7 @@ impl Shell for Chosen {
 #[test]
 fn an_added_font_is_checked_kept_and_offered() {
     let dir = tempfile::tempdir().unwrap();
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+    let worker = built::worker();
     let shell = Arc::new(Chosen::default());
     let b = Broker::new(
         shell.clone(),

@@ -15,11 +15,14 @@ const has = (tool) => {
 };
 const skip = process.platform === 'win32' || !has('lsof') || !has('pgrep') || !has('sleep');
 
+// A Mac ends a copy of its own programs at once, so the stand-in there is a copy of Node.
+const [program, wait] = process.platform === 'darwin' ? [process.execPath, '--eval=setTimeout(() => {}, 30000)'] : [has('sleep'), '30'];
+
 /** A helper that keeps running under the name a real worker reports. Its input stays readable, as the real worker's is. */
 function spawnWorker(work) {
   const named = join(work, 'quirehut-worker');
-  copyFileSync(has('sleep'), named);
-  return spawn(named, ['30'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  copyFileSync(program, named);
+  return spawn(named, [wait], { stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
 /** A parent that holds a child which has ended but was never reaped. */
@@ -28,9 +31,10 @@ function spawnZombieParent() {
   let zombie = 0;
   for (let waited = 0; waited < 2000 && !zombie; waited += 100) {
     spawnSync('sleep', ['0.1']);
-    const children = spawnSync('pgrep', ['-P', String(parent.pid)], { encoding: 'utf8' });
-    for (const pid of (children.stdout ?? '').trim().split(/\s+/).filter(Boolean)) {
-      if (!living(Number(pid))) zombie = Number(pid);
+    // `pgrep` of a Mac leaves out what has ended.
+    const all = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).stdout ?? '';
+    for (const [pid, of] of all.trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number))) {
+      if (of === parent.pid && !living(pid)) zombie = pid;
     }
   }
   return { parent, zombie };
@@ -72,10 +76,10 @@ test('a real tree with a zombie sibling still inspects its living worker', { ski
   const work = mkdtempSync(join(tmpdir(), 'offline-socket-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const workerPath = join(work, 'quirehut-worker');
-  copyFileSync(has('sleep'), workerPath);
+  copyFileSync(program, workerPath);
   // One child ends at once and stays a zombie; the worker keeps running. The
   // shell replaces itself with a sleeper so nothing reaps the zombie.
-  const root = spawn('sh', ['-c', 'sleep 0 & "$1" 30 & exec sleep 30', 'sh', workerPath], {
+  const root = spawn('sh', ['-c', 'sleep 0 & "$1" "$2" & exec sleep 30', 'sh', workerPath, wait], {
     stdio: ['pipe', 'ignore', 'ignore'],
   });
   t.after(() => root.kill('SIGKILL'));
