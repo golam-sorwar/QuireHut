@@ -313,3 +313,12 @@ test('the Windows installers and the Linux setup offer QuireHut for every file t
   const offered = [...list.matchAll(/"([^"]*)"/g)].flatMap((m) => m[1].split(';')).filter(Boolean);
   assert.deepEqual(offered.sort(), types.sort());
 });
+
+test('the Linux setup draws only layers that are packed with it', () => {
+  const art = join(root, 'apps/desktop/src-tauri/artwork/setup');
+  const layers = readFileSync(join(root, 'packaging/install.py'), 'utf8').match(/LAYERS = \(([^)]+)\)/)[1];
+  const named = [...layers.matchAll(/"([^"]+)"/g)].map((m) => `setup-${m[1]}.png`);
+  const styled = [...readFileSync(join(art, 'setup.css'), 'utf8').matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]);
+  assert.deepEqual(readdirSync(art).sort(), [...named, 'setup.css'].sort());
+  assert.deepEqual(styled.sort(), named.sort());
+});
