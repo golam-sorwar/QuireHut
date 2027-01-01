@@ -365,10 +365,32 @@ test('all passing tasks exit 0 and report every telemetry field', (t) => {
   strictEqual(result.telemetry.browser_cache_hit, 'not used');
   ok(result.telemetry.peak_rss_mib > 0);
   ok(result.telemetry.detected_cpu >= 1);
+  ok(!/"(?:rust-suites|packages|rust-binaries)":/.test(result.stdout));
+  match(result.stdout, /rust tests selected=5 /);
   const calls = f.calls();
   ok(calls.some((line) => line.includes('nextest nextest run') && line.includes('not ')), calls.join('\n'));
   ok(calls.some((line) => /cargo test .*--doc/.test(line)), calls.join('\n'));
   ok(calls.some((line) => line.includes('--binaries-metadata')), 'later nextest calls reuse the metadata');
+});
+
+test('a failed metadata command keeps its log and shows diagnostics without dumping the graph', (t) => {
+  const f = fixture({ RUNNER_OS: 'Linux' });
+  t.after(() => rmSync(f.dir, { recursive: true, force: true }));
+  const cargo = join(f.dir, 'bin', 'cargo');
+  writeFileSync(cargo, `#!/bin/sh
+if [ "$1" = metadata ]; then
+  printf 'graph%05000d\\r::warning::broken data\\n' 0
+  echo 'cannot read manifest' >&2
+  exit 7
+fi
+`);
+  const result = runHelper(f);
+  notZero(result);
+  match(result.stdout, /\[Capture nextest metadata\] cannot read manifest/);
+  match(result.stdout, /\[Capture nextest metadata\]  ::warning::broken data/);
+  ok(!result.stdout.includes('graph0000'));
+  const logs = result.stderr.match(/logs are in (.+)/)[1];
+  match(readFileSync(join(logs, 'Capture-nextest-metadata.log'), 'utf8'), /graph0{5000}/);
 });
 
 test('a concurrent child that exits non-zero fails the runner', (t) => {
@@ -445,6 +467,16 @@ test('the Linux build records the browser cache result and fails when a build fa
   match(result.stdout, /browser_cache_hit=true/);
   strictEqual(result.telemetry.browser_cache_hit, 'true');
   ok(result.telemetry.phase1_build_s >= 0);
+  const full = f.calls().find((line) => line.startsWith('cargo build '));
+  ok(full.includes('--workspace') && !full.includes('--bin'));
+  f.env.PART = 'browser';
+  f.env.FEATURES = '--features ff-worker/heif';
+  const before = f.calls().length;
+  const browser = runHelper(f, 'build');
+  strictEqual(browser.status, 0, browser.stdout + browser.stderr);
+  const calls = f.calls().slice(before).filter((line) => line.startsWith('cargo '));
+  strictEqual(calls.length, 1);
+  match(calls[0], /build .*--workspace .*--bin ff-harness --bin quirehut-worker --bin quirehut-cli --features ff-worker\/heif /);
 });
 
 test('a failed Linux program build blocks the test build and fails the step', (t) => {
