@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const page = 'apps/desktop';
+export const WEBSITE = 'The website is not built here. The checks of a pull request build it, or: cd docs && pnpm build';
 /** A file as another one names it. A name without an ending is also an ordinary word, so it needs its folder. */
 const mention = (file) => {
   const name = posix.basename(file).includes('.') ? posix.basename(file) : file;
@@ -257,6 +258,7 @@ export function affected(root, files, { small = machine.small, nextest = false, 
   const nodeTests = ['.github', 'tests/fixtures'].flatMap((dir) => under(root, dir, /\.test\.mjs$/));
   const written = new Set();
   let bindings = false;
+  const alone = [];
   for (const file of files) {
     const p = packages.find((q) => file.startsWith(`${q.dir}/`));
     if (p) {
@@ -273,10 +275,14 @@ export function affected(root, files, { small = machine.small, nextest = false, 
       continue;
     }
     const named = mention(file);
+    let known = false;
     // Some Rust tests read documents, fixtures and files of the page.
     for (const q of packages)
-      for (const s of q.sources.filter((f) => /\.\.\//.test(read(f)) && named.test(read(f))))
+      for (const s of q.sources.filter((f) => /\.\.\//.test(read(f)) && named.test(read(f)))) {
         chooseRust(s, q, read, forPackage(q));
+        known = true;
+      }
+    const before = notes.length + pageFiles.length + flows.size + bindings;
     if (file.startsWith(`${page}/src/bindings/`)) bindings = true;
     else if (file.startsWith(`${page}/src/`) || (file.startsWith(`${page}/tests/`) && /\.(ts|json)$/.test(file)))
       pageFiles.push(file);
@@ -287,10 +293,16 @@ export function affected(root, files, { small = machine.small, nextest = false, 
       if (flow) flows.add(flow);
     }
     if (/^(scripts|\.github|tests|packaging)\//.test(file)) {
-      if (nodeTests.includes(file)) node.add(file);
-      for (const t of nodeTests) if (named.test(read(t))) node.add(t);
+      const near = nodeTests.filter((t) => t === file || named.test(read(t)));
+      near.forEach((t) => node.add(t));
+      known ||= near.length > 0;
     }
+    if (file.startsWith('docs/')) notes.push(WEBSITE);
+    else if (!known && !file.endsWith('.md') && before === notes.length + pageFiles.length + flows.size + bindings)
+      alone.push(file);
   }
+  // A change that nothing looks at must not seem checked.
+  if (alone.length) notes.push(`No check here uses ${alone.join(', ')}. Try what it does.`);
 
   const heavy = [];
   if (nextest && rust.size) heavy.push({ run: together(rust, packages, { small, heif }) });

@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // The check while you work: `node scripts/check.mjs`. It compiles and lints what you changed and runs no tests.
 //
-//   node scripts/check.mjs [--push | --tests | --all] [--base HEAD]
+//   node scripts/check.mjs [--tests | --all] [--base HEAD]
 //
-// --push   also reads the code of the tests, so that a changed function cannot break them unnoticed.
-// --tests  the same, and then runs the tests that are nearest to the change, as scripts/affected.mjs names them.
+// --tests  also reads the code of the tests, and runs those nearest to the change, as scripts/affected.mjs names them.
 // --all    everything for the end of a job, for the whole repository, with the lints for the other systems that this
 //          computer can compile for. Browser workflows run last.
 // --base   compares with another commit than the one where this branch left main. HEAD is what is not committed.
@@ -16,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, stripVTControlCharacters } from 'node:util';
-import { affected, changedFiles, hasHeif, hasNextest, machine } from './affected.mjs';
+import { affected, changedFiles, hasHeif, hasNextest, machine, WEBSITE } from './affected.mjs';
 import { systems, systemsOf } from './platforms.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,10 +23,10 @@ const page = join(root, 'apps/desktop');
 const flag = { type: 'boolean', default: false };
 let values;
 try {
-  ({ values } = parseArgs({ options: { push: flag, tests: flag, all: flag, base: { type: 'string' } } }));
-  if ([values.push, values.tests, values.all].filter(Boolean).length > 1) throw new Error('Choose one of them.');
+  ({ values } = parseArgs({ options: { tests: flag, all: flag, base: { type: 'string' } } }));
+  if (values.tests && values.all) throw new Error('Choose one of them.');
 } catch (e) {
-  console.error(`${e.message}\nUsage: node scripts/check.mjs [--push | --tests | --all] [--base HEAD]`);
+  console.error(`${e.message}\nUsage: node scripts/check.mjs [--tests | --all] [--base HEAD]`);
   process.exit(1);
 }
 const { all, tests } = values;
@@ -37,6 +36,8 @@ const { files: changed, note } = changedFiles(root, values.base);
 if (note) say(note);
 
 const has = (library) => spawnSync('pkg-config', ['--exists', library]).status === 0;
+/** An agent in the cloud often has no library for the window. Everything else can still be checked. */
+const windowless = process.platform === 'linux' && !has('webkit2gtk-4.1') ? ['--exclude', 'quirehut-desktop'] : [];
 const touched = (pattern) => all || changed.some((f) => pattern.test(f));
 const tool = (name) => join(page, 'node_modules', name);
 /** Quick steps start together. The slow ones of a group do too, where there is memory for it. */
@@ -61,13 +62,11 @@ if (touched(/\.rs$|(^|\/)Cargo\.(toml|lock)$|^\.cargo\/|^apps\/desktop\/src-taur
   quick.push(['Rust format', 'cargo', [...rust, 'fmt', '--check'], root]);
   // One set of features for the whole workspace, as in .cargo/config.toml. Checking a package alone compiles its libraries again.
   const lint = ['clippy', '--locked', '--workspace', '--message-format=short'];
-  if (values.push || tests || all) lint.push('--all-targets');
+  if (tests || all) lint.push('--all-targets');
   if (hasHeif()) lint.push('--features', 'ff-worker/heif');
   else say('The code for HEIC pictures is left out, because libheif is not installed here.');
-  if (process.platform === 'linux' && !has('webkit2gtk-4.1')) {
-    lint.push('--exclude', 'quirehut-desktop');
-    say('The window is left out, because WebKitGTK is not installed here.');
-  }
+  lint.push(...windowless);
+  if (windowless.length) say('The window is left out, because WebKitGTK is not installed here.');
   // The window is compiled with the built page. An empty folder is enough to read its code.
   mkdirSync(join(page, 'dist'), { recursive: true });
   slow.push(['Rust', 'cargo', [...rust, ...lint, ...(ready ? ['--', '-D', 'warnings'] : [])], root]);
@@ -106,6 +105,7 @@ if (all) {
   say('This code differs between systems. Before the job ends: node scripts/platforms.mjs lint --changed');
 
 if (all) {
+  if (changed.some((f) => f.startsWith('docs/'))) say(WEBSITE);
   quick.push(['Notices', 'node', ['scripts/notices.mjs', '--check'], root]);
   later.push(
     ['Lints for other systems', 'node', ['scripts/platform-clippy.mjs', '--other-systems'], root],
@@ -139,7 +139,12 @@ if (all) {
   // A workflow drives the programs and the page that were built last.
   if (flows.length)
     later.push(
-      ['Programs', 'cargo', ['build', '--locked', '--workspace', ...(hasHeif() ? ['--features', 'ff-worker/heif'] : [])], root],
+      [
+        'Programs',
+        'cargo',
+        ['build', '--locked', '--workspace', ...windowless, ...(hasHeif() ? ['--features', 'ff-worker/heif'] : [])],
+        root,
+      ],
       ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],
       ['Workflows', 'node', ['tests/ui/run.mjs', ...flows], root],
     );

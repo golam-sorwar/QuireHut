@@ -4,7 +4,7 @@ import { deepEqual, match, ok } from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { affected, changedFiles } from '../../scripts/affected.mjs';
+import { affected, changedFiles, WEBSITE } from '../../scripts/affected.mjs';
 
 function repository(t) {
   const root = mkdtempSync(join(tmpdir(), 'affected-'));
@@ -54,6 +54,20 @@ test('what cannot be narrowed runs the whole package, never nothing', (t) => {
   for (const file of ['crates/a/src/gone.rs', 'crates/a/Cargo.toml', 'crates/a/build.rs'])
     deepEqual(tests(file), ['cargo test --locked -p ff-a'], file);
   deepEqual(tests('crates/a/src/quiet.rs'), ['cargo test --locked -p ff-a --lib']);
+});
+
+test('a file that no check uses is named, and the website is not taken for checked', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'alone '));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'tests/fixtures'), { recursive: true });
+  writeFileSync(join(root, 'tests/fixtures/tool.test.mjs'), "'../../scripts/tool.mjs'");
+  writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+  const notes = (...files) => affected(root, files, { small: false }).notes;
+  deepEqual(notes('scripts/tool.mjs', 'README.md', 'tests/ui/flows/open.mjs').filter((n) => n.startsWith('No check')), []);
+  deepEqual(notes('scripts/tool.mjs', 'tests/ui/app.mjs', 'rustfmt.toml'), [
+    'No check here uses tests/ui/app.mjs, rustfmt.toml. Try what it does.',
+  ]);
+  deepEqual(notes('docs/.vitepress/config.mjs', 'docs/help.md'), [WEBSITE]);
 });
 
 test('a page file runs its nearest tests, and a script the tests that name its path', (t) => {

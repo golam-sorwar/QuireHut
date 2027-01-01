@@ -308,6 +308,11 @@ if command -v pkg-config >/dev/null && ! pkg-config --exists libheif; then
   echo "libheif is not installed. HEIC pictures are left out." >&2
   features=
 fi
+# Without this library the window cannot be compiled, and everything else still can. CI must never leave it out.
+if [ -z "$CI" ] && [ "$(uname)" = Linux ] && command -v pkg-config >/dev/null && ! pkg-config --exists webkit2gtk-4.1; then
+  echo "WebKitGTK is not installed. The window is left out." >&2
+  features="--exclude quirehut-desktop $features"
+fi
 # shellcheck disable=SC2086
 cargo build --locked --workspace $features
 if cargo nextest --version >/dev/null 2>&1; then
