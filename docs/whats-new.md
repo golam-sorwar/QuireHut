@@ -2,7 +2,21 @@
 
 <ReleaseSummary />
 
-## New in 1.5.0 {#new-in-1-5-0}
+## New in 1.6.0 {#new-in-1-6-0}
+
+<AvailabilityNotice min="1.6.0" />
+
+This version is about Computer Care. [Open the guide](guides/computer-care.md)
+
+- **Clean up:** Review everything on one page and confirm once. You see what would move, what stays and why, and what you can undo.
+- **The result:** It shows the free space measured before and after, apart from the size of the files.
+- **Other tabs:** A check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay when you look at another tab. **Stop** ends a change before the next file.
+- **Recovery:** This is the new name of Safety Net. Your held files and settings are the same.
+- **Copies:** Compare a large library in parts, the largest files first.
+- **Browsers and projects:** Caches of a closed Firefox are offered again. Projects are found in folders with hundreds of others.
+- **Phone backups:** See them by device, with older ones marked. Nothing is removed.
+
+## Changes in 1.5.0 {#new-in-1-5-0}
 
 <AvailabilityNotice min="1.5.0" />
 

@@ -2,56 +2,56 @@
   "schema": 1,
   "baseCommit": "8de35da",
   "maxGrowthBytes": 3000000,
-  "installerRelease": "v1.4.0",
+  "installerRelease": "v1.5.0",
   "targets": {
     "linux-x64": {
       "dir": "installers",
-      "totalBytes": 607465726,
+      "totalBytes": 611734058,
       "fileCount": 3,
       "parts": {
-        "QuireHut-linux-x64.AppImage": 234813944,
-        "QuireHut-linux-x64-setup.tar.gz": 234177454,
-        "QuireHut-linux-x64.deb": 138474328
+        "QuireHut-linux-x64.AppImage": 236313080,
+        "QuireHut-linux-x64-setup.tar.gz": 235686746,
+        "QuireHut-linux-x64.deb": 139734232
       },
       "files": {
-        "QuireHut-linux-x64.AppImage": 234813944,
-        "QuireHut-linux-x64-setup.tar.gz": 234177454,
-        "QuireHut-linux-x64.deb": 138474328
+        "QuireHut-linux-x64.AppImage": 236313080,
+        "QuireHut-linux-x64-setup.tar.gz": 235686746,
+        "QuireHut-linux-x64.deb": 139734232
       }
     },
     "macos-apple-silicon": {
       "dir": "installers",
-      "totalBytes": 136776237,
+      "totalBytes": 137856190,
       "fileCount": 1,
       "parts": {
-        "QuireHut-macos-apple-silicon.dmg": 136776237
+        "QuireHut-macos-apple-silicon.dmg": 137856190
       },
       "files": {
-        "QuireHut-macos-apple-silicon.dmg": 136776237
+        "QuireHut-macos-apple-silicon.dmg": 137856190
       }
     },
     "macos-intel": {
       "dir": "installers",
-      "totalBytes": 147285539,
+      "totalBytes": 148518904,
       "fileCount": 1,
       "parts": {
-        "QuireHut-macos-intel.dmg": 147285539
+        "QuireHut-macos-intel.dmg": 148518904
       },
       "files": {
-        "QuireHut-macos-intel.dmg": 147285539
+        "QuireHut-macos-intel.dmg": 148518904
       }
     },
     "windows-x64": {
       "dir": "installers",
-      "totalBytes": 586592038,
+      "totalBytes": 588774075,
       "fileCount": 2,
       "parts": {
-        "QuireHut-windows-x64-setup.exe": 442839252,
-        "QuireHut-windows-x64-standard-setup.exe": 143752786
+        "QuireHut-windows-x64-setup.exe": 443937281,
+        "QuireHut-windows-x64-standard-setup.exe": 144836794
       },
       "files": {
-        "QuireHut-windows-x64-setup.exe": 442839252,
-        "QuireHut-windows-x64-standard-setup.exe": 143752786
+        "QuireHut-windows-x64-setup.exe": 443937281,
+        "QuireHut-windows-x64-standard-setup.exe": 144836794
       }
     },
     "desktop-dist": {
