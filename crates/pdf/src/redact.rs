@@ -121,6 +121,7 @@ pub fn redact(
         }
     }
 
+    let mut sanitized_view = None;
     for p in 0..view.pages {
         if !rasterized.contains(&p) {
             let s = cleaned_src.as_ref().unwrap();
@@ -133,7 +134,21 @@ pub fn redact(
             continue;
         }
         let (w, h) = view.size(p)?;
-        let mut img = view.render(p, dpi)?;
+        let mut img = if redacted.contains(&p) {
+            view.render(p, dpi)?
+        } else {
+            let sv = if let Some(v) = sanitized_view.as_ref() {
+                v
+            } else {
+                let b = cleaned_src
+                    .as_mut()
+                    .ok_or_else(|| FfError::damaged("a page is missing"))?
+                    .save()?;
+                sanitized_view = Some(lib.open(b, None)?);
+                sanitized_view.as_ref().unwrap()
+            };
+            sv.render(p, dpi)?
+        };
         for m in marks.iter().filter(|m| m.page == p) {
             // Padding must never turn an empty or off-page mark into a successful redaction.
             let a = m.area;
