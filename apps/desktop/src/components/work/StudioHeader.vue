@@ -2,20 +2,22 @@
 import { computed, nextTick, onActivated, onDeactivated, provide, ref, useId, useTemplateRef, watch, watchEffect } from 'vue';
 import { actions, activeId, palette } from '@/lib/store';
 import { useVisible } from '@/lib/shortcuts';
-import { flatten, type MenuEntry } from './action';
+import { flatten, type MenuEntry, type WorkAction } from './action';
 import { useDismiss } from './dismiss';
 import { remembered } from './panels';
 import AppIcon from '@/components/AppIcon.vue';
 import MenuList from './MenuList.vue';
 const props = defineProps<{
-  kind: 'capture' | 'sheet' | 'notes' | 'document' | 'api';
+  kind: 'capture' | 'sheet' | 'notes' | 'document' | 'api' | 'pdf';
   name: string;
   state: string;
   menus: Record<string, readonly MenuEntry[]>;
+  findTools?: (query: string) => (WorkAction & { path: string })[];
+  needsChoice?: (query: string) => boolean;
 }>();
 provide('studio-all-tools', remembered<boolean>('tools.' + props.kind, false));
 const id = useId();
-const tiles = { capture: 'crop', sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
+const tiles = { pdf: 'doc', capture: 'crop', sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
 const available = computed(() => Object.entries(props.menus).filter(([, entries]) => entries.length));
 const commands = computed(() => available.value.flatMap(([title, entries]) => flatten(entries, title)));
 const visible = useVisible(),
@@ -26,7 +28,7 @@ watchEffect((cleanup) => {
   if (!palette.value || !live.value || !visible.value) return;
   const tab = activeId.value;
   const list = commands.value
-    .filter((a) => !a.disabled)
+    .filter((a) => !a.disabled && !a.catalogue)
     .map((a) => ({
       label: a.label,
       icon: a.icon ?? tiles[props.kind],
@@ -41,13 +43,16 @@ watchEffect((cleanup) => {
 const active = ref(''),
   searching = ref(false),
   query = ref('');
+const searchTitle = computed(() => (props.findTools ? 'Find a tool' : 'Find a function'));
 const matches = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return commands.value
-    .filter((a) => words.every((w) => (a.path + ' ' + a.label).toLowerCase().includes(w)))
-    .map((a) => ({ ...a, divide: false }))
-    .slice(0, 12);
+  const local = commands.value.filter(
+    (a) => !a.catalogue && words.every((w) => (a.path + ' ' + a.label).toLowerCase().includes(w)),
+  );
+  const exact = props.findTools && local.find((a) => a.label.toLowerCase() === words.join(' '));
+  const results = exact ? [exact] : [...(props.findTools?.(query.value) ?? []), ...local];
+  return results.map((a) => ({ ...a, divide: false })).slice(0, 12);
 });
 const box = useTemplateRef<HTMLElement>('box'),
   popup = useTemplateRef<HTMLElement>('popup'),
@@ -132,6 +137,12 @@ function searchKey(event: KeyboardEvent) {
   if (event.key === 'Escape') event.stopPropagation();
   if (event.isComposing || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.key === 'Enter') {
+    if (props.needsChoice?.(query.value) && matches.value.length > 1) {
+      list.value?.focus();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const action = matches.value.find((a) => !a.disabled);
     if (!action) return;
     close();
@@ -194,8 +205,8 @@ function down(event: Event) {
               v-if="available.length"
               type="button"
               class="search"
-              title="Find a function"
-              aria-label="Find a function"
+              :title="searchTitle"
+              :aria-label="searchTitle"
               :aria-expanded="searching"
               :aria-controls="searching ? id : undefined"
               @click="search"
@@ -222,12 +233,14 @@ function down(event: Event) {
               v-model="query"
               type="search"
               class="input"
-              aria-label="Function name"
-              placeholder="Try “bold” or “freeze”"
+              :aria-label="findTools ? 'Tool name' : 'Function name'"
+              :placeholder="findTools ? 'Try “split” or “PDF to Word”' : 'Try “bold” or “freeze”'"
               @keydown="searchKey"
             />
             <MenuList v-if="matches.length" ref="list" :items="matches" @done="close" />
-            <p v-else-if="query.trim()" class="muted" role="status">No matching functions.</p>
+            <p v-else-if="query.trim()" class="muted" role="status">
+              {{ findTools ? 'No matching tools.' : 'No matching functions.' }}
+            </p>
           </div>
         </div>
       </div>

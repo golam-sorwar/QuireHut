@@ -716,32 +716,39 @@ describe('PDF command bar and inspector', () => {
   it('moves focus independently of the selected mode and restores both menu triggers', async () => {
     const { w, tab, close } = documentView();
     try {
-      const tabs = w.findAll('.strip [role="tab"]');
-      expect(tabs.map((t) => t.attributes('tabindex'))).toEqual(['0', '-1', '-1', '-1', '-1', '-1']);
-      await tabs[0]!.trigger('keydown', { key: 'End' });
-      expect(document.activeElement).toBe(tabs[5]!.element);
+      const strip = w.get('.strip');
+      const first = strip.get('[aria-label="Show pages and bookmarks"]');
+      const last = strip.get('[aria-label="Find in document"]');
+      const edit = strip.get('[aria-label="Edit"]');
+      expect(strip.findAll('button[tabindex="0"]')).toHaveLength(1);
+      expect(first.attributes('tabindex')).toBe('0');
+      await first.trigger('keydown', { key: 'End' });
+      expect(document.activeElement).toBe(last.element);
       expect(tab.mode).toBe('view');
-      await tabs[5]!.trigger('keydown', { key: 'ArrowRight' });
-      expect(document.activeElement).toBe(tabs[0]!.element);
+      await last.trigger('keydown', { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(first.element);
       const ed = editors.get(tab.id)!;
       ed.pendingText.value = async () => false;
-      await tabs[1]!.trigger('click');
+      await edit.trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('view');
       ed.pendingText.value = null;
-      await tabs[1]!.trigger('click');
+      await edit.trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('edit');
-      for (const name of ['More', 'More save options']) {
-        const button = w.get('[aria-label="' + name + '"]');
+      for (const selector of ['[data-title="Export"]', '[aria-label="More save options"]']) {
+        const button = w.get(selector);
         await button.trigger('click');
         await flushPromises();
-        if (name === 'More') expect(w.get('[role="menu"]').text()).toContain('Compress PDF');
-        const items = w.findAll('[role="menuitem"]:not(:disabled)');
-        expect(document.activeElement).toBe(items[0]!.element);
-        await items[0]!.trigger('keydown', { key: 'ArrowUp' });
-        expect(document.activeElement).toBe(items.at(-1)!.element);
-        await items.at(-1)!.trigger('keydown', { key: 'Escape' });
+        const menu = document.getElementById(button.attributes('aria-controls')!)!;
+        if (selector.includes('Export')) expect(menu.textContent).toContain('Compress');
+        else expect(menu.textContent).toContain('Save copy');
+        const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+        expect(document.activeElement).toBe(items[0]);
+        items[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+        expect(document.activeElement).toBe(items.at(-1));
+        items.at(-1)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await flushPromises();
         expect(document.activeElement).toBe(button.element);
       }
       await modeSetters.get(tab.id)!('add');
@@ -813,7 +820,7 @@ describe('PDF command bar and inspector', () => {
         expect.stringContaining('May be a scan'),
         expect.stringContaining('Compress'),
       ]);
-      expect(w.findAll('.tiles button').map((x) => x.text())).not.toContain('Compress');
+      expect(w.findAll('.tiles button').map((x) => x.text())).not.toContain('Compress PDF');
       await w.get('[aria-label="Suggested actions"] button').trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('form');
@@ -821,7 +828,7 @@ describe('PDF command bar and inspector', () => {
       if (tab.session.info.type !== 'pdf') throw Error();
       tab.session.info.signed = true;
       await flushPromises();
-      expect(suggestions()).toEqual([expect.stringContaining('Check signatures'), expect.stringContaining('Details')]);
+      expect(suggestions()).toEqual([expect.stringContaining('Check document'), expect.stringContaining('Title and details')]);
       tab.session.info.signed = false;
       tab.session.info.pages.pop();
       tab.session.info.fonts = ['Example'];

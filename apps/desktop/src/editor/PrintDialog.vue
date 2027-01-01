@@ -75,8 +75,8 @@ import {
 import { documents, finished, notify, report, saveSettings, settings, track } from '@/lib/store';
 import { forget } from '@/lib/tiles';
 
-const props = defineProps<{ source?: Printable }>();
-const emit = defineEmits<{ close: [] }>();
+const props = defineProps<{ source?: Printable; offerImposition?: boolean }>();
+const emit = defineEmits<{ close: []; impose: [] }>();
 const editor = props.source ? null : inject(editorKey)!,
   ed: Printable = props.source ?? editor!;
 /** The changes of an open PDF go with it. Another file is printed as it is. */
@@ -1080,6 +1080,16 @@ const names: Record<string, string> = { page: 'As the pages', ...sheetNames };
             <option value="poster">Poster from several sheets</option>
           </select></label
         >
+        <button
+          v-if="offerImposition && !batchMode"
+          type="button"
+          class="link start"
+          :disabled="queueRunning || progress >= 0"
+          @click="emit('impose')"
+        >
+          Pages per sheet
+        </button>
+        <p v-if="offerImposition && !batchMode" class="hint">Leave print settings and arrange pages in a new PDF.</p>
         <div v-if="set.layout !== 'booklet'" class="two">
           <label class="field"
             ><span class="label">{{ set.layout === 'poster' ? 'Sheets across' : 'Columns' }}</span

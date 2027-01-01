@@ -48,4 +48,4 @@ Match an orders export (`orders.csv`) against a payments export (`payments.csv`)
 
 ---
 
-**Related guides:** [Extract PDF tables to Excel](pdfs.md#convert-a-pdf-table-to-excel) · [Document Studio](documents.md) · [Spreadsheet limits](../limits.md#office-files-spreadsheets-and-markdown) · [Spreadsheet limitations](../limitations.md#spreadsheets)
+**Related guides:** [PDF Studio → Convert → Excel](pdfs.md#convert-a-pdf-table-to-excel) · [Document Studio](documents.md) · [Spreadsheet limits](../limits.md#office-files-spreadsheets-and-markdown) · [Spreadsheet limitations](../limitations.md#spreadsheets)

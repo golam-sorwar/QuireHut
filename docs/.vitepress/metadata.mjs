@@ -11,7 +11,7 @@ const descriptions = {
   'download-safety': 'Understand Windows SmartScreen and macOS Gatekeeper warnings, check the official source and SHA256 checksum, and know when to stop.',
   tools: 'Find any QuireHut tool by task, file type or operating system, and open guides for PDFs, spreadsheets, documents, notes, media and developer tools.',
   'whats-new': 'See what each version of QuireHut brought, from Spreadsheet Studio, Document Studio, Notes and Reminders and API Studio to the latest fixes.',
-  'guides/pdfs': 'Compress a PDF to 500 KB, edit paragraphs in place, permanently redact sensitive text, fill and sign forms, convert Office files and extract PDF tables to Excel.',
+  'guides/pdfs': 'Open PDF Studio to compress, merge, split or convert a PDF. Edit text, redact private details, fill and sign forms or extract tables to Excel.',
   'guides/spreadsheets': 'Edit multi-sheet Excel workbooks, write formulas, build charts and compare two spreadsheets in Spreadsheet Studio.',
   'guides/documents': 'Edit Word (.docx) copies in page view with a margin ruler, live contents lists, tracked suggestions, mail-merge letters and PDF preview in Document Studio.',
   'guides/notes': 'Keep Markdown notes in a folder you choose, with checklists, repeating reminders, document links and Evernote, Keep or Notion imports in Notes and Reminders.',
@@ -46,7 +46,7 @@ const titles = {
   'download-safety': 'Download safety and installer warnings',
   tools: 'Features and tool finder',
   'whats-new': 'What’s new in QuireHut',
-  'guides/pdfs': 'PDFs, forms, redaction and tables',
+  'guides/pdfs': 'PDF Studio',
   'guides/spreadsheets': 'Spreadsheet Studio',
   'guides/documents': 'Document Studio (Word & letters)',
   'guides/notes': 'Notes & Reminders',
@@ -80,7 +80,7 @@ export function metadata(page) {
     ['meta', { property: 'og:title', content: home ? title : title + ' | QuireHut' }],
     ['meta', { property: 'og:description', content: description }],
     ['meta', { property: 'og:image', content: preview }],
-    ['meta', { property: 'og:image:alt', content: 'QuireHut, one free app for everyday files, with the PDF editor open' }],
+    ['meta', { property: 'og:image:alt', content: 'QuireHut, one free app for everyday files, with PDF Studio open' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }]
   ]
   if (home) {

@@ -36,7 +36,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 ## What it does
 
 <p align="center">
-  <a href="docs/guides/pdfs.md"><img src="docs/screenshots/readme/pdfs.svg" alt="PDFs and forms: edit the text, fit a size limit, fill in and sign, merge and split, redact" width="49%"></a>
+  <a href="docs/guides/pdfs.md"><img src="docs/screenshots/readme/pdfs.svg" alt="PDF Studio — compress, merge, split or convert a PDF" width="49%"></a>
   <a href="docs/guides/spreadsheets.md"><img src="docs/screenshots/readme/spreadsheets.svg" alt="Spreadsheets: formulas, charts, comparing tables and print layout" width="49%"></a>
   <a href="docs/guides/documents.md"><img src="docs/screenshots/readme/documents.svg" alt="Documents and notes: edit Word files, write Markdown, checklists and reminders" width="49%"></a>
   <a href="docs/guides/images-scans.md"><img src="docs/screenshots/readme/pictures.svg" alt="Pictures and scans: resize ID photos, read text in scans, cut out subjects, convert formats" width="49%"></a>
@@ -46,7 +46,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
   <a href="docs/developer-tools.md"><img src="docs/screenshots/readme/developer.svg" alt="Developer tools: JSON Studio, Email Sandbox, API Studio and the command line" width="49%"></a>
 </p>
 
-<p><a href="docs/tools.md"><img src="docs/screenshots/readme/screens.svg" alt="Real screens of clearing space, editing a PDF, working on a spreadsheet and writing a document" width="100%"></a></p>
+<p><a href="docs/tools.md"><img src="docs/screenshots/readme/screens.svg" alt="Real screens of clearing space, using PDF Studio, working on a spreadsheet and writing a document" width="100%"></a></p>
 
 <details>
 <summary><strong>More about each task, with a screenshot</strong></summary>
@@ -54,9 +54,9 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong><a href="docs/tools.md#pdfs-and-forms">Correct a PDF</a></strong><br>
-      <img src="docs/screenshots/show-pdf.webp" alt="A report in the PDF editor with text selected above a table"><br>
-      Rewrite a paragraph, reorder pages or fill in a form. Save a copy and keep the original.
+      <strong><a href="docs/tools.md#pdfs-and-forms">PDF Studio</a></strong><br>
+      <img src="docs/screenshots/show-pdf.webp" alt="PDF Studio showing page thumbnails, a document and the task toolbar"><br>
+      Open a PDF to edit it or choose Compress, Merge, Split or Convert. Check the result before saving a copy.
     </td>
     <td width="50%" valign="top">
       <strong><a href="docs/tools.md#data-studio">Find missing payments</a></strong><br>
@@ -151,8 +151,8 @@ Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text
 
 **Need a PDF under 500 KB for an upload?** Try it with a sample file.
 
-1. On **Home**, search for **Compress PDF** and add your file.
-2. Set **Compression** to **Custom target size**. Under **Size limit**, choose **500 KB** and **Under**.
+1. Choose **All tools → Studios → PDF Studio → Compress** and add your file.
+2. Choose **Size limit**, **500 KB** and **Under**. If exactly 500 KB is allowed, choose **At most**.
 3. Choose **Compress** and check the measured size. If it fits, choose **Save as…** and check the small print in your copy.
 
 Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-pdf-to-500-kb) or press <kbd>Ctrl</kbd> + <kbd>K</kbd> (<kbd>⌘</kbd> + <kbd>K</kbd> on Mac) to find another tool.

@@ -1,43 +1,30 @@
 One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
-## New in 1.7.0
+## New in 1.8.0
 
-Browser now opens websites as they are. It is a **Preview** and starts off. Turn it on in **Settings → Manage Features**.
+Open **All tools → Studios → PDF Studio** to read or edit a PDF. You can also start with a task. The same four shortcuts appear above the open page.
 
-**Where it works**
+- **Compress** a copy for an upload and check its actual size.
+- **Merge** PDFs and pictures in the order you choose.
+- **Split** selected pages into **One PDF** or **Separate files**.
+- **Convert** a PDF to Word, Excel, pictures or text. For the other direction, choose **Create PDF**.
 
-- **Linux**, with WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your system. If one is missing, Browser names it.
-- **Mac with macOS 14 or later.** It was tried on Macs with Apple silicon, not on Intel.
-- **Windows and older Macs:** Browser cannot open websites there yet. It opens them in your default browser.
+Older tool names still work in search. For example, “Extract pages” finds **Save selected pages as PDF**. Use **Convert image** for pictures.
 
-**What you can do**
+**Markdown Studio** keeps the spacing in text drawings, folder trees and aligned columns in the preview. Choose **Expand** for a wider view.
 
-- Open websites in tabs, sign in, print, and save or upload files.
-- Keep work and personal sign-ins apart in profiles. Private tabs keep nothing after you close them.
-- Choose whether each profile forgets visits, remembers them for this session or keeps them on this device. History starts off.
-- Change the zoom for a site. Remove a site’s data or clear cookies or cached files for a profile.
-- Send the text of a page to Markdown Studio.
-
-**What protects you**
-
-- No website can reach your computer or the devices on your network.
-- Camera and microphone are always blocked. A site asks before it uses your location or shows notifications.
-- Typing sends nothing. Browser connects when you press Enter or follow a link.
-
-**What does not work:** video calls, passkeys on a Mac, and films with copy protection. Nobody has tried to sign in to a Google account. Many addresses are saved without their last part for privacy, so a bookmark of a video opens the start page of its site.
-
-Your bookmarks, saved tabs and drafts stay when you update.
+The setup window has a new look. On Windows and Linux it also shows how much has been copied.
 
 ## Download
 
 One file for each system. Check it against the checksum on this page before you open it.
 
-| Your computer | Download | Size | Then |
-| --- | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-windows-x64-setup.exe) | about 444 MB | Open the file. Everything is included, and set-up needs no internet |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-macos-apple-silicon.dmg) | about 138 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-macos-intel.dmg) | about 149 MB | Drag the application to *Applications* |
-| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-linux-x64.AppImage) | about 236 MB | Allow the file to run under *Properties*, then open it |
+| Your computer | Download | Then |
+| --- | --- | --- |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-windows-x64-setup.exe) | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-macos-apple-silicon.dmg) | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-macos-intel.dmg) | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-linux-x64.AppImage) | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
@@ -45,7 +32,7 @@ The other files in the list below are for updates and for checking. You don't ne
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)

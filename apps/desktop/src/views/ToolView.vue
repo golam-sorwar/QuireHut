@@ -2,6 +2,8 @@
 /** Any form tool: files on the left, settings and the result on the right. */
 import { computed, nextTick, useTemplateRef, onUnmounted, ref, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { PdfTask } from '@/lib/pdfTask';
+import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import SendTo from '@/components/work/SendTo.vue';
@@ -19,9 +21,10 @@ import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
 import { describe } from '@/lib/describe';
-import { plural } from '@/lib/format';
+import { exact, plural, stem } from '@/lib/format';
 import {
   capabilities,
+  documents,
   activeId,
   compressResult,
   sourceProblem,
@@ -54,10 +57,55 @@ import {
   type MergePageSlot,
 } from '@/lib/mergePages';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
-import { problems, type Tool, type Values } from '@/lib/tools';
-const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
+import { toolById, problems, type Tool, type Values } from '@/lib/tools';
+const props = defineProps<{
+  id: string;
+  tool: Extract<Tool, { view: 'form' }>;
+  files: OpenedFile[];
+  values: Values;
+  dock?: PdfTask;
+}>();
+const splitMode = ref(props.tool.id);
+const tool = computed(() => {
+  const other = splitMode.value !== props.tool.id && toolById(splitMode.value);
+  return other && other.view === 'form' ? other : props.tool;
+});
+const splitChoice = computed(() => ['split', 'extract'].includes(tool.value.id));
+const session = computed(() => props.dock && documents.value.find((t) => t.id === props.id)?.session);
+
+const splitReady = ref(false);
+const saving = ref(false);
+const changed = ref(false);
+const pendingLeave = ref<(() => void) | null>(null);
+const splitSettings = new Map<string, Values>();
+function switchSplit(id: string) {
+  const other = toolById(id);
+  if (!other || other.view !== 'form' || id === tool.value.id) return;
+  const old = values.value;
+  splitSettings.set(tool.value.id, old);
+  const initial = firstValues(other.fields);
+  if (id === 'extract') {
+    initial.pages = old.by === 'ranges' ? String(old.ranges).replaceAll(';', ',') : String(props.values.pages ?? 'all');
+  } else if (old.pages && old.pages !== 'all') {
+    initial.by = 'ranges';
+    initial.ranges = String(old.pages).split(',').join('; ');
+  }
+  splitMode.value = id;
+  values.value = splitSettings.get(id) ?? initial;
+  tried.value = false;
+}
+function selectPage(pages: number[]) {
+  const multiple = tool.value.id === 'split';
+  if (multiple) values.value.by = 'ranges';
+  values.value[multiple ? 'ranges' : 'pages'] = pages.map((n) => n + 1).join(multiple ? '; ' : ', ');
+}
+function compression(target: boolean) {
+  values.value.preset = target ? 'target' : 'screen';
+  if (!target) values.value.limit = null;
+}
+
 const files = ref<OpenedFile[]>([...props.files]),
-  values = ref({ ...firstValues(props.tool.fields), ...props.values }),
+  values = ref({ ...firstValues(tool.value.fields), ...props.values }),
   job = ref(''),
   tried = ref(false),
   starting = ref(false),
@@ -65,6 +113,15 @@ const files = ref<OpenedFile[]>([...props.files]),
   beside = ref<OpenedFile[]>([]),
   advanced = ref(false);
 const usable = computed(() => files.value.filter((f) => f.handle && !f.error));
+watch(
+  () => usable.value[0]?.handle,
+  () => {
+    if (!splitChoice.value) return;
+    if (values.value.keep) values.value.keep = '';
+    const previous = splitSettings.get('split');
+    if (previous?.keep) previous.keep = '';
+  },
+);
 const omitted = computed(() => files.value.filter((f) => !f.handle || f.error));
 const leftOut = ref<OpenedFile[]>([]);
 const excluded = computed(() => (job.value ? leftOut.value : omitted.value));
@@ -83,7 +140,7 @@ function afterPick(trigger: HTMLElement) {
 const nextPdf = computed(() => {
   const s = jobs.get(job.value);
   if (
-    props.tool.id !== 'images-to-pdf' ||
+    tool.value.id !== 'images-to-pdf' ||
     stale.value ||
     excluded.value.length ||
     outputs.value.length !== 1 ||
@@ -97,8 +154,8 @@ const nextPdf = computed(() => {
 function compress(handle: string) {
   void compressResult(handle, () => activeId.value === props.id && nextPdf.value?.handle === handle);
 }
-const media = computed(() => props.tool.group === 'Video Tools' || props.tool.group === 'Audio Tools');
-const merging = computed(() => props.tool.id === 'merge');
+const media = computed(() => tool.value.group === 'Video Tools' || tool.value.group === 'Audio Tools');
+const merging = computed(() => tool.value.id === 'merge');
 const mergeSelections = ref<Record<string, MergePageSlot[]>>({});
 const expandedMerge = ref<string[]>([]);
 const expandedMergeFiles = computed(() =>
@@ -135,7 +192,7 @@ watch(usable, (list) => {
     mergeSelections.value = next;
   }
 });
-const has = (key: string) => props.tool.fields.some((f) => f.key === key);
+const has = (key: string) => tool.value.fields.some((f) => f.key === key);
 const index = ref(0);
 const current = computed(() => usable.value[index.value]);
 const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.value)?.items[index.value]?.outputs[0] : undefined));
@@ -144,13 +201,13 @@ const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name
 watch(files, () => {
   index.value = 0;
   const tab = tabs.find((t) => t.id === props.id);
-  if (tab?.kind === 'tool' && props.tool.id !== 'command') {
+  if (tab?.kind === 'tool' && tool.value.id !== 'command') {
     const list = usable.value;
-    tab.title = list.length === 1 ? list[0]!.name : list.length > 1 ? `${list.length} files` : props.tool.name;
+    tab.title = list.length === 1 ? list[0]!.name : list.length > 1 ? `${list.length} files` : tool.value.name;
   }
 });
 /** Compressing shows what is large, and what rebuilding pages would lose before somebody can agree to it. */
-const weighing = computed(() => props.tool.id === 'compress-pdf' && usable.value.length > 0);
+const weighing = computed(() => tool.value.id === 'compress-pdf' && usable.value.length > 0);
 const rebuilding = computed(() => weighing.value && values.value.preset === 'reconstruct');
 const seen = ref(true);
 const changedPage = ref(0);
@@ -177,11 +234,11 @@ function take(w: Way) {
   again();
   if (w.run) void run();
 }
-const wrong = computed(() => problems(props.tool.fields, values.value));
+const wrong = computed(() => problems(tool.value.fields, values.value));
 /** The request as it stands, for showing what it would do. */
 const asked = computed(() => {
   if (!media.value || Object.keys(wrong.value).length) return null;
-  const step = props.tool.build(values.value, usable.value).steps[0];
+  const step = tool.value.build(values.value, usable.value).steps[0];
   return step?.op === 'media' ? { step, extras: second.value && extra.value ? [extra.value] : [] } : null;
 });
 const task = computed(() => (asked.value?.step.op === 'media' ? asked.value.step.settings.task : undefined));
@@ -191,15 +248,15 @@ const sampled = computed(() =>
 );
 /** The further file, while the settings ask for one. */
 const second = computed(() => {
-  const x = props.tool.extra;
+  const x = tool.value.extra;
   return x && (!x.when || x.when(values.value)) ? x : undefined;
 });
 const need = computed(() =>
-  props.tool.blank
+  tool.value.blank
     ? ''
-    : usable.value.length < (props.tool.min ?? 1)
-      ? props.tool.min
-        ? `Add at least ${props.tool.min} files`
+    : usable.value.length < (tool.value.min ?? 1)
+      ? tool.value.min
+        ? `Add at least ${tool.value.min} files`
         : 'Add a file to begin'
       : second.value && !extra.value
         ? `Choose the ${second.value.label.toLowerCase()}`
@@ -211,12 +268,13 @@ const need = computed(() =>
 );
 /** Requests typed in words show what they were taken to mean. */
 const steps = computed(() =>
-  props.tool.id === 'command' ? props.tool.build(values.value, usable.value).steps.map(describe) : [],
+  tool.value.id === 'command' ? tool.value.build(values.value, usable.value).steps.map(describe) : [],
 );
 /** What splitting the first file would do, while the settings make sense. */
 const splitting = computed(() => {
-  if (props.tool.id !== 'split' || !usable.value.length || Object.keys(wrong.value).length) return null;
-  const step = props.tool.build(values.value, usable.value).steps[0];
+  if (!splitChoice.value || !usable.value.length || Object.keys(wrong.value).length) return null;
+  if (tool.value.id === 'extract') return { by: 'ranges' as const, ranges: [String(values.value.pages)] };
+  const step = tool.value.build(values.value, usable.value).steps[0];
   return step?.op === 'split' ? step.rule : null;
 });
 /** Empty pages the person looked at and wants to keep; they belong to one file only. */
@@ -259,18 +317,18 @@ const outputs = computed(() => {
   return s && ended(s.state) ? s.items.flatMap((i) => i.outputs) : [];
 });
 const caution = computed(() => {
-  const c = props.tool.caution;
+  const c = tool.value.caution;
   return typeof c === 'function' ? c(values.value) : c;
 });
 async function follow(key: string) {
-  const more = await props.tool.follow?.(key, values.value);
+  const more = await tool.value.follow?.(key, values.value);
   if (more) values.value = { ...values.value, ...more };
 }
-const visible = computed(() => props.tool.fields.filter((f) => !f.when || f.when(values.value)));
+const visible = computed(() => tool.value.fields.filter((f) => !f.when || f.when(values.value)));
 const missing = computed(() =>
-  props.tool.id === 'remove-background' && values.value.by !== 'wall' && capabilities.value && !capabilities.value.background
+  tool.value.id === 'remove-background' && values.value.by !== 'wall' && capabilities.value && !capabilities.value.background
     ? 'The background model isn’t installed.'
-    : props.tool.id === 'restore' &&
+    : tool.value.id === 'restore' &&
         capabilities.value &&
         !capabilities.value.components.includes(values.value.gentle ? 'restore-gentle' : 'restore')
       ? 'This needs a picture model that isn’t installed.'
@@ -343,7 +401,7 @@ async function run() {
   for (const f of usable.value) {
     const issue = sourceProblem(f);
     if (!issue) continue;
-    if (props.tool.id === 'sign') {
+    if (tool.value.id === 'sign') {
       setSignConfirmed(false);
       signNote.value = issue;
     }
@@ -351,7 +409,7 @@ async function run() {
     return;
   }
   tried.value = true;
-  if (props.tool.id === 'sign') {
+  if (tool.value.id === 'sign') {
     const reason = signAllowed({
       confirmed: signConfirmed.value,
       accepted: signAccepted.value,
@@ -363,13 +421,13 @@ async function run() {
       return;
     }
   }
-  if (need.value || Object.keys(wrong.value).length) return;
+  if (need.value || Object.keys(wrong.value).length || (splitting.value && !splitReady.value)) return;
   starting.value = true;
   leftOut.value = [...omitted.value];
   followRun = !!root.value?.contains(document.activeElement);
   document.addEventListener('focusin', userMoved);
   try {
-    const rawPlan = props.tool.build(
+    const rawPlan = tool.value.build(
         values.value,
         second.value && extra.value ? [...usable.value, extra.value] : usable.value,
         beside.value,
@@ -395,7 +453,7 @@ async function run() {
     if (media.value) void rememberClips(values.value).catch(report);
     job.value = id;
     // Secrets stay only as long as they are needed.
-    for (const f of props.tool.fields) if (f.type === 'password' && props.tool.extra) values.value[f.key] = '';
+    for (const f of tool.value.fields) if (f.type === 'password' && tool.value.extra) values.value[f.key] = '';
     void finished(id).catch(report);
   } catch (e) {
     document.removeEventListener('focusin', userMoved);
@@ -428,8 +486,30 @@ watch([left, outputs], async ([show, list], [, old]) => {
 /** The list changed after this result was made. */
 const stale = ref(false);
 const drafts = computed(() => outputs.value.some((o) => !o.saved));
-unsaved.set(props.id, () => drafts.value);
-running.set(props.id, () => starting.value || underWay(job.value));
+const busy = () => starting.value || underWay(job.value) || saving.value;
+const issue = computed(() => usable.value.map(sourceProblem).find(Boolean));
+const signedMerge = computed(() => merging.value && usable.value.some((f) => f.info?.type === 'pdf' && f.info.signed));
+if (props.dock) {
+  const dock = props.dock;
+  const dirty = () => drafts.value || (changed.value && !outputs.value.length);
+  dock.dirty = dirty;
+  dock.busy = busy;
+  dock.guard = (leave) => {
+    if (busy()) notify('This task is still running', 'Wait for it to finish or cancel it first.');
+    else if (dirty()) pendingLeave.value = leave;
+    else leave();
+  };
+  watch(
+    [files, values, mergeSelections, extra, beside],
+    () => {
+      changed.value = true;
+    },
+    { deep: 2 },
+  );
+} else {
+  unsaved.set(props.id, () => drafts.value);
+  running.set(props.id, busy);
+}
 watch([files, mergeSelections], () => {
   // A finished result that nobody saved is worth more than an up-to-date form.
   if (drafts.value) stale.value = true;
@@ -441,7 +521,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div ref="root" class="tool split">
+  <div ref="root" class="tool split" :class="{ docked: dock }">
     <div
       class="work"
       :class="{
@@ -450,11 +530,25 @@ onUnmounted(() => {
       }"
     >
       <header>
-        <h1>{{ tool.name }}</h1>
+        <h1>{{ splitChoice ? 'Split PDF' : tool.name }}</h1>
         <p class="muted">{{ tool.summary }}</p>
       </header>
+      <div v-if="!job && splitChoice" class="switch" role="group" aria-label="Split into">
+        <button type="button" class="btn" :aria-pressed="tool.id === 'extract'" @click="switchSplit('extract')">One PDF</button>
+        <button type="button" class="btn" :aria-pressed="tool.id === 'split'" @click="switchSplit('split')">
+          Separate files
+        </button>
+      </div>
+      <div v-if="!job && tool.id === 'compress-pdf'" class="switch" role="group" aria-label="Compression goal">
+        <button type="button" class="btn" :aria-pressed="values.preset !== 'target'" @click="compression(false)">
+          Smaller file
+        </button>
+        <button type="button" class="btn" :aria-pressed="values.preset === 'target'" @click="compression(true)">
+          Size limit
+        </button>
+      </div>
       <FileList
-        v-if="!tool.blank"
+        v-if="!tool.blank && !(dock && job)"
         v-model="files"
         @picked="afterPick"
         :kinds="tool.kinds"
@@ -477,7 +571,7 @@ onUnmounted(() => {
           </button>
         </template>
       </FileList>
-      <div v-else-if="!outputs.length" class="sheetart" aria-hidden="true">
+      <div v-else-if="tool.blank && !outputs.length" class="sheetart" aria-hidden="true">
         <i :class="{ grid: values.grid === true, wide: values.landscape === 'landscape' }" />
       </div>
       <template v-if="!job">
@@ -489,9 +583,32 @@ onUnmounted(() => {
           @collapse="collapseMergePages(file.handle)"
         />
       </template>
-      <SplitPreview v-if="splitting && !job" v-model="kept" :file="usable[0]!" :rule="splitting" :single="usable.length === 1" />
+      <p v-if="issue" class="note warn" role="alert">{{ issue }}</p>
+      <template v-if="merging && usable.length && !job">
+        <p class="hint">{{ stem(usable[0]!.name) }}-merged.pdf · {{ plural(mergePageCount, 'page') }}</p>
+        <p v-if="signedMerge" class="note warn">Signatures on the originals do not certify the merged copy.</p>
+        <button
+          v-if="usable.every((f) => f.info?.type === 'pdf')"
+          type="button"
+          class="link start"
+          @click="openTool('interleave', usable)"
+        >
+          Alternate scans
+        </button>
+      </template>
+      <SplitPreview
+        v-if="splitting && !job && !issue"
+        v-model:ready="splitReady"
+        :one="tool.id === 'extract'"
+        :draft="session?.session === usable[0]?.handle ? session : undefined"
+        @select="selectPage"
+        v-model="kept"
+        :file="usable[0]!"
+        :rule="splitting"
+        :single="usable.length === 1"
+      />
       <SizeReport
-        v-if="weighing && !outputs.length"
+        v-if="weighing && !outputs.length && !issue"
         v-model:ready="seen"
         :files="usable"
         :ask="sizeAsk(values)"
@@ -563,7 +680,20 @@ onUnmounted(() => {
           </li>
         </ul>
       </details>
-      <ResultPanel :source="tool.id" v-if="job" :key="job" :excluded="excluded.length" :job="job" @again="again">
+      <p v-if="weighing && usable.length === 1" class="hint num">
+        Original · {{ exact(usable[0]!.bytes) }}<br />
+        <template v-if="values.limit">Limit · {{ exact(Number(values.limit)) }}<br /></template>
+        <template v-if="outputs.length">Result · {{ exact(outputs[0]!.facts.bytes) }}</template>
+      </p>
+      <ResultPanel
+        v-model:saving="saving"
+        :source="tool.id"
+        v-if="job"
+        :key="job"
+        :excluded="excluded.length"
+        :job="job"
+        @again="again"
+      >
         <template v-if="nextPdf" #review
           ><button type="button" class="btn" @click="compress(nextPdf.handle)">Compress PDF</button></template
         ><template v-else-if="weighing" #review
@@ -641,7 +771,9 @@ onUnmounted(() => {
         <button
           type="submit"
           class="btn primary big wide"
-          :disabled="starting || !!need || (tool.id === 'sign' && (!signConfirmed || signClosed))"
+          :disabled="
+            starting || !!issue || (splitting && !splitReady) || !!need || (tool.id === 'sign' && (!signConfirmed || signClosed))
+          "
         >
           {{ typeof tool.button === 'string' ? tool.button : tool.button(values) }}
         </button>
@@ -664,9 +796,76 @@ onUnmounted(() => {
         <p class="hint centre">{{ need || 'Runs on this computer. Your originals stay unchanged.' }}</p>
       </form>
     </aside>
+    <ModalDialog v-if="pendingLeave" title="Leave this task?" @close="pendingLeave = null">
+      <p>
+        {{ drafts ? 'The result has not been saved.' : 'The settings and file choices for this task will be lost.' }} Your PDF
+        stays open.
+      </p>
+      <div class="actions">
+        <button type="button" class="btn" autofocus @click="pendingLeave = null">Keep working</button>
+        <button type="button" class="btn danger" @click="pendingLeave()">Discard and continue</button>
+      </div>
+    </ModalDialog>
   </div>
 </template>
 <style scoped>
+.switch {
+  display: flex;
+  gap: 4px;
+}
+.switch .btn {
+  flex: 1;
+  white-space: normal;
+}
+.switch .btn[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+.tool.docked {
+  display: block;
+  height: auto;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.docked .work,
+.docked .inspector {
+  padding: 16px;
+  gap: 12px;
+  overflow: visible;
+  border: 0;
+}
+.docked .work {
+  padding-bottom: 0;
+}
+.docked .work h1 {
+  font-size: 19px;
+  padding-right: 34px;
+}
+.docked .form {
+  gap: 12px;
+}
+.docked :deep(.files) {
+  flex: none;
+  min-height: 0;
+}
+.docked :deep(.files .list) {
+  max-height: 230px;
+}
+.docked :deep(.files li),
+.docked :deep(.row) {
+  flex-wrap: wrap;
+}
+.docked :deep(.files li .grow) {
+  min-width: 90px;
+}
+.docked :deep(.fit) {
+  flex: none;
+  white-space: nowrap;
+}
+.docked :deep(.result) {
+  min-width: 0;
+}
+
 .tool {
   height: 100%;
   display: grid;

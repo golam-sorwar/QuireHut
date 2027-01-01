@@ -287,6 +287,10 @@ const steps = {
   async 'a picture opens large, zooms and closes with Escape'(page) {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(site + '/guides/pdfs.html')
+    const links = page.locator('.vp-doc .q-cards a')
+    assert.deepEqual(await links.locator('strong').allTextContents(), ['Compress PDF', 'Merge PDFs', 'Split PDF', 'Convert PDF'])
+    await links.nth(2).press('Enter')
+    await page.waitForURL(/#split-pdf$/)
     const picture = page.locator('.vp-doc p > img').first()
     await picture.scrollIntoViewIfNeeded()
     await page.locator('.vp-doc p > img[data-lightbox-ready]').first().press('Enter')
@@ -297,6 +301,7 @@ const steps = {
     await page.waitForFunction(width => document.querySelector('dialog.qh-lightbox img').getBoundingClientRect().width > width * 1.2, before)
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.activeElement?.matches('img[data-lightbox-ready]'))
   },
   async 'the menu of a phone opens and leads to a page'(page) {
     await page.setViewportSize({ width: 360, height: 780 })

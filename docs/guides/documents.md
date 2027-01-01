@@ -31,11 +31,11 @@ Use **Find and replace** to review one match or a group before changing them. Fo
 - **Letters from a list:** Choose **Tools → Letters from a list**, load a CSV, TSV or XLSX file and place column fields in your letter. A condition can include a paragraph only for a matching value. Matches respect capital letters.
 - **Check who gets a letter:** Choose **Preview letters** and filter by **Needs a look**. Check repeat names and missing values. Untick anyone to leave out. Hidden rows start unticked when you open the list here. Check the count, then save one document, one file per person in a ZIP or a folder, or a sheet of labels. **Review reminder** lets you follow up on unticked rows separately.
 - **Go on after a stop:** Choose the same list and the same folder, or **Continue a ZIP**. Files that are there stay as they are. Each one counts only when it has the words of that person’s letter. Otherwise the row says **Not saved**.
-- **Compare with earlier DOCX:** Choose **Tools → Compare with earlier DOCX** to review wording differences between two `.docx` copies. *(For comparing two PDFs, use [Compare documents](pdfs.md#check-and-protect).)*
+- **Compare with earlier DOCX:** Choose **Tools → Compare with earlier DOCX** to review wording differences between two `.docx` copies. *(For comparing two PDFs, use [Compare PDFs](pdfs.md#check-and-protect).)*
 - **Private page notes & reminders:** Choose **View → Original pages**, then **Add note** to keep private local notes beside a page. Use **Tools → Remind me** to link a paragraph to [Notes & Reminders](notes.md).
 
 [Complete Document Studio manual](../help.md#document-studio)
 
 ---
 
-**Related guides:** [PDFs & forms](pdfs.md) · [Spreadsheet Studio](spreadsheets.md) · [Notes & Reminders](notes.md) · [Document limitations](../limitations.md#spreadsheets-document-previews-and-notes)
+**Related guides:** [PDF Studio](pdfs.md) · [Spreadsheet Studio](spreadsheets.md) · [Notes & Reminders](notes.md) · [Document limitations](../limitations.md#spreadsheets-document-previews-and-notes)

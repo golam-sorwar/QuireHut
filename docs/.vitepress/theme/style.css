@@ -517,6 +517,23 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-note-b::before { left: 16px }
 .q-note-c { left: -6px; top: 47%; max-width: 188px; padding-left: 38px }
 
+@media (min-width: 1024px) {
+  #scene-pdf { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
+  #scene-pdf .q-window { grid-column: 1 / -1 }
+  #scene-pdf .q-note { position: relative; inset: auto; max-width: none; margin: 0 }
+}
+@media (max-width: 600px) {
+  #scene-pdf .q-window img, .vp-doc p > img:is([src*="/pdf-"], [src*="/edit-pdf"]) {
+    width: 100%;
+    height: min(153vw, 630px);
+    object-fit: cover;
+    object-position: 13% top;
+  }
+  #scene-pdf .q-window img { height: min(92vw, 400px) }
+  .vp-doc p > img[src*="/pdf-start"] { object-position: 13% center; height: min(72vw, 320px) }
+  .vp-doc p > img:is([src*="/pdf-compress"], [src*="/pdf-merge"], [src*="/pdf-convert"], [src*="/pdf-split"]) { object-position: right top }
+}
+
 /* Images: drag or tap presets to compare, beside the files made from the same photo */
 .q-scene-images .q-panel-box { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) }
 .q-compare-wrap { display: flex; flex-direction: column; min-width: 0 }

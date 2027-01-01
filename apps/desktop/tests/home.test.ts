@@ -39,7 +39,13 @@ describe('Home', () => {
     try {
       await flushPromises();
       const names = w.findAll('.card strong').map((el) => el.text());
-      expect(names.slice(0, 4)).toEqual(['Document Studio', 'Spreadsheet Studio', 'Developer Tools', 'Notes & Reminders']);
+      expect(names.slice(0, 5)).toEqual([
+        'PDF Studio',
+        'Document Studio',
+        'Spreadsheet Studio',
+        'Developer Tools',
+        'Notes & Reminders',
+      ]);
       expect(names.filter((name) => name === 'Spreadsheet Studio')).toHaveLength(1);
       expect(names).not.toContain('Browser');
       expect(w.text()).not.toContain('Recent files');
@@ -141,19 +147,19 @@ describe('Home', () => {
     await flushPromises();
     const text = w.text();
     for (const name of [
-      'Edit PDF',
+      'Edit PDF text or pictures',
       'Compress PDF',
-      'Merge',
-      'Split',
+      'Merge PDFs',
+      'Split PDF',
       'Organise pages',
       'PDF to Word',
       'PDF to Excel',
-      'Compare documents',
+      'Compare PDFs',
     ])
       expect(text, name).toContain(name);
     const cards = w.findAll('button.card');
-    expect(cards.filter((c) => c.text().includes('Edit PDF'))).toHaveLength(1);
-    expect(cards.filter((c) => c.text().includes('Compare documents'))).toHaveLength(1);
+    expect(cards.filter((c) => c.text().includes('Edit PDF text or pictures'))).toHaveLength(1);
+    expect(cards.filter((c) => c.text().includes('Compare PDFs'))).toHaveLength(1);
   });
 
   it('searches tools on the page and opens the first match with Enter', async () => {
@@ -195,7 +201,7 @@ describe('Home', () => {
       .find((b) => b.text() === 'Clear')!
       .trigger('click');
     expect(second.find('#fav').exists()).toBe(true);
-    expect(second.text()).toContain('Split');
+    expect(second.text()).toContain('Split PDF');
   });
 
   it('links directly from All tools to Settings → Manage Features', async () => {
@@ -212,13 +218,13 @@ describe('Home', () => {
 
   it('adds and removes a favourite from the All tools card without opening the tool', async () => {
     const w = mount(ToolsView);
-    const star = w.get('button[aria-label="Split is a favourite"]');
+    const star = w.get('button[aria-label="Split PDF is a favourite"]');
     expect(star.attributes('aria-pressed')).toBe('false');
     await star.trigger('click');
     await nextTick();
     expect(settings.favourites).toContain('split');
     expect(store.tabs).toHaveLength(1);
-    await w.get('button[aria-label="Split is a favourite"]').trigger('click');
+    await w.get('button[aria-label="Split PDF is a favourite"]').trigger('click');
     await nextTick();
     expect(settings.favourites).not.toContain('split');
   });

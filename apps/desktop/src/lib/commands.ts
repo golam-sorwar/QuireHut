@@ -6,8 +6,11 @@ import type { ImageFormat } from '@/bindings/ImageFormat';
 import type { Kind } from '@/bindings/Kind';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
+import { pageList, requestText, takeSize } from './requestValues';
 import { describe } from './describe';
 import { start, toolById, type Plan, type Tool, type Values } from './tools';
+
+export { pageList } from './requestValues';
 
 type FormTool = Extract<Tool, { view: 'form' }>;
 export interface Command {
@@ -45,43 +48,6 @@ function kinds(words: string): Kind[] {
   if (new RegExp(`^${lead}${imageWord}$`).test(w)) return ['image'];
   if (new RegExp(`^${lead}${pdfWord}$`).test(w)) return ['pdf'];
   return [];
-}
-
-const unit: Record<string, number> = { kb: 1e3, mb: 1e6, gb: 1e9, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3 };
-const sizeWords = String.raw`(?:to\s+)?(below|under|less than|smaller than|within|at most|up to|max|maximum|no more than|to)?\s*(\d[\d.,]*)\s*([kmg]i?b)\b`;
-/** “below” leaves out the size itself; “at most” includes it. */
-function limitOf(m: RegExpExecArray): number | undefined {
-  const text = /^\d{1,3}(,\d{3})+$/.test(m[2]!) ? m[2]!.replaceAll(',', '') : m[2]!.replace(',', '.');
-  const n = Number(text) * unit[m[3]!]!;
-  const strict = /below|under|less|smaller/.test(m[1] ?? '');
-  const limit = strict ? Math.ceil(n - 1) : Math.floor(n);
-  return limit >= 1 ? limit : undefined;
-}
-function takeSize(t: string): { rest: string; limit?: number } | null {
-  const m = new RegExp(sizeWords).exec(t);
-  if (!m) return { rest: t };
-  const limit = limitOf(m);
-  return limit ? { rest: `${t.slice(0, m.index)} ${t.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim(), limit } : null;
-}
-
-/** “5 to 12, 15 and the last” as the page list every tool takes. */
-export function pageList(t: string): string | null {
-  const first = /^(?:the )?first (\d+)(?: pages?)?$/.exec(t);
-  if (first) return Number(first[1]) > 1 ? `1-${first[1]}` : '1';
-  const one = /^(?:the )?(first|last|odd|even)(?: pages?)?$/.exec(t);
-  if (one) return one[1] === 'first' ? '1' : one[1]!;
-  const m = /^(?:the )?pages? (.+)$/.exec(t);
-  if (!m) return null;
-  const list = m[1]!
-    .replace(/\s*(?:-|\bto\b|\bthrough\b|\buntil\b)\s*/g, '-')
-    .replace(/\s*(?:,\s*and\b|,|\band\b)\s*/g, ',')
-    .replace(/the /g, '')
-    .replaceAll(',', ', ');
-  return /^(?:[1-9]\d*|last|odd|even|all)(?:-(?:[1-9]\d*|last))?(?:, (?:[1-9]\d*|last|odd|even)(?:-(?:[1-9]\d*|last))?)*$/.test(
-    list,
-  )
-    ? list
-    : null;
 }
 
 const pictureFormats: Record<string, ImageFormat> = {
@@ -160,7 +126,7 @@ function languagesIn(t: string, installed: string[]): string[] | null {
 /** All the ways one instruction can be meant. */
 function read(t: string, installed: string[], usual: string[]): Part[] {
   let m: RegExpExecArray | null;
-  if ((m = /^(?:extract|keep|save|take)(?: only)? (.+)$/.exec(t))) {
+  if ((m = /^(?:extract|keep|save|take)(?: only| just)? (.+)$/.exec(t))) {
     const pages = pageList(m[1]!);
     if (pages) return [pdf('pages', { op: 'keep-pages', pages })];
   }
@@ -318,13 +284,7 @@ export const noun: Record<Kind, string> = {
 
 /** Everything a request can mean, each with its steps. `usual` are the recognition languages in the settings. */
 export function understand(text: string, installed: string[], usual: string[] = installed): Reading {
-  const t = text
-    .toLowerCase()
-    .replace(/[–—−]/g, '-')
-    .replace(/[“”"’.!?]+$/g, '')
-    .replace(/\bplease\b/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const t = requestText(text);
   if (!new RegExp(`^(?:${verbs}|put together)\\b`).test(t) && !new RegExp(`^${imageWord} (?:in)?to `).test(t))
     return { commands: [], missed: '' };
   const clauses = t
@@ -372,7 +332,7 @@ export const commandTool = (c: Command): FormTool => ({
   icon: 'play',
   group: 'Automate',
   aliases: '',
-  kinds: c.combine && c.steps[0] === 'Merge' ? ['pdf', 'image'] : [c.kind],
+  kinds: c.combine && c.kind === 'pdf' ? ['pdf', 'image'] : [c.kind],
   many: true,
   ordered: c.combine,
   fields: [],

@@ -70,7 +70,13 @@ export interface Plan {
 export type Group =
   'Edit PDF' | 'Organise pages' | 'Convert' | 'Images' | 'Video Tools' | 'Audio Tools' | 'Protect and review' | 'Automate';
 export type Mode = 'view' | 'edit' | 'add' | 'annotate' | 'form' | 'redact' | 'pages';
+export const pdfMenus = ['File', 'Edit', 'Pages', 'Forms', 'Scan & read', 'Review & protect', 'Export'] as const;
+export type PdfMenu = (typeof pdfMenus)[number];
+export const pdfShortcuts = ['compress-pdf', 'merge', 'split', 'convert-pdf'] as const;
+type PdfPath = [menu: PdfMenu, order: number, label: string, ...choices: string[]];
 interface Common {
+  pdf?: PdfPath;
+  formerName?: string;
   id: string;
   name: string;
   summary: string;
@@ -174,6 +180,7 @@ const form = (t: Omit<Extract<Tool, { view: 'form' }>, 'view' | 'kinds'> & { kin
 });
 const simple = (
   id: string,
+  pdf: PdfPath,
   name: string,
   summary: string,
   icon: IconName,
@@ -182,11 +189,26 @@ const simple = (
   button: string,
   op: Operation,
   pattern: string,
+  formerName?: string,
 ): Tool =>
-  form({ id, name, summary, icon, group, aliases, many: true, fields: [], button, build: () => ({ steps: [op], pattern }) });
-const images = (id: string, format: ImageFormat, label: string, aliases: string): Tool =>
   form({
     id,
+    pdf,
+    name,
+    formerName,
+    summary,
+    icon,
+    group,
+    aliases,
+    many: true,
+    fields: [],
+    button,
+    build: () => ({ steps: [op], pattern }),
+  });
+const images = (id: string, order: number, format: ImageFormat, label: string, aliases: string): Tool =>
+  form({
+    id,
+    pdf: ['Export', order, 'Convert', `${label} pages`],
     name: `PDF to ${label}`,
     summary: `Save each page as a ${label} picture`,
     icon: 'image',
@@ -301,9 +323,18 @@ export const tableOptions = (v: Values): TableOptions => ({
   values: b(v, 'values'),
   review: b(v, 'review'),
 });
-const office = (id: string, name: string, icon: IconName, aliases: string, summary: string, fields: Field[] = []): Tool =>
+const office = (
+  id: string,
+  order: number,
+  name: string,
+  icon: IconName,
+  aliases: string,
+  summary: string,
+  fields: Field[] = [],
+): Tool =>
   form({
     id,
+    pdf: ['File', order, 'Create PDF', name.replace(' to PDF', '')],
     name,
     summary,
     icon,
@@ -328,6 +359,36 @@ const office = (id: string, name: string, icon: IconName, aliases: string, summa
 
 export const tools: Tool[] = [
   ...mediaTools,
+  {
+    id: 'pdf-studio',
+    name: 'PDF Studio',
+    summary: 'Read or edit a PDF, or start with a task',
+    icon: 'page',
+    group: 'Automate',
+    aliases: 'open edit organise pages scan read review protect',
+    kinds: P,
+    view: 'page',
+  },
+  {
+    id: 'create-pdf',
+    name: 'Create PDF',
+    summary: 'Start with a blank page, pictures or another file',
+    icon: 'plus',
+    group: 'Convert',
+    aliases: 'make new convert to pdf',
+    kinds: ['document', 'image'],
+    view: 'page',
+  },
+  {
+    id: 'convert-pdf',
+    name: 'Convert PDF',
+    summary: 'Make a PDF or export one to another format',
+    icon: 'convert',
+    group: 'Convert',
+    aliases: 'convert from pdf to word excel jpg text',
+    kinds: ['pdf', 'document', 'image'],
+    view: 'page',
+  },
   {
     id: 'document-studio',
     kinds: ['document'],
@@ -406,7 +467,9 @@ export const tools: Tool[] = [
     id: 'edit-pdf',
     view: 'document',
     mode: 'edit',
-    name: 'Edit PDF',
+    pdf: ['Edit', 1, 'Edit text or pictures'],
+    name: 'Edit PDF text or pictures',
+    formerName: 'Edit PDF',
     summary: 'Change existing text and pictures',
     icon: 'pen',
     group: 'Edit PDF',
@@ -417,7 +480,9 @@ export const tools: Tool[] = [
     id: 'view-pdf',
     view: 'document',
     mode: 'view',
-    name: 'Read and search',
+    pdf: ['Scan & read', 1, 'Read and search'],
+    name: 'Read and search a PDF',
+    formerName: 'Read and search',
     summary: 'View, search and copy from a PDF',
     icon: 'book',
     group: 'Edit PDF',
@@ -428,7 +493,9 @@ export const tools: Tool[] = [
     id: 'add-content',
     view: 'document',
     mode: 'add',
-    name: 'Add text and pictures',
+    pdf: ['Edit', 2, 'Add text or pictures'],
+    name: 'Add text or pictures to PDF',
+    formerName: 'Add text and pictures',
     summary: 'Draw or type your signature, or place text, shapes and pictures',
     icon: 'text',
     group: 'Edit PDF',
@@ -439,6 +506,7 @@ export const tools: Tool[] = [
     id: 'annotate',
     view: 'document',
     mode: 'annotate',
+    pdf: ['Review & protect', 1, 'Highlight and comment'],
     name: 'Highlight and comment',
     summary: 'Mark up a document for review',
     icon: 'highlight',
@@ -450,8 +518,10 @@ export const tools: Tool[] = [
     id: 'fill-form',
     view: 'document',
     mode: 'form',
-    name: 'Fill or build a form',
-    summary: 'Complete fields or add new ones',
+    pdf: ['Forms', 1, 'Fill & Sign'],
+    name: 'Fill & Sign',
+    formerName: 'Fill or build a form',
+    summary: 'Complete fields and add a visible signature',
     icon: 'form',
     group: 'Edit PDF',
     aliases: 'fields checkbox acroform fill & sign fill and sign',
@@ -460,7 +530,9 @@ export const tools: Tool[] = [
   {
     id: 'build-form',
     view: 'page',
-    name: 'Build a form',
+    pdf: ['Forms', 2, 'Create form fields'],
+    name: 'Create form fields',
+    formerName: 'Build a form',
     summary: 'Suggest and order fields, add sums and checks',
     icon: 'form',
     group: 'Edit PDF',
@@ -470,7 +542,9 @@ export const tools: Tool[] = [
   {
     id: 'fill-copies',
     view: 'page',
-    name: 'Fill many copies of a form',
+    pdf: ['Forms', 3, 'Fill from spreadsheet'],
+    name: 'Fill forms from a spreadsheet',
+    formerName: 'Fill many copies of a form',
     summary: 'One finished form for every row of a spreadsheet',
     icon: 'table',
     group: 'Edit PDF',
@@ -479,7 +553,9 @@ export const tools: Tool[] = [
   },
   form({
     id: 'form-data',
-    name: 'Form data to a file',
+    pdf: ['Forms', 4, 'Export answers'],
+    name: 'Export form answers',
+    formerName: 'Form data to a file',
     summary: 'Save the answers in a form as CSV, JSON or XFDF',
     icon: 'form',
     group: 'Edit PDF',
@@ -505,7 +581,9 @@ export const tools: Tool[] = [
     id: 'redact',
     view: 'document',
     mode: 'redact',
-    name: 'Redact',
+    pdf: ['Review & protect', 3, 'Redact'],
+    name: 'Redact PDF',
+    formerName: 'Redact',
     summary: 'Permanently remove sensitive content',
     icon: 'redact',
     group: 'Protect and review',
@@ -515,6 +593,7 @@ export const tools: Tool[] = [
   {
     id: 'find-redact',
     view: 'page',
+    pdf: ['Review & protect', 4, 'Redact', 'Find and redact'],
     name: 'Find and redact',
     summary: 'Review emails, numbers and names, then remove them',
     icon: 'redact',
@@ -526,6 +605,7 @@ export const tools: Tool[] = [
     id: 'organise',
     view: 'document',
     mode: 'pages',
+    pdf: ['Pages', 1, 'Organise pages'],
     name: 'Organise pages',
     summary: 'Reorder, rotate, delete and insert pages',
     icon: 'grid',
@@ -535,6 +615,7 @@ export const tools: Tool[] = [
   },
   form({
     id: 'find-replace',
+    pdf: ['Edit', 3, 'Find and replace'],
     name: 'Find and replace text',
     summary: 'Change a word or phrase throughout PDFs',
     icon: 'search',
@@ -582,7 +663,9 @@ export const tools: Tool[] = [
 
   form({
     id: 'merge',
-    name: 'Merge',
+    pdf: ['Pages', 2, 'Merge'],
+    name: 'Merge PDFs',
+    formerName: 'Merge',
     summary: 'Join PDFs and pictures into one PDF',
     icon: 'merge',
     group: 'Organise pages',
@@ -613,7 +696,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'interleave',
-    name: 'Combine front and back scans',
+    pdf: ['Pages', 3, 'Merge', 'Alternate scans'],
+    name: 'Alternate front and back scans',
+    formerName: 'Combine front and back scans',
     summary: 'Alternate pages from two scans',
     icon: 'layers',
     group: 'Organise pages',
@@ -650,7 +735,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'split',
-    name: 'Split',
+    pdf: ['Pages', 4, 'Split', 'Separate files'],
+    name: 'Split PDF',
+    formerName: 'Split',
     summary: 'Divide a PDF into several files',
     icon: 'split',
     group: 'Organise pages',
@@ -752,7 +839,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'extract',
-    name: 'Extract pages',
+    pdf: ['Pages', 5, 'Split', 'One PDF'],
+    name: 'Save selected pages as PDF',
+    formerName: 'Extract pages',
     summary: 'Save selected pages as a new PDF',
     icon: 'extract',
     group: 'Organise pages',
@@ -764,7 +853,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'remove-pages',
-    name: 'Remove pages',
+    pdf: ['Pages', 6, 'Organise pages', 'Delete'],
+    name: 'Delete PDF pages',
+    formerName: 'Remove pages',
     summary: 'Delete pages you don’t need',
     icon: 'trash',
     group: 'Organise pages',
@@ -776,7 +867,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'rotate-pdf',
-    name: 'Rotate pages',
+    pdf: ['Pages', 7, 'Organise pages', 'Rotate'],
+    name: 'Rotate PDF pages',
+    formerName: 'Rotate pages',
     summary: 'Turn sideways or upside-down pages',
     icon: 'rotate',
     group: 'Organise pages',
@@ -804,7 +897,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'crop-pdf',
-    name: 'Crop pages',
+    pdf: ['Pages', 8, 'Organise pages', 'Crop'],
+    name: 'Crop PDF pages',
+    formerName: 'Crop pages',
     summary: 'Trim margins by hand or automatically',
     icon: 'crop',
     group: 'Organise pages',
@@ -843,7 +938,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'page-size',
-    name: 'Change page size',
+    pdf: ['Pages', 9, 'Organise pages', 'Paper size'],
+    name: 'Change PDF paper size',
+    formerName: 'Change page size',
     summary: 'Fit pages to A4, Letter or another size',
     icon: 'page',
     group: 'Organise pages',
@@ -876,7 +973,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'imposition',
-    name: 'Several pages per sheet',
+    pdf: ['File', 9, 'Print', 'Pages per sheet'],
+    name: 'Pages per sheet',
+    formerName: 'Several pages per sheet',
     summary: 'Handouts, booklets and posters',
     icon: 'nup',
     group: 'Organise pages',
@@ -920,6 +1019,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'new-pdf',
+    pdf: ['File', 1, 'Create PDF', 'Blank page'],
     name: 'New PDF',
     summary: 'Start with empty or squared pages',
     icon: 'plus-page',
@@ -945,7 +1045,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'number-pages',
-    name: 'Page numbers',
+    pdf: ['Pages', 10, 'Page numbering', 'On the page'],
+    name: 'Add printed page numbers',
+    formerName: 'Page numbers',
     summary: 'Number pages, with Bates numbering',
     icon: 'hash',
     group: 'Edit PDF',
@@ -1009,7 +1111,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'page-labels',
-    name: 'Page labels',
+    pdf: ['Pages', 11, 'Page numbering', 'In the page list'],
+    name: 'Change page labels',
+    formerName: 'Page labels',
     summary: 'Show i, ii, iii or A-1 in page lists',
     icon: 'hash',
     group: 'Edit PDF',
@@ -1047,7 +1151,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'watermark-pdf',
-    name: 'Watermark PDF',
+    pdf: ['Edit', 4, 'Watermark', 'Text'],
+    name: 'Add text watermark',
+    formerName: 'Watermark PDF',
     summary: 'Stamp text across pages',
     icon: 'stamp',
     group: 'Edit PDF',
@@ -1084,7 +1190,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'picture-watermark',
-    name: 'Picture watermark for PDF',
+    pdf: ['Edit', 5, 'Watermark', 'Image'],
+    name: 'Add image watermark',
+    formerName: 'Picture watermark for PDF',
     summary: 'Put a logo or stamp on pages',
     icon: 'image',
     group: 'Edit PDF',
@@ -1138,7 +1246,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'comments',
-    name: 'List comments',
+    pdf: ['Review & protect', 2, 'Export comments'],
+    name: 'Export comments',
+    formerName: 'List comments',
     summary: 'Save all comments, answers and decisions',
     icon: 'note',
     group: 'Protect and review',
@@ -1166,7 +1276,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'pdf-details',
-    name: 'Title and details',
+    pdf: ['File', 8, 'Title and details'],
+    name: 'PDF title and details',
+    formerName: 'Title and details',
     summary: 'Edit title, author, subject and keywords',
     icon: 'info',
     group: 'Edit PDF',
@@ -1204,7 +1316,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'flatten',
-    name: 'Flatten',
+    pdf: ['Export', 14, 'Make fields and comments permanent'],
+    name: 'Make fields and comments permanent',
+    formerName: 'Flatten',
     summary: 'Make comments and form entries permanent',
     icon: 'flatten',
     group: 'Edit PDF',
@@ -1222,6 +1336,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'compress-pdf',
+    pdf: ['Export', 1, 'Compress'],
     name: 'Compress PDF',
     summary: 'Make a PDF smaller, or fit a size limit',
     icon: 'compress',
@@ -1328,6 +1443,7 @@ export const tools: Tool[] = [
   }),
   simple(
     'grayscale-pdf',
+    ['Export', 15, 'Greyscale'],
     'PDF to greyscale',
     'Remove colour, keeping text sharp',
     'contrast',
@@ -1339,6 +1455,7 @@ export const tools: Tool[] = [
   ),
   form({
     id: 'repair-pdf',
+    pdf: ['File', 10, 'Repair PDF'],
     name: 'Repair PDF',
     summary: 'Recover pages from a damaged file',
     icon: 'repair',
@@ -1353,6 +1470,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'ocr',
+    pdf: ['Scan & read', 3, 'Recognise text'],
     name: 'Recognise text',
     summary: 'Make scans searchable',
     icon: 'scan-text',
@@ -1370,7 +1488,9 @@ export const tools: Tool[] = [
   {
     id: 'review-ocr',
     view: 'review',
-    name: 'Check recognised text',
+    pdf: ['Scan & read', 4, 'Review recognised text'],
+    name: 'Review recognised text',
+    formerName: 'Check recognised text',
     summary: 'Correct uncertain words before saving',
     icon: 'checklist',
     group: 'Convert',
@@ -1379,7 +1499,9 @@ export const tools: Tool[] = [
   },
   form({
     id: 'ocr-data',
-    name: 'Text and positions from scans',
+    pdf: ['Scan & read', 5, 'Export text and positions'],
+    name: 'Export text and positions',
+    formerName: 'Text and positions from scans',
     summary: 'Text, tables of words, web pages or Word documents',
     icon: 'scan-text',
     group: 'Convert',
@@ -1412,7 +1534,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'archive-pdf',
-    name: 'PDF for archiving',
+    pdf: ['Export', 16, 'Archive copy (PDF/A)'],
+    name: 'Create archive PDF (PDF/A)',
+    formerName: 'PDF for archiving',
     summary: 'PDF/A-2b, readable for decades',
     icon: 'layers',
     group: 'Convert',
@@ -1433,6 +1557,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'key-sentences',
+    pdf: ['Scan & read', 6, 'Key sentences'],
     name: 'Key sentences',
     summary: 'The most typical sentences, quoted with pages',
     icon: 'highlight',
@@ -1458,7 +1583,9 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'ask-pdf',
-    name: 'Ask a document',
+    pdf: ['Scan & read', 7, 'Find related passages'],
+    name: 'Find related passages',
+    formerName: 'Ask a document',
     summary: 'Passages that share the most with a question',
     icon: 'search',
     group: 'Convert',
@@ -1485,6 +1612,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'translate',
+    pdf: ['Scan & read', 8, 'Translate'],
     name: 'Translate',
     summary: 'PDF, text and Markdown, translated on this computer',
     icon: 'convert',
@@ -1521,6 +1649,7 @@ export const tools: Tool[] = [
   {
     id: 'scan',
     view: 'scan',
+    pdf: ['Scan & read', 2, 'Scan from a device'],
     name: 'Scan from a device',
     summary: 'Use a scanner connected to this computer',
     icon: 'scan',
@@ -1530,6 +1659,7 @@ export const tools: Tool[] = [
   },
   form({
     id: 'images-to-pdf',
+    pdf: ['File', 2, 'Create PDF', 'Pictures'],
     name: 'Images to PDF',
     summary: 'Turn pictures or phone scans into a PDF',
     icon: 'page',
@@ -1560,6 +1690,7 @@ export const tools: Tool[] = [
   }),
   office(
     'office-to-pdf',
+    3,
     'Documents to PDF',
     'doc',
     'word excel powerpoint docx xlsx pptx odt rtf office',
@@ -1567,6 +1698,7 @@ export const tools: Tool[] = [
   ),
   office(
     'sheets-to-pdf',
+    4,
     'Spreadsheet to PDF',
     'table',
     'excel xlsx xls ods csv print range area fit width landscape headings',
@@ -1615,6 +1747,7 @@ export const tools: Tool[] = [
   ),
   office(
     'slides-to-pdf',
+    5,
     'Slides to PDF',
     'slides',
     'powerpoint pptx ppt odp notes hidden speaker presentation',
@@ -1626,6 +1759,7 @@ export const tools: Tool[] = [
   ),
   form({
     id: 'markdown-to-pdf',
+    pdf: ['File', 6, 'Create PDF', 'Markdown'],
     name: 'Markdown to PDF',
     summary: 'README files, notes and reports as PDF, Word document, web page or pictures',
     icon: 'doc',
@@ -1658,6 +1792,7 @@ export const tools: Tool[] = [
   },
   form({
     id: 'text-to-pdf',
+    pdf: ['File', 7, 'Create PDF', 'Web page or text'],
     name: 'Web page or text to PDF',
     summary: 'HTML, Markdown and plain text files',
     icon: 'code',
@@ -1681,22 +1816,25 @@ export const tools: Tool[] = [
       };
     },
   }),
-  images('pdf-to-jpg', 'jpeg', 'JPG', 'jpeg picture export pages'),
-  images('pdf-to-png', 'png', 'PNG', 'picture export pages transparent'),
-  images('pdf-to-webp', 'webp', 'WebP', 'picture export pages web'),
+  images('pdf-to-jpg', 7, 'jpeg', 'JPG', 'jpeg picture export pages'),
+  images('pdf-to-png', 8, 'png', 'PNG', 'picture export pages transparent'),
+  images('pdf-to-webp', 9, 'webp', 'WebP', 'picture export pages web'),
   simple(
     'extract-images',
-    'Extract pictures',
+    ['Export', 10, 'Convert', 'Original pictures'],
+    'Extract original pictures from PDF',
     'Save the original pictures inside a PDF',
     'extract',
     'Convert',
-    'photos embedded',
+    'photos embedded images',
     'Extract',
     { op: 'extract-images' },
     '{stem}-{part}.{ext}',
+    'Extract pictures',
   ),
   form({
     id: 'pdf-to-word',
+    pdf: ['Export', 2, 'Convert', 'Word'],
     name: 'PDF to Word',
     summary: 'Editable paragraphs, lists, tables and pictures',
     icon: 'doc',
@@ -1709,6 +1847,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'pdf-to-excel',
+    pdf: ['Export', 3, 'Convert', 'Excel'],
     name: 'PDF to Excel',
     summary: 'Tables become spreadsheet cells',
     icon: 'table',
@@ -1722,6 +1861,7 @@ export const tools: Tool[] = [
   {
     id: 'tables',
     view: 'tables',
+    pdf: ['Export', 4, 'Convert', 'Choose tables'],
     name: 'Choose tables in a PDF',
     summary: 'Mark tables, move column lines, check the cells',
     icon: 'table',
@@ -1731,6 +1871,7 @@ export const tools: Tool[] = [
   },
   form({
     id: 'pdf-to-csv',
+    pdf: ['Export', 5, 'Convert', 'CSV'],
     name: 'PDF to CSV',
     summary: 'Tables as plain data',
     icon: 'table',
@@ -1746,6 +1887,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'pdf-to-powerpoint',
+    pdf: ['Export', 6, 'Convert', 'PowerPoint'],
     name: 'PDF to PowerPoint',
     summary: 'One slide per page with editable text',
     icon: 'slides',
@@ -1766,6 +1908,7 @@ export const tools: Tool[] = [
   }),
   simple(
     'pdf-to-text',
+    ['Export', 11, 'Convert', 'Plain text'],
     'PDF to text',
     'Just the words',
     'text',
@@ -1777,6 +1920,7 @@ export const tools: Tool[] = [
   ),
   form({
     id: 'pdf-to-markdown',
+    pdf: ['Export', 12, 'Convert', 'Markdown'],
     name: 'PDF to Markdown',
     summary: 'Headings, lists and tables as Markdown',
     icon: 'code',
@@ -1789,6 +1933,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'pdf-to-html',
+    pdf: ['Export', 13, 'Convert', 'Web page'],
     name: 'PDF to web page',
     summary: 'One HTML file with its pictures inside',
     icon: 'code',
@@ -1825,7 +1970,8 @@ export const tools: Tool[] = [
     id: 'convert',
     view: 'image',
     panel: 'export',
-    name: 'Convert',
+    name: 'Convert image',
+    formerName: 'Convert',
     summary: 'JPG, PNG, WebP, AVIF and more',
     icon: 'convert',
     group: 'Images',
@@ -2067,7 +2213,9 @@ export const tools: Tool[] = [
 
   form({
     id: 'protect',
-    name: 'Protect PDF',
+    pdf: ['Review & protect', 7, 'Password', 'Add'],
+    name: 'Add a PDF password',
+    formerName: 'Protect PDF',
     summary: 'Add a password with AES-256 encryption',
     icon: 'lock',
     group: 'Protect and review',
@@ -2108,6 +2256,7 @@ export const tools: Tool[] = [
   }),
   form({
     id: 'sign',
+    pdf: ['Forms', 5, 'Sign with a certificate'],
     name: 'Sign with a certificate',
     summary: 'Prove who signed and that nothing changed',
     icon: 'signature',
@@ -2183,6 +2332,7 @@ export const tools: Tool[] = [
   {
     id: 'check',
     view: 'check',
+    pdf: ['Review & protect', 5, 'Check document'],
     name: 'Check document',
     summary: 'Contents, signatures, printing and privacy',
     icon: 'checklist',
@@ -2192,7 +2342,8 @@ export const tools: Tool[] = [
   },
   simple(
     'unlock',
-    'Remove password',
+    ['Review & protect', 8, 'Password', 'Remove'],
+    'Remove a PDF password',
     'Save a copy that opens freely',
     'unlock',
     'Protect and review',
@@ -2200,10 +2351,12 @@ export const tools: Tool[] = [
     'Remove password',
     { op: 'unlock' },
     '{stem}-unlocked.pdf',
+    'Remove password',
   ),
   {
     id: 'sanitise',
     view: 'page',
+    pdf: ['Review & protect', 9, 'Clean before sharing'],
     name: 'Clean before sharing',
     summary: 'Find and remove hidden data, comments and details',
     icon: 'shield',
@@ -2214,7 +2367,9 @@ export const tools: Tool[] = [
   {
     id: 'compare',
     view: 'compare',
-    name: 'Compare documents',
+    pdf: ['Review & protect', 6, 'Compare PDFs'],
+    name: 'Compare PDFs',
+    formerName: 'Compare documents',
     summary: 'See what changed between two PDFs',
     icon: 'compare',
     group: 'Protect and review',
@@ -2279,8 +2434,32 @@ const optional: Tool[] = [
     kinds: [],
   },
 ];
+export const pdfActions = tools
+  .flatMap(({ id, pdf }) => {
+    if (!pdf) return [];
+    const [menu, order, ...path] = pdf;
+    return [{ id, menu, order, path }];
+  })
+  .sort((a, b) => pdfMenus.indexOf(a.menu) - pdfMenus.indexOf(b.menu) || a.order - b.order);
+
 const byId = new Map([...tools, ...optional].map((t) => [t.id, t]));
 export const toolById = (id: string): Tool | undefined => (featureReady(id) ? byId.get(id) : undefined);
+export function pdfSections() {
+  const available = (id: string) => {
+    const t = toolById(id);
+    return t ? [t] : [];
+  };
+  return pdfMenus.map((name) => {
+    const list = pdfActions.filter((a) => a.menu === name).flatMap(({ id }) => available(id));
+    if (name === 'File') list.unshift(...available('create-pdf'));
+    if (name === 'Export') list.splice(1, 0, ...available('convert-pdf'));
+    return { name, list };
+  });
+}
+export function quickPdfTools() {
+  return pdfShortcuts.flatMap((id) => toolById(id) ?? []);
+}
+
 export const start = (fields: Field[]): Values => Object.fromEntries(fields.map((f) => [f.key, f.value]));
 
 /** Words match anywhere in the name, description or aliases; names rank first. */
@@ -2288,13 +2467,16 @@ export function findTools(query: string): Tool[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const available = [...tools, ...optional.filter((t) => featureReady(t.id))];
   if (!words.length) return available;
+  const phrase = words.join(' ');
   const score = (t: Tool): number => {
+    if (t.formerName?.toLowerCase() === phrase) return Number.MAX_SAFE_INTEGER;
+
     // “sign pdf” asks for a tool that signs and takes PDFs, whether or not its words say “PDF”.
     const takesPdf = t.kinds.includes('pdf');
     const name = t.name.toLowerCase(),
-      rest = `${t.summary} ${t.aliases}`.toLowerCase();
+      rest = `${t.summary} ${t.aliases} ${t.formerName ?? ''}`.toLowerCase();
     // Whoever types a whole name means that tool.
-    let total = name === words.join(' ') ? 10 : 0;
+    let total = name === phrase ? 10 : 0;
     for (const w of words) {
       const p = name.startsWith(w)
         ? 6
@@ -2309,7 +2491,7 @@ export function findTools(query: string): Tool[] {
       total += p;
     }
     // The order of words matters in names such as “md to pdf”.
-    return words.length > 1 && ` ${name}  ${t.aliases} `.includes(` ${words.join(' ')} `) ? total + 6 : total;
+    return words.length > 1 && ` ${name}  ${t.aliases} `.includes(` ${phrase} `) ? total + 6 : total;
   };
   return available
     .map((t): [Tool, number] => [t, score(t)])

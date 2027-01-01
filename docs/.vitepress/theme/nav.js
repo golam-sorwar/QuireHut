@@ -21,7 +21,7 @@ export const sections = [
     ],
     items: [
       ['layers', 'All features', 'Search by task, file type or platform', '/tools'],
-      ['pdf', 'PDFs and forms', 'Compress, redact, edit, convert and sign', '/guides/pdfs'],
+      ['pdf', 'PDF Studio', 'Compress, merge, split and convert', '/guides/pdfs'],
       ['table', 'Spreadsheet Studio', 'Edit workbooks, formulas, charts and compare', '/guides/spreadsheets'],
       ['text', 'Document Studio', 'Edit Word copies, letters and PDF previews', '/guides/documents'],
       ['book', 'Notes & Reminders', 'Local Markdown notes, checklists and alerts', '/guides/notes'],

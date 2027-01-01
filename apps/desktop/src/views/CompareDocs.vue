@@ -196,7 +196,7 @@ const label = (d: PageDifference) =>
 <template>
   <div v-if="!rows" class="pick">
     <header>
-      <h1>Compare documents</h1>
+      <h1>Compare PDFs</h1>
       <p class="muted">Add the earlier version first, then the later one.</p>
     </header>
     <FileList v-model="files" :kinds="['pdf']" many ordered title="Add two PDFs" /><button

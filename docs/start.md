@@ -57,9 +57,9 @@ If the checksum differs, stop and [report it privately](https://github.com/golam
 
 ## Make a first copy {#make-a-first-copy}
 
-1. On Home, choose **Open files…** and select a sample PDF.
-2. Make a small edit, choose **Save a copy**, pick a folder and reopen the copy to check it.
-3. Press **Ctrl+K** (**⌘K** on Mac) to jump to another tool such as **Compress PDF**. See [Features](tools.md).
+1. Choose **All tools → Studios → PDF Studio → Open PDF** and select a sample PDF.
+2. Choose **Edit**, make a small change, select **Save copy** and pick a folder. Reopen the copy to check it.
+3. Try [Compress, Merge, Split or Convert](guides/pdfs.md) above the page. Press **Ctrl+K** (**⌘K** on Mac) to find another [tool](tools.md).
 
 ## Update and restart {#update-and-restart}
 
