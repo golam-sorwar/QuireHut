@@ -111,11 +111,17 @@
   overflow: hidden;
 }
 .live figure.code figcaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 5px 12px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.8em;
   text-align: left;
+}
+.live figure.code figcaption button {
+  margin-left: auto;
 }
 .live figure.source {
   border-style: dashed;
