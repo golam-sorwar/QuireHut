@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const python = (code, ...args) => execFileSync('python3', ['-I', '-c', code, ...args], { encoding: 'utf8' });
@@ -59,15 +59,26 @@ with open(sys.argv[2], 'w') as f:
   await press('Create 40 letters');
   await letters.getByText(/^Creating letter ([4-9]|\d\d) of 40/).waitFor({ timeout: 60000 });
   await crash();
+  // A hard stop during publish can leave one private copy. Exercise that case
+  // even when the stop fell between letters. A retry must leave it untouched.
+  const pending = readdirSync(folder).filter((name) => /^\.[a-f0-9]{32}\.tmp$/.test(name));
+  assert.ok(pending.length <= 1, 'only one letter was in progress');
+  const partial = pending[0] ?? '.0123456789abcdef0123456789abcdef.tmp';
+  if (!pending.length) writeFileSync(join(folder, partial), 'unfinished', { flag: 'wx' });
   const before = new Map(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name))]));
-  assert.ok(before.size > 0 && before.size < 40, `the program ended in the middle, after ${before.size}`);
+  const completed = before.size - 1;
+  assert.ok(completed > 0 && completed < 40, `the program ended in the middle, after ${completed}`);
   await start('folder');
   await answer(folder);
   await press('Create 40 letters');
-  await letters.getByText(/^Saved \d+ letters\. \d+ (was|were) there already/).waitFor({ timeout: 120000 });
+  const saved = 40 - completed;
+  await letters
+    .getByText(`Saved ${saved} ${saved === 1 ? 'letter' : 'letters'}. ${completed} ${completed === 1 ? 'was' : 'were'} there already`)
+    .waitFor({ timeout: 120000 });
   await shot('letters-results');
-  const after = readdirSync(folder).sort();
-  assert.equal(after.length, 40);
+  const after = readdirSync(folder).filter((name) => name !== partial).sort();
+  assert.equal(after.length, 40, JSON.stringify(after));
+  assert.ok(after.every((name) => name.endsWith('.docx')));
   assert.equal(new Set(after.map((name) => name.split('-')[0])).size, 40, 'nobody has two letters');
   for (const [name, bytes] of before) assert.deepEqual(readFileSync(join(folder, name)), bytes, name);
 
