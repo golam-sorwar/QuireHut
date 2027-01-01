@@ -212,6 +212,7 @@ window.updatePage = ({id, nav, saved, sitePrefs, title, audible, studioSource, s
   byId('forward').disabled = !nav.forward;
   showLoading(!!nav.loading);
   reportPageError(page.local ? null : nav);
+  reportChrome();
   const url = nav.current || '';
   window.updateTab({id:page.id, origin:url && new URL(url).origin, title, audible});
   address.title = url;
@@ -225,7 +226,7 @@ let reportedChrome = 0;
 function reportChrome() {
   const header = document.querySelector('header');
   let bottom = header.getBoundingClientRect().bottom;
-  for (const id of ['askBar', 'handoffBar', 'splitBar', 'studioStatus']) {
+  for (const id of ['askBar', 'issueBar', 'handoffBar', 'splitBar', 'studioStatus']) {
     const extra = byId(id);
     if (extra.hidden) continue;
     const style = getComputedStyle(extra);
@@ -243,8 +244,8 @@ window.addEventListener('resize', () => {
   if (state) reportChrome();
 });
 function cycleFocus(backwards, fromPage = false) {
-  const tabs = !issueBar.hidden ? issueReason : document.querySelector('#tabs [role="tab"][tabindex="0"]') ?? document.querySelector('nav [data-action="new"]');
-  const messages = ['askBar','handoffBar','splitBar','studioStatus','message','sessionRestore','resourceNotice'].map(byId)
+  const tabs = document.querySelector('#tabs [role="tab"][tabindex="0"]') ?? document.querySelector('nav [data-action="new"]');
+  const messages = ['askBar','issueBar','handoffBar','splitBar','studioStatus','message','sessionRestore','resourceNotice'].map(byId)
     .filter(node => !node.closest('[hidden]') && node.textContent.trim());
   const panel = byId('browserPanel');
   const page = panel.hidden ? null : state.resources ? tabFilter : state.libraryOpen ? byId('filter') :
@@ -291,7 +292,7 @@ document.addEventListener('keydown', event => {
     send('unload');
   } else if (event.key === 'Escape') {
     const original = state.nav.review ?? (state.active === 'Web' ? state.nav.current : state.active ? address.title : '');
-    if (!issueBar.hidden) closeIssue(true);
+    if (!issueBar.hidden && (!field || issueBar.contains(document.activeElement))) closeIssue(true);
     else if (!findBar.hidden) closeFind(true);
     else if (field && (field.value !== original || !complete.hidden || !field.validity.valid)) {
       address.value = original;

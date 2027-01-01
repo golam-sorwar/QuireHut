@@ -453,6 +453,35 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
 
 const LOCAL_WORD: &str = "For a local site, enter its full address. Nothing was sent.";
 
+const LOCAL_ADDRESS: &str = "Local addresses and addresses made of numbers don’t open here. Use your default browser.";
+
+/// Typed text that can only be meant as an address of a device or as one made of numbers. Never a search.
+fn device(text: &str) -> bool {
+    use web_engine::{site_policy, Failure};
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match host.strip_prefix('[').and_then(|host| host.split_once(']')) {
+        Some((host, _)) => host,
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let local = || {
+        let url = Url::parse(&format!("https://{host}")).ok();
+        let visit = site_policy::Visit {
+            main: true,
+            ..Default::default()
+        };
+        url.is_some_and(|url| {
+            matches!(
+                site_policy::decide(&url, visit),
+                site_policy::Verdict::Refuse(Failure::OwnNetwork)
+            )
+        })
+    };
+    host.parse::<IpAddr>().is_ok()
+        || host.eq_ignore_ascii_case("localhost")
+        || host.contains('.') && !host.contains(char::is_whitespace) && local()
+}
+
 /// The web address in typed text, whatever words it contains.
 fn website(text: &str) -> Option<Url> {
     use web_engine::site_policy::{decide, Verdict, Visit};
@@ -492,6 +521,7 @@ pub fn browse(input: &str, engine: &str) -> Intent {
         Intent::External(url) => return Intent::External(url),
         Intent::Search(url) => !search_needs_confirmation(&url),
         Intent::Reject(LOCAL_WORD) => return Intent::Reject(LOCAL_WORD),
+        _ if device(text) => return Intent::Reject(LOCAL_ADDRESS),
         _ => {
             !words.starts_with(['/', '~'])
                 && !words.contains(['@', '\\'])
@@ -1014,6 +1044,29 @@ mod tests {
         ] {
             assert!(matches!(submitted(query, "google"), Intent::Reject(_)), "{query}");
         }
+    }
+
+    #[test]
+    fn a_typed_address_of_a_device_is_never_sent_to_a_search_engine() {
+        for input in [
+            "192.168.1.1",
+            "192.168.1.1/admin?user=me",
+            "10.0.0.1:8080",
+            "[fd00::1]",
+            "8.8.8.8",
+            "office.local",
+            "nas.lan/files",
+            "localhost/class",
+        ] {
+            assert!(
+                matches!(browse(input, "google"), Intent::Reject(LOCAL_ADDRESS)),
+                "{input}"
+            );
+        }
+        for input in ["3.14", "node.js 20", "what is 192.168.1.1", "rust 1.90"] {
+            assert!(!matches!(browse(input, "google"), Intent::Reject(_)), "{input}");
+        }
+        assert!(matches!(browse("bbc.co.uk/news", "google"), Intent::Open(_)));
     }
 
     #[test]

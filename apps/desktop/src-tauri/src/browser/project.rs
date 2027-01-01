@@ -22,6 +22,8 @@ pub(super) struct Status {
     pub back: bool,
     pub forward: bool,
     pub failure: Option<Failure>,
+    /// The site that did not open. An older page can still be in view.
+    pub missed: Option<String>,
     pub blocked: bool,
     pub title: String,
     /// From 0 to 1.

@@ -301,9 +301,9 @@
     #issueStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
     #loadIssue svg {display:block;color:currentColor;width:16px;height:16px}
     @media(max-width:720px) { #loadIssue span,#siteInfo span {display:none} #siteInfo.unsafe {width:29px;padding:0} }
-    nav.explaining>:not(#issueBar) {display:none}
-    #issueBar {display:flex;align-items:center;gap:8px;width:100%}
-    #issueReason {flex:1;min-width:0;max-height:51px;overflow:auto;white-space:normal;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:17px;color:var(--warn)}
+    #issueBar {display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
+    #issueBar>div {flex:1;min-width:0;overflow-wrap:anywhere}
+    #issueReason {margin:0;line-height:17px}
     #issueReview {font-size:13px;color:var(--accent);background:var(--soft)}
     #askBar {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
     #askBar>div:first-child {flex:1 1 260px;min-width:0}

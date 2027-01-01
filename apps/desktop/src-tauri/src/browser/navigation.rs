@@ -63,13 +63,11 @@ fn trouble(reason: Failure) -> &'static str {
     match reason {
         Failure::Offline => "You seem to be offline. Check your connection and reload.",
         Failure::NotFound => "No site has this name. Check the address for typing mistakes.",
-        Failure::Certificate => {
-            "This site can’t prove who it is, so its page did not open. Its certificate is not valid."
-        }
+        Failure::Certificate => "This site can’t prove who it is, because its certificate is not valid.",
         Failure::OwnNetwork => "This address leads to your own computer or network, which websites here can’t reach.",
         Failure::Numbers => "Addresses made of numbers don’t open here. Use the name of the site.",
         Failure::Unsupported => "This kind of address doesn’t open here.",
-        Failure::NoSecureConnection => "This site has no secure connection, so its page did not open.",
+        Failure::NoSecureConnection => "This site has no secure connection.",
         Failure::TooManyRedirects => "This site keeps sending the page on. Try again later.",
         Failure::Stopped => "This page stopped working. Reload it to continue.",
         Failure::Other => "The page couldn’t load. Check the address or try again later.",
@@ -386,7 +384,7 @@ impl Navigation {
         let message = if sign_in && destination.is_none() {
             "The site before sign-in is unknown. Enter its address in your default browser."
         } else if pending.is_some() && destination.is_none() {
-            "No safe public HTTPS address is available. Enter the site address in your default browser."
+            "This address doesn’t open here. Type it into your default browser."
         } else if status.blocked {
             "Link or pop-up blocked. You can review the current site for your default browser."
         } else if let Some(reason) = status.failure {
@@ -401,6 +399,7 @@ impl Navigation {
             "progress":status.progress,
             "blocked":status.blocked || status.failure.is_some_and(refused),
             "message":message,
+            "failed":status.failure.map(|_| status.missed.as_deref().unwrap_or_default()),
             "review":destination.map(Url::as_str),
             "sensitiveSearch":pending.is_some_and(|p| p.sensitive_search),
             "local":local,

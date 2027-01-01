@@ -937,6 +937,24 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['external:47', 'outside:24']);
   });
 
+  it('says at once which site did not open, and never offers the older page in its place', () => {
+    const { dom, reader, nav, render, el, address } = setup();
+    render({ readers: [{ ...reader, live: true }] });
+    address.focus();
+    const failed = { ...nav, message: 'No site has this name.', failed: 'missing.example' };
+    dom.updatePage({ id: '47', nav: failed, saved: false });
+    expect(el('#issueBar').hidden).toBe(false);
+    expect(el('#issueBar').textContent).toContain('missing.example didn’t open');
+    expect(el('#issueReview').hidden).toBe(true);
+    expect(dom.document.activeElement).toBe(address);
+    dom.updatePage({
+      id: '47',
+      nav: { ...failed, message: 'You seem to be offline.', failed: new URL(nav.current).hostname },
+      saved: false,
+    });
+    expect(el('#issueReview').hidden).toBe(false);
+  });
+
   it('retires failure details when navigating, switching tabs or entering another tool', () => {
     const { dom, reader, render, nav, sent, el, click } = setup();
     const live = { ...reader, live: true };

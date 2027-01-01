@@ -3,7 +3,6 @@ const findText = byId('findText');
 let lastFind = '';
 function openFind() {
   if (byId('findButton').hidden) return;
-  closeIssue();
   findBar.hidden = false;
   findBar.parentElement.classList.add('finding');
   findText.focus();
