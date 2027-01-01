@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -34,15 +35,34 @@ const product = trial ? 'QuireHut Trial' : 'QuireHut';
 // Without a shell, which would read the spaces and signs in the name of a folder as its own.
 const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
 
+/** The disk of a mounted HFS+ image, such as /dev/disk5 for the volume /dev/disk5s1. The folder when nobody knows. */
+function diskOf(mount) {
+  try {
+    return /^(\/dev\/disk\d+)(?:s\d+)*\s/m.exec(execFileSync('df', ['-P', mount], { encoding: 'utf8' }))[1];
+  } catch {
+    return mount;
+  }
+}
+
 /** Ejects a disk image. macOS can look into a new one for a moment and refuses until it is done. */
-export function detach(mount, call = run, pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
-  for (let left = 12; ; left--) {
+export function detach(
+  mount,
+  call = run,
+  pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+  disk = diskOf(mount),
+  attached = existsSync,
+) {
+  for (let left = 12, at = mount; ; left--) {
     try {
-      return call('hdiutil', ['detach', mount]);
+      return call('hdiutil', ['detach', at]);
     } catch (error) {
+      if (!attached(disk)) return;
       // Another reason stays the same, however often it is tried. Never forced, because changes could be lost.
       if (error.status !== 16 || !left) throw error;
       pause(5000);
+      // A refused disk can have lost its volume already, and then the folder leads nowhere.
+      if (!attached(disk)) return;
+      at = disk;
     }
   }
 }
@@ -301,7 +321,7 @@ function trialImage(appBundle) {
   mkdirSync(dir, { recursive: true });
   const work = mkdtempSync(join(dir, '.trial-'));
   run('cp', ['-cR', appBundle, work]);
-  run('hdiutil', ['create', '-quiet', '-ov', '-volname', product, '-srcfolder', work, '-format', 'ULFO', join(dir, `${product}.dmg`)]);
+  run('hdiutil', ['create', '-quiet', '-ov', '-volname', product, '-srcfolder', work, '-fs', 'HFS+', '-format', 'ULFO', join(dir, `${product}.dmg`)]);
   rmSync(work, { recursive: true });
 }
 

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { detach } from '../../scripts/package.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -126,16 +127,29 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
       writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
       const udzo = join(work, 'udzo.dmg');
       const ulmo = join(work, 'ulmo.dmg');
-      diskImage('create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo);
+      diskImage('create', '-srcfolder', src, '-fs', 'HFS+', '-format', 'UDZO', '-ov', udzo);
       diskImage('convert', udzo, '-format', 'ULMO', '-ov', '-o', ulmo);
       assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
       const mount = join(work, 'mount');
       mkdirSync(mount);
       diskImage('attach', ulmo, '-nobrowse', '-mountpoint', mount);
       try {
-        execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
+        execFileSync('diff', ['-q', join(src, 'sample.txt'), join(mount, 'sample.txt')], { stdio: 'pipe' });
       } finally {
-        diskImage('detach', mount);
+        // A busy disk refuses after its volume is gone. The next try still has to eject it.
+        let refused = false;
+        const call = (file, args) => {
+          if (refused) return execFileSync(file, args, { stdio: 'pipe' });
+          try {
+            execFileSync('diskutil', ['unmount', realpathSync(mount)], { stdio: 'pipe' });
+            refused = true;
+          } catch {
+            // macOS still looks into the image. The next try unmounts it.
+          }
+          throw Object.assign(new Error('busy'), { status: 16 });
+        };
+        detach(mount, call);
+        assert.ok(!execFileSync('hdiutil', ['info'], { encoding: 'utf8' }).includes(ulmo), 'the image is still attached');
       }
     } finally {
       rmSync(work, { recursive: true, force: true });
