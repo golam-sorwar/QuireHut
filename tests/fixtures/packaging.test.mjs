@@ -205,6 +205,7 @@ test('packaging works in a folder with spaces and signs that a shell would read'
       const config = call.args[call.args.indexOf('--config') + 1];
       assert.ok(config.includes(' & (test) %PATH% '), config);
       assert.ok(JSON.parse(readFileSync(config, 'utf8')).bundle.resources);
+      assert.equal(JSON.parse(readFileSync(config, 'utf8')).bundle.windows, undefined);
       assert.ok(existsSync(join(call.cwd, 'src-tauri/tauri.conf.json')), call.cwd);
       const { identifier, productName } = JSON.parse(readFileSync(config, 'utf8'));
       assert.deepEqual([identifier, productName, call.target, call.lto], [undefined, undefined, undefined, undefined]);
@@ -220,6 +221,7 @@ test('packaging works in a folder with spaces and signs that a shell would read'
       const config = JSON.parse(readFileSync(call.args[call.args.indexOf('--config') + 1], 'utf8'));
       assert.deepEqual([config.productName, config.identifier], ['QuireHut Trial', 'studio.foliofern.desktop.trial']);
       assert.deepEqual([config.plugins.updater.endpoints, config.bundle.fileAssociations], [[], null]);
+      assert.equal(config.bundle.windows.nsis.installerHooks, null);
       assert.ok(call.target.endsWith(join('target', 'trial')) && call.lto === 'off', call.target);
     }
   } finally {

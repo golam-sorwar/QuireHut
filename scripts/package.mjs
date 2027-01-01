@@ -2,6 +2,7 @@
 // Builds installers for this computer: `node scripts/package.mjs [--trial] [bundle,…]`.
 // --trial builds sooner, to look at the installed application here. It has a name, a place for its data and a build
 // folder of its own, does not look for updates and opens no files by default. Its programs are larger and slower.
+// It shares two things with the real one: starting at login, and the folder that `quirehut-cli mail` uses by itself.
 // On Linux both packages own the same commands in /usr/bin, so a trial cannot be installed beside the real one.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { duplicateLibraries } from './size-guard.mjs';
@@ -185,7 +186,9 @@ if (import.meta.main) {
       identifier: 'studio.foliofern.desktop.trial',
       plugins: { updater: { endpoints: [] } },
     };
-    writeFileSync(at, JSON.stringify(trial ? { ...own, bundle: { ...bundle, fileAssociations: null } } : { bundle }));
+    // The hooks of the Windows installer would take "Open with" from the real application, and remove its older version.
+    const apart = { fileAssociations: null, windows: { nsis: { installerHooks: null } } };
+    writeFileSync(at, JSON.stringify(trial ? { ...own, bundle: { ...bundle, ...apart } } : { bundle }));
     return at;
   };
 
