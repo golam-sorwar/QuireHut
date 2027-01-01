@@ -80,6 +80,15 @@ impl<V> Tabs<V> {
         }
     }
 
+    /// The page of the tab that this would close.
+    #[cfg(feature = "project-preview")]
+    pub fn closes(&self, action: &Action) -> Option<&super::project::Project> {
+        let Action::Reader(readers::Command::Tab("close-tab", id)) = action else {
+            return None;
+        };
+        self.readers.slots.iter().find(|t| t.id == *id)?.project.as_ref()
+    }
+
     pub fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
             Action::Reader(readers::Command::Tab("reset-tab", id)) if self.can_reset_session(*id) => {

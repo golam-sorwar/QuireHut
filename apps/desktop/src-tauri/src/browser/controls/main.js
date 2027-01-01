@@ -131,7 +131,8 @@ function render(next, failed) {
   byId('reviewDetails').hidden = sensitive;
   if (sensitive) {
     byId('question').textContent = 'This search may contain a secret';
-    summary.textContent = 'Nothing has been sent. The search engine (' + new URL(nav.review).hostname + ') may keep your words. Remove passwords or keys first. Review search checks the destination without sending it.';
+    summary.textContent = 'Nothing has been sent. The search engine (' + new URL(nav.review).hostname + ') may keep your words. Remove passwords or keys first.' + (offline ? ' Review search checks the destination without sending it.' : '');
+    byId('search-review').textContent = offline ? 'Review search' : 'Search anyway';
     cancelReview.setAttribute('aria-describedby', 'question reviewSummary');
   } else if (nav.handoff) {
     const reason = nav.signIn ? 'Only the previous site’s home page will open, not the sign-in link. Sign in there if needed. ' :

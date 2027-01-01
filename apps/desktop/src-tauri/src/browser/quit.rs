@@ -63,11 +63,14 @@ impl Round {
 
     pub fn step<V>(&mut self, tabs: &Tabs<V>, now: Instant) -> Quit {
         if let Some(asked) = &self.asked {
-            let front = tabs.in_reader() && tabs.readers.active().id == asked.id;
             let open = page(tabs, asked.id).is_some();
             if asked.person && open {
-                // Another tab in front withdraws the question.
-                return if front { Quit::Waits } else { Quit::Stays };
+                // A question out of view is withdrawn. The other half of a split view stays in view.
+                return if tabs.in_view(asked.id) {
+                    Quit::Waits
+                } else {
+                    Quit::Stays
+                };
             }
             if open && now.duration_since(asked.since) < SILENT_AFTER {
                 return Quit::Waits;
@@ -79,7 +82,9 @@ impl Round {
             let Some(closing) = page(tabs, id).map(Project::close) else {
                 continue;
             };
-            if closing != Closing::Free {
+            if closing == Closing::Silent {
+                self.silent = true;
+            } else if closing != Closing::Free {
                 self.asked = Some(Asked {
                     id,
                     since: now,
@@ -89,5 +94,33 @@ impl Round {
             }
         }
         Quit::Clear { silent: self.silent }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::Url;
+
+    #[test]
+    fn quitting_waits_for_a_question_in_either_half_of_a_split_view() {
+        let mut tabs = Tabs::<()>::default();
+        let url = Url::parse("https://example.org/").unwrap();
+        tabs.readers.active_mut().visit(url.clone());
+        tabs.start(false);
+        tabs.readers.active_mut().visit(url);
+        tabs.reveal();
+        let asked = || Round {
+            left: VecDeque::new(),
+            asked: Some(Asked {
+                id: 1,
+                since: Instant::now(),
+                person: true,
+            }),
+            silent: false,
+        };
+        assert_eq!(asked().step(&tabs, Instant::now()), Quit::Stays);
+        tabs.tab("split-tab", 1);
+        assert_eq!(asked().step(&tabs, Instant::now()), Quit::Waits);
     }
 }

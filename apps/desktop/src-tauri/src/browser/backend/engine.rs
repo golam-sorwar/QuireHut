@@ -125,7 +125,10 @@ impl NativeSessionBackend for EngineBackend {
         let made = engine()?.adopt(ViewId(view))?;
         let (channel, profile) = (opener.channel.clone(), opener.profile.clone());
         let page = Page::new(view, made, channel, profile, opener.start.clone(), false);
-        page.0.opener.replace(Rc::downgrade(&opener));
+        // A window that the page fills itself is more than the way to a file.
+        if !opener.popup_empty.get() {
+            page.0.opener.replace(Rc::downgrade(&opener));
+        }
         page.0.notify();
         Some(page)
     }
@@ -161,6 +164,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             view,
             by_click,
             background,
+            empty,
         } => {
             let Some(page) = page(opener) else { return };
             // Nobody takes over a window that came by itself, and the engine ends it.
@@ -168,11 +172,13 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 return page.refuse();
             }
             page.popup.set(view.0);
+            page.popup_empty.set(empty);
             let _ = channel.send_event(Action::Engine(Event::Popup {
                 opener,
                 view,
                 by_click,
                 background,
+                empty,
             }));
         }
         Event::Outside { view, .. } => {
@@ -201,7 +207,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             let opener = page.opener.borrow().upgrade();
             match (opener, state) {
                 // This window opened only for the file. It closes, and the page that opened it has the file.
-                (Some(opener), DownloadState::Named { name, url, total }) if !page.ever.get() => {
+                (Some(opener), DownloadState::Named { name, url, total }) if !page.arrived() => {
                     page.heir.replace(Rc::downgrade(&opener));
                     opener.receive(id, &name, &url, total, Some(page.clone()));
                     opener.listed();
@@ -272,6 +278,7 @@ struct Page {
     done: RefCell<Vec<Rc<Page>>>,
     /// The number of the window that this page opened and that no tab has taken yet.
     popup: Cell<u64>,
+    popup_empty: Cell<bool>,
 }
 
 struct Session(Rc<Page>);
@@ -311,6 +318,7 @@ impl Page {
             heir: RefCell::default(),
             done: RefCell::default(),
             popup: Cell::default(),
+            popup_empty: Cell::default(),
         });
         OPEN.with_borrow_mut(|all| all.insert(id, Rc::downgrade(&page)));
         Box::new(Session(page))
@@ -332,9 +340,15 @@ impl Page {
         if (moved || before) && !now.loading && self.failed.get().is_none() {
             self.visited.set(true);
         }
-        self.ever
-            .set(self.ever.get() || now.url.as_ref().is_some_and(|url| url.scheme() == "https"));
+        self.arrived();
         self.last.replace(now.url);
+    }
+
+    /// Whether this view ever showed a website. The engine reports that a little late, so this looks.
+    fn arrived(&self) -> bool {
+        let here = || self.view.state().url.is_some_and(|url| url.scheme() == "https");
+        self.ever.set(self.ever.get() || here());
+        self.ever.get()
     }
 
     fn notify(&self) {
@@ -641,6 +655,18 @@ impl NativeSession for Session {
                     save.item.reveal();
                 }
             }
+        }
+        self.0.listed();
+    }
+    fn stop_downloads(&self) {
+        let busy = |save: &&mut Save| save.item.phase.busy();
+        let mut ids = Vec::new();
+        for save in self.0.saves.borrow_mut().iter_mut().filter(busy) {
+            ids.push(save.item.id);
+            save.item.phase = Phase::Cancelled;
+        }
+        for id in ids {
+            self.0.cancel(id);
         }
         self.0.listed();
     }

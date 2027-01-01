@@ -6,7 +6,7 @@ const asks = {
   alert: {title:site => site + ' says', yes:'OK'},
   confirm: {title:site => site + ' says', yes:'OK', no:'Cancel'},
   prompt: {title:site => site + ' asks', yes:'OK', no:'Cancel', value:'Your answer'},
-  leave: {title:() => 'Leave this page?', text:'Changes you made may not be saved.', yes:'Leave', no:'Stay'},
+  leave: {title:() => 'Leave this page?', text:site => site + ' may not have saved your changes.', yes:'Leave', no:'Stay'},
   password: {title:site => 'Sign in to ' + site, yes:'Sign in', no:'Cancel', name:'User name', value:'Password'},
   location: {title:site => site + ' wants to know your location', yes:'Allow', no:'Don’t allow'},
   notifications: {title:site => site + ' wants to show notifications', yes:'Allow', no:'Don’t allow'}
@@ -28,7 +28,7 @@ function showQuestion() {
   closePopup();
   const ask = asks[question.kind];
   byId('askTitle').textContent = ask.title(question.site || 'This page');
-  byId('askText').textContent = ask.text ?? question.text;
+  byId('askText').textContent = ask.text?.(question.site || 'This page') ?? question.text;
   byId('askText').hidden = !byId('askText').textContent;
   askName.hidden = !ask.name;
   askValue.hidden = !ask.value;

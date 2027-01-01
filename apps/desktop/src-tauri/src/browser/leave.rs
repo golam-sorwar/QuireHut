@@ -72,9 +72,13 @@ impl Guard {
             "Leave this page?",
         );
         dialog.set_title("Unsaved changes");
-        dialog.set_secondary_text(Some(
-            "The page reports unsaved changes. Stay to finish your work or leave and lose those changes.",
-        ));
+        let site = view
+            .uri()
+            .and_then(|uri| tauri::Url::parse(&uri).ok()?.host_str().map(str::to_owned));
+        dialog.set_secondary_text(Some(&format!(
+            "{} reports unsaved changes. Stay to finish your work or leave and lose those changes.",
+            site.as_deref().unwrap_or("The page")
+        )));
         let stay = dialog.add_button("Stay", ResponseType::Cancel);
         dialog.add_button("Leave", ResponseType::Accept);
         dialog.set_default_response(ResponseType::Cancel);
@@ -114,6 +118,14 @@ impl Guard {
     pub fn keep(&self) {
         if self.closing.take().is_some() {
             self.late.set(true);
+        }
+    }
+
+    /// The page handled the request of this moment and did not object.
+    pub fn answered(&self, asked: Option<Instant>) {
+        if asked.is_some() && self.closing.get() == asked && !self.asks() {
+            self.closing.take();
+            (self.left)();
         }
     }
 

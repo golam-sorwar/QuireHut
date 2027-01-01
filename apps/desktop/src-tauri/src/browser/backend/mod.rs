@@ -301,6 +301,9 @@ pub trait NativeSession {
     fn downloads(&self) -> serde_json::Value;
     #[cfg(feature = "project-preview")]
     fn change_download(&self, id: u64, step: super::download_item::Step);
+    /// None is busy afterwards, even when the engine takes a moment.
+    #[cfg(feature = "project-preview")]
+    fn stop_downloads(&self);
     #[cfg(feature = "project-preview")]
     fn acknowledge_download(&self);
     #[cfg(feature = "project-preview")]

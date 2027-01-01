@@ -170,4 +170,25 @@ impl Page {
                 );
         }
     }
+
+    /// Runs when the page has handled everything that was sent to it before, or is gone.
+    pub(super) fn after_all(&self, run: impl FnOnce() + 'static) {
+        let run = Cell::new(Some(run));
+        let done = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
+            if let Some(run) = run.take() {
+                run();
+            }
+        });
+        // SAFETY: Called on the main thread. The block is copied. Without a frame WebKit uses the main frame.
+        unsafe {
+            self.ivars()
+                .view
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    ns_string!("0"),
+                    None,
+                    &world(self),
+                    Some(&done),
+                );
+        }
+    }
 }
