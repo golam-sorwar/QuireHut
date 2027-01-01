@@ -5,8 +5,8 @@ use block2::RcBlock;
 use objc2::{msg_send, rc::Retained, runtime::NSObject, sel, ClassType, MainThreadMarker};
 use objc2_foundation::{NSArray, NSDate, NSError, NSSet, NSString, NSUUID};
 use objc2_web_kit::{
-    WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies, WKWebsiteDataTypeIndexedDBDatabases,
-    WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeServiceWorkerRegistrations,
+    WKPreferences, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies,
+    WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeServiceWorkerRegistrations,
 };
 use std::{
     cell::Cell,
@@ -64,6 +64,13 @@ impl Profiles {
         // SAFETY: The method exists, see `support`, and takes an array of proxy configurations, which this is. Nothing
         // has used the store yet, so no connection can have been made without the guard.
         let () = unsafe { msg_send![&data, setProxyConfigurations: &*proxies] };
+        // A service worker can start again when none of its pages is open, and then no view gives it these.
+        // SAFETY: Called on the main thread. The method exists, see `support`, and takes preferences.
+        unsafe {
+            let preferences = WKPreferences::new(mtm);
+            super::view::close_gaps(&preferences);
+            let () = msg_send![&data, _setServiceWorkerOverridePreferences: &*preferences];
+        }
         let store = Rc::new(Store {
             data,
             guard: guard.clone(),

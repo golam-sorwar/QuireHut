@@ -14,7 +14,9 @@ mod view;
 use crate::{Engine, EngineError, EngineView, Event, Events, OpenSpec, Profile, Support, ViewId};
 use block2::RcBlock;
 use objc2::{
+    class, msg_send,
     rc::{Retained, Weak},
+    runtime::NSObject,
     sel, ClassType, MainThreadMarker,
 };
 use objc2_app_kit::NSView;
@@ -48,6 +50,9 @@ struct Shared {
     mtm: MainThreadMarker,
     support: Support,
     agent: Retained<NSString>,
+    /// The group of processes for websites. When a worker starts and none of its pages is open, WebKit takes the
+    /// oldest group and the rules of the view that was made there last. That must never be a view of the toolbar.
+    pool: Retained<NSObject>,
     profiles: RefCell<profiles::Profiles>,
     rules: RefCell<rules::Rules>,
     waiting: RefCell<HashMap<ViewId, MacView>>,
@@ -64,6 +69,8 @@ impl MacEngine {
             mtm,
             support: support(mtm),
             agent: NSString::from_str(&agent()),
+            // SAFETY: Called on the main thread, as the marker shows. The class is a plain object with `new`.
+            pool: unsafe { msg_send![class!(WKProcessPool), new] },
             profiles: RefCell::default(),
             rules: RefCell::default(),
             waiting: RefCell::default(),
@@ -185,6 +192,7 @@ fn support(mtm: MainThreadMarker) -> Support {
     let store = WKWebsiteDataStore::class();
     let safe = store.metaclass().responds_to(sel!(dataStoreForIdentifier:))
         && store.responds_to(sel!(setProxyConfigurations:))
+        && store.responds_to(sel!(_setServiceWorkerOverridePreferences:))
         && WKPreferences::class().responds_to(sel!(_setPeerConnectionEnabled:))
         && profiles::Network::load().is_some()
         // SAFETY: Called on the main thread, as the marker shows.
