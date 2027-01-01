@@ -365,7 +365,7 @@ function listAddresses() {
         day = date;
       }
       const item = element('div', null, 'row');
-      const visit = control('visit-' + kind + ':' + id, 'Review ' + url, 'globe', url, 'label');
+      const visit = control('visit-' + kind + ':' + id, 'Open ' + url, 'globe', url, 'label');
       visit.dir = 'ltr';
       item.append(visit);
       if (kind === 'bookmark' && !state.library.readOnly) {
