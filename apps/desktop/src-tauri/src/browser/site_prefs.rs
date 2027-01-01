@@ -22,35 +22,10 @@ struct StoredPrefs {
     darkened: Vec<String>,
 }
 
-/// Detect hosts/paths that require the user's default system browser (never spoof UA).
-pub(super) fn handoff_reason(url: &Url) -> Option<&'static str> {
-    let host = normalized_host(url)?;
-    if host == "accounts.google.com" {
-        return Some("Google sign-in requires your default browser.");
-    }
-    if host == "mail.google.com" {
-        return Some("Gmail sign-in and full mail features require your default browser.");
-    }
-    if host == "meet.google.com" {
-        return Some("Google Meet calls and screen sharing require your default browser.");
-    }
-    if host == "netflix.com"
-        || host.ends_with(".netflix.com")
-        || host == "open.spotify.com"
-        || host == "tv.apple.com"
-        || host == "primevideo.com"
-        || host.ends_with(".primevideo.com")
-    {
-        return Some("Protected media playback (DRM) requires your default browser.");
-    }
-    let path = url.path().to_ascii_lowercase();
-    if path.contains("/oauth2/auth")
-        || path.contains("/o/oauth2/")
-        || ((path.contains("/webauthn") || path.contains("/passkey")) && super::project::sign_in(url))
-    {
-        return Some("Sign-in or security keys require your default browser.");
-    }
-    None
+/// A site that has just refused a sign-in says so in its own address. Every other site is simply tried.
+fn refusal(url: &Url) -> Option<&'static str> {
+    let refused = url.host_str() == Some("accounts.google.com") && url.path().ends_with("/signin/rejected");
+    refused.then_some("This site doesn’t allow sign-in here. Open it in your default browser.")
 }
 
 /// Canvas-heavy web apps where Darken page is disabled by default.
@@ -202,10 +177,6 @@ impl SitePrefs {
         &self.stored.darkened
     }
 
-    pub(super) fn is_darkened(&self, url: &Url) -> bool {
-        normalized_host(url).is_some_and(|h| self.stored.darkened.contains(&h))
-    }
-
     pub(super) fn set_darkened(&mut self, host: &str, enabled: bool) -> Result<(), &'static str> {
         let host = host.trim().to_ascii_lowercase();
         if enabled && is_canvas_app(&host) {
@@ -260,7 +231,7 @@ impl SitePrefs {
             .as_deref()
             .is_some_and(|h| self.stored.always_external.iter().any(|x| x == h));
         let reason = current
-            .and_then(handoff_reason)
+            .and_then(refusal)
             .or_else(|| remembered.then_some("You chose to always open this site in your default browser."));
         let darkened = host
             .as_deref()
@@ -288,16 +259,16 @@ impl SitePrefs {
     }
 
     /// Private tabs never apply saved per-site preferences: remembered
-    /// external hosts and darken choices stay inactive there. Built-in
-    /// default-browser-only sites still explain why they need handoff.
+    /// external hosts and darken choices stay inactive there. A
+    /// refused sign-in is still explained.
     pub(super) fn snapshot_for(&self, current: Option<&Url>, private: bool) -> Value {
         let mut snapshot = self.snapshot(current);
         if private {
-            let builtin = current.and_then(handoff_reason);
+            let refused = current.and_then(refusal);
             snapshot["notice"] = Value::Null;
             snapshot["currentAlwaysExternal"] = false.into();
             snapshot["currentDarkened"] = false.into();
-            snapshot["handoffReason"] = builtin.into();
+            snapshot["handoffReason"] = refused.into();
             snapshot["alwaysExternal"] = json!([]);
             snapshot["darkened"] = json!([]);
             snapshot["sites"] = json!([]);
@@ -312,20 +283,17 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn detects_known_system_browser_only_hosts_and_paths() {
+    fn only_a_refused_sign_in_points_to_the_default_browser() {
+        let reason = |url: &str| refusal(&Url::parse(url).unwrap());
+        assert!(reason("https://accounts.google.com/v3/signin/rejected?continue=x").is_some());
         for url in [
-            "https://accounts.google.com/v3/signin",
-            "https://mail.google.com/mail/u/0/",
-            "https://meet.google.com/abc-defg-hij",
+            "https://accounts.google.com/v3/signin/identifier",
             "https://www.netflix.com/watch/123",
-            "https://open.spotify.com/track/1",
             "https://example.org/oauth2/auth?client_id=1",
-            "https://github.com/settings/passkeys",
+            "https://example.org/signin/rejected",
         ] {
-            let parsed = Url::parse(url).unwrap();
-            assert!(handoff_reason(&parsed).is_some(), "expected handoff for {url}");
+            assert!(reason(url).is_none(), "{url}");
         }
-        assert!(handoff_reason(&Url::parse("https://example.org/docs").unwrap()).is_none());
     }
 
     #[test]
@@ -334,24 +302,23 @@ mod tests {
         let dir = home.path().canonicalize().unwrap();
         let mut prefs = SitePrefs::new(Some(dir.clone()));
         let gmail = Url::parse("https://mail.google.com/").unwrap();
-        let docs = Url::parse("https://example.org/docs").unwrap();
 
         prefs.set_always_external("mail.google.com", true).unwrap();
         assert!(home.path().join(FILE).is_file());
         assert!(prefs.is_always_external(&gmail));
         assert!(prefs.toggle_darkened("example.org").unwrap());
-        assert!(prefs.is_darkened(&docs));
+        assert!(prefs.darkened_hosts().contains(&"example.org".to_owned()));
 
         let reloaded = SitePrefs::new(Some(dir.clone()));
         assert!(reloaded.is_always_external(&gmail));
-        assert!(reloaded.is_darkened(&docs));
+        assert!(reloaded.darkened_hosts().contains(&"example.org".to_owned()));
 
         let mut prefs2 = reloaded;
         prefs2.set_always_external("mail.google.com", false).unwrap();
         assert!(!prefs2.toggle_darkened("example.org").unwrap());
         let final_reload = SitePrefs::new(Some(dir));
         assert!(!final_reload.is_always_external(&gmail));
-        assert!(!final_reload.is_darkened(&docs));
+        assert!(!final_reload.darkened_hosts().contains(&"example.org".to_owned()));
     }
 
     #[test]
@@ -405,11 +372,11 @@ mod tests {
         assert_eq!(private["sites"], json!([]));
         assert_eq!(private["permissions"]["camera"], "denied");
 
-        // Built-in default-browser-only sites still explain the handoff.
-        let signin = Url::parse("https://accounts.google.com/signin").unwrap();
+        // A refused sign-in is still explained.
+        let signin = Url::parse("https://accounts.google.com/v3/signin/rejected").unwrap();
         assert_eq!(
             prefs.snapshot_for(Some(&signin), true)["handoffReason"],
-            "Google sign-in requires your default browser."
+            "This site doesn’t allow sign-in here. Open it in your default browser."
         );
     }
 

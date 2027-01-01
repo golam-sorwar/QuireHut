@@ -9,8 +9,8 @@ use windows::{
         Foundation::HWND,
         UI::{
             Input::KeyboardAndMouse::{
-                GetKeyState, VK_ADD, VK_CONTROL, VK_F5, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_NUMPAD9, VK_OEM_MINUS,
-                VK_OEM_PLUS, VK_PRIOR, VK_SHIFT, VK_SUBTRACT, VK_TAB,
+                GetKeyState, VK_ADD, VK_CONTROL, VK_F5, VK_MENU, VK_NUMPAD0, VK_NUMPAD9, VK_OEM_MINUS, VK_OEM_PLUS,
+                VK_SHIFT, VK_SUBTRACT, VK_TAB,
             },
             WindowsAndMessaging::{KillTimer, SetTimer},
         },
@@ -86,7 +86,8 @@ pub(super) fn is_certificate(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> bool {
     failure(status) == Failure::Certificate
 }
 
-/// A shortcut of the Browser pressed with Ctrl, or nothing when the page should have the key.
+/// A shortcut of the Browser, or nothing when the page should have the key. Only what the toolbar handles goes there,
+/// so Ctrl+A, Ctrl+S, Ctrl+Y, PageUp and PageDown stay with the page.
 pub(super) fn shortcut(key: u32) -> Option<Shortcut> {
     // SAFETY: GetKeyState only reads the keyboard state of this thread's current message.
     let (ctrl, alt, shift) = unsafe {
@@ -96,16 +97,25 @@ pub(super) fn shortcut(key: u32) -> Option<Shortcut> {
             GetKeyState(i32::from(VK_SHIFT.0)) < 0,
         )
     };
+    let code = u16::try_from(key).ok()?;
     // Ctrl with Alt is AltGr on many keyboards, which types letters into the page.
-    if !ctrl || alt {
+    if alt {
         return None;
     }
-    let code = u16::try_from(key).ok()?;
+    // F5 reloads as in every browser. Taken here, so that WebView2 does not reload a second time by itself.
+    if !ctrl {
+        return (code == VK_F5.0).then(|| Shortcut {
+            key: "r".into(),
+            shift: false,
+            alt: false,
+        });
+    }
     // Letters and digits have the code of their capital character.
-    let name = match u8::try_from(code).map(char::from) {
-        Ok(c @ ('D' | 'F' | 'G' | 'H' | 'J' | 'L' | 'N' | 'P' | 'R' | 'T' | 'W')) => c.to_ascii_lowercase().to_string(),
-        Ok(c @ '0'..='9') => c.to_string(),
-        _ => named(code)?,
+    let (name, shift) = match (u8::try_from(code).map(char::from), shift) {
+        (Ok(c @ ('D' | 'F' | 'G' | 'H' | 'J' | 'L' | 'N' | 'P' | 'R' | 'T' | 'W')), false)
+        | (Ok(c @ ('A' | 'G' | 'N' | 'P' | 'R' | 'S' | 'T')), true) => (c.to_ascii_lowercase().to_string(), shift),
+        (Ok(c @ '0'..='9'), false) => (c.to_string(), false),
+        _ => named(code, shift)?,
     };
     Some(Shortcut {
         key: name,
@@ -114,18 +124,18 @@ pub(super) fn shortcut(key: u32) -> Option<Shortcut> {
     })
 }
 
-fn named(code: u16) -> Option<String> {
-    let name = match code {
-        c if (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&c) => (c - VK_NUMPAD0.0).to_string(),
-        c if c == VK_TAB.0 => "Tab".into(),
-        c if c == VK_PRIOR.0 => "PageUp".into(),
-        c if c == VK_NEXT.0 => "PageDown".into(),
-        c if c == VK_OEM_PLUS.0 || c == VK_ADD.0 => "+".into(),
-        c if c == VK_OEM_MINUS.0 || c == VK_SUBTRACT.0 => "-".into(),
-        c if c == VK_F5.0 => "F5".into(),
+fn named(code: u16, shift: bool) -> Option<(String, bool)> {
+    let name = match (code, shift) {
+        (c, _) if c == VK_TAB.0 => return Some(("Tab".into(), shift)),
+        (c, false) if (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&c) => (c - VK_NUMPAD0.0).to_string(),
+        (c, false) if c == VK_OEM_PLUS.0 => "=".into(),
+        // Shift is part of the sign on many keyboards, so it is not named.
+        (c, true) if c == VK_OEM_PLUS.0 => "+".into(),
+        (c, _) if c == VK_ADD.0 => "+".into(),
+        (c, false) if c == VK_OEM_MINUS.0 || c == VK_SUBTRACT.0 => "-".into(),
         _ => return None,
     };
-    Some(name)
+    Some((name, false))
 }
 
 thread_local! {

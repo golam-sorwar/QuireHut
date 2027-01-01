@@ -7,13 +7,15 @@ const shiftMod = mac ? '⌘⇧' : 'Ctrl+Shift+';
 const historyKey = mac ? 'Y' : 'H';
 for (const [selector, hint, key] of [
   ['[data-action="new"]', 'New tab (' + modKey + 'T)', 'Control+T'],
-  ['[data-action="new-private"]', 'New private tab (' + shiftMod + 'P)', 'Control+Shift+P'],
+  ['[data-action="new-private"]', 'New private tab (' + shiftMod + 'N)', 'Control+Shift+N'],
   ['#reopen', 'Reopen closed tab (' + shiftMod + 'T)', 'Control+Shift+T'],
   ['#findButton', 'Find in page (' + modKey + 'F)', 'Control+F'],
   ['#zoomOut', 'Zoom out (' + modKey + '-)', 'Control+-'],
   ['#scale', 'Reset zoom (' + modKey + '0)', 'Control+0'],
   ['#zoomIn', 'Zoom in (' + modKey + '+)', 'Control+='],
   ['#reload', 'Reload (' + modKey + 'R)', 'Control+R'],
+  ['#printButton', 'Print (' + modKey + 'P)', 'Control+P'],
+  ['#downloadsItem', 'Downloads (' + modKey + 'J)', 'Control+J'],
   ['#address', 'Address or search words (' + modKey + 'L)', 'Control+L'],
   ['#bookmark', 'Bookmark page (' + modKey + 'D)', 'Control+D'],
   ['#libraryButton', 'Bookmarks and history (' + modKey + historyKey + ')', 'Control+' + historyKey],
@@ -27,10 +29,51 @@ for (const [selector, hint, key] of [
   }
 }
 const send = action => window.ipc.postMessage(action);
+// Site text can carry direction and control marks that disguise what it says.
+const plain = text => String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
 const samples = ['Admin','Student','Guide'];
 const fixtures = next => next.examples === true ? samples : [];
 let state;
 let popup, popupAnchor;
+// Over a page, the window draws the toolbar as large as itself and transparent,
+// so a menu or dialog can show above the page without moving it.
+const overlayDialogs = new Set();
+let overlaid = false, overlayQueued = false;
+function syncOverlay(now = false) {
+  if (!now) {
+    // Let a popup that closes and opens again in one step stay one overlay.
+    if (!overlayQueued) queueMicrotask(() => {
+      overlayQueued = false;
+      syncOverlay(true);
+    });
+    overlayQueued = true;
+    return;
+  }
+  const open = overlayDialogs.size > 0 || (!!popup && document.querySelector('main').hidden);
+  if (open === overlaid) return;
+  overlaid = open;
+  // Only some systems can draw the page under the toolbar. Elsewhere the window hides the page meanwhile.
+  document.documentElement.classList.toggle('over', open && state?.overPage === true && !!state.nav?.current && document.querySelector('main').hidden);
+  send(open ? 'overlay-open' : 'overlay-close');
+  reportPanel();
+}
+// Linux shows only this part of the toolbar over the page. The place without transforms is where an animation ends.
+let reportedPanel = '';
+function reportPanel() {
+  const dialog = [...overlayDialogs].at(-1);
+  const node = overlaid && document.documentElement.classList.contains('over') ? dialog ?? popup : null;
+  const text = node ? ['overlay-at', dialog ? 'dialog' : 'menu', node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight].join(':') : '';
+  if (text && text !== reportedPanel) send(text);
+  reportedPanel = text;
+  // Watching starts with a report, so the same node is never watched twice.
+  if (node === watchedPanel) return;
+  panelSize?.disconnect();
+  if (node) panelSize?.observe(node);
+  watchedPanel = node;
+}
+let watchedPanel = null;
+const panelSize = window.ResizeObserver && new ResizeObserver(() => reportPanel());
+window.addEventListener('resize', () => overlaid && reportPanel());
 function closePopup(restore = false) {
   if (!popup) return;
   const anchor = popupAnchor;
@@ -48,18 +91,20 @@ function closePopup(restore = false) {
   if (anchor.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','false');
   popup = popupAnchor = null;
   if (restore && anchor.isConnected) anchor.focus({preventScroll:true});
-  reportChrome();
+  syncOverlay();
 }
 function positionPopup() {
   const rect = popupAnchor.getBoundingClientRect();
   const box = popup === matches ? popupAnchor.closest('.bar').getBoundingClientRect() : rect;
   if (popup === matches) popup.style.width = box.width + 'px';
-  const page = document.querySelector('main').hidden;
-  const limit = page ? 392 : window.innerHeight - 6;
+  // Over a page the window grows to its full size only after this popup opens.
+  const limit = Math.max(window.innerHeight, document.querySelector('main').hidden ? 398 : 0) - 6;
   const top = Math.max(4,Math.min(box.bottom + 4, limit - 120));
   popup.style.top = top + 'px';
-  popup.style.maxHeight = Math.min(limit - top, popup === matches ? 236 : 510) + 'px';
-  popup.style.left = Math.max(5, Math.min(box.left, window.innerWidth - popup.offsetWidth - 6)) + 'px';
+  popup.style.maxHeight = Math.min(limit - top, popup === matches ? 236 : 640) + 'px';
+  // Menus of controls at the right end open towards the left.
+  const right = popup !== matches && rect.left > window.innerWidth / 2;
+  popup.style.left = Math.max(5, Math.min(right ? box.right - popup.offsetWidth : box.left, window.innerWidth - popup.offsetWidth - 6)) + 'px';
 }
 function openPopup(node, anchor) {
   if (popup && popup !== node) closePopup();
@@ -74,7 +119,7 @@ function openPopup(node, anchor) {
     const first = node === allTabs ? quickFilter : node.querySelector('button:not([hidden]):not(:disabled)');
     first?.focus({preventScroll:true});
   }
-  reportChrome();
+  syncOverlay();
 }
 for (const kind of ['pointerdown','focusin']) document.addEventListener(kind, event => {
   if (popup && !popupAnchor.contains(event.target) && !popup.contains(event.target)) closePopup();
@@ -98,8 +143,12 @@ function showOverlay(dialog) {
   closePopup();
   dialog.showModal();
   // A pending page can finish loading while the dialog is open.
-  send('overlay-open');
-  dialog.addEventListener('close', () => send('overlay-close'), {once:true});
+  overlayDialogs.add(dialog);
+  syncOverlay(true);
+  dialog.addEventListener('close', () => {
+    overlayDialogs.delete(dialog);
+    syncOverlay(true);
+  }, {once:true});
 }
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -126,7 +175,11 @@ function control(action, title, symbol, label, className) {
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button && !button.disabled && !button.closest('[hidden]')) send(button.dataset.action);
-  if (popup?.contains(event.target) && event.target.closest('button') && !event.target.closest('#zoom')) closePopup(popup.contains(document.activeElement));
+  // Zoom, Cancel and Dismiss leave their panel open for the next step.
+  if (popup?.contains(event.target) && event.target.closest('button') &&
+      !event.target.closest('#zoom, [data-action^="cancel-download:"], [data-action^="dismiss-download:"]')) {
+    closePopup(popup.contains(document.activeElement));
+  }
   // Block a second send even before the native pending snapshot arrives.
   if (button === sendStudio && !button.disabled && button.dataset.action) {
     state.studioState = 'pending';

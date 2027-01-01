@@ -71,8 +71,6 @@ function renderStart(next, visible) {
   byId('settingsNotice').textContent = next.resourceNotice || (next.theme === 'contrast' ? 'High contrast follows QuireHut.' : '');
   byId('browserTheme').disabled = next.theme === 'contrast';
   byId('browserTheme').value = next.browserTheme ?? 'app';
-  byId('readerWidth').value = next.readerWidth ?? 'normal';
-  byId('readerSpacing').value = next.readerSpacing ?? 'normal';
   for (const id of ['blankStart','bookmarksBar','pinWriting']) byId(id).checked = !!next[id];
   if (next.searchEngine && engine.value !== next.searchEngine) {
     engine.value = next.searchEngine;
@@ -88,7 +86,7 @@ function renderStart(next, visible) {
   byId('reopenTabs').disabled = next.session?.available === false && !next.session.enabled;
   byId('reopenHelp').textContent = next.session?.available === false
     ? 'Saving tabs is unavailable. Check the Browser data folder and reopen Browser.'
-    : 'Offering open tabs keeps their addresses on this device after Browser closes. Private tabs, interactive sites and addresses with private details are left out.';
+    : 'Offering open tabs keeps their addresses on this device after Browser closes. Private tabs are left out. A page with private details in its address reopens at the start page of its site.';
   if (settings.open) settingsSearch.oninput();
   startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
   startLinks('recentLinks', visible && next.showRecent && next.library?.recording, 'history', next.library?.history);
@@ -96,12 +94,9 @@ function renderStart(next, visible) {
 for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent'], ['reopenTabs','reopen'], ['blankStart','blank'], ['bookmarksBar','shelf'], ['pinWriting','pin-writing']]) {
   byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));
 }
-const openingActions = ['browse','fresh','read','local','outside'];
-const approvalActions = [...openingActions, 'search-review'];
+const approvalActions = ['local', 'outside', 'search-review'];
 function setApproval(allowed) {
-  approvalAllowed = allowed;
   for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
-  if (!allowed && !byId('review').hidden && !sendStudio.hidden) renderArticle();
 }
 for (const action of approvalActions) {
   byId(action).addEventListener('click', () => {

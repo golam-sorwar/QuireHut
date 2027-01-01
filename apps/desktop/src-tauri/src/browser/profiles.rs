@@ -1,6 +1,10 @@
 //! The profiles of the Browser. Each one has its own sign-ins, its own site data and its own guard.
 //! Only the identifier decides what belongs to a profile. A name is a label, and never part of a place on disk.
-use super::{library, public_proxy::PublicProxy};
+use super::{
+    library,
+    profile_id::{identifier, spell, Id},
+    public_proxy::PublicProxy,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -40,7 +44,7 @@ pub(super) enum Colour {
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     #[serde(with = "hex")]
-    pub(super) id: [u8; 16],
+    pub(super) id: Id,
     pub(super) name: String,
     pub(super) colour: Colour,
 }
@@ -55,18 +59,12 @@ struct Saved {
 mod hex {
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(id: &[u8; 16], to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&format!("{:032x}", u128::from_be_bytes(*id)))
+    pub(super) fn serialize<S: Serializer>(id: &super::Id, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&super::spell(*id))
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<[u8; 16], D::Error> {
-        let text = String::deserialize(from)?;
-        let id = u128::from_str_radix(&text, 16).map_err(D::Error::custom)?;
-        // One spelling for each identifier. Zero is refused, because an engine can take it for "no profile".
-        if id == 0 || format!("{id:032x}") != text {
-            return Err(D::Error::custom("not an identifier"));
-        }
-        Ok(id.to_be_bytes())
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<super::Id, D::Error> {
+        super::identifier(&String::deserialize(from)?).ok_or_else(|| D::Error::custom("not an identifier"))
     }
 }
 
@@ -119,7 +117,7 @@ impl Profiles {
         self.root.is_none().then_some(UNAVAILABLE)
     }
 
-    pub(super) fn add(&mut self, name: &str, colour: Colour) -> Result<Profile> {
+    pub(super) fn add(&mut self, name: &str, colour: Colour) -> Result<Id> {
         self.problem().map_or(Ok(()), Err)?;
         let name = name.trim();
         if !named(name) {
@@ -132,11 +130,11 @@ impl Profiles {
             return Err(FULL);
         }
         let added = entry(name, colour)?;
-        let profile = Profile::Kept(added.id);
+        let id = added.id;
         let mut next = self.list.clone();
         next.push(added);
         self.save(next)?;
-        Ok(profile)
+        Ok(id)
     }
 
     /// For a new tab of this profile. Keep the answer as long as the tab exists.

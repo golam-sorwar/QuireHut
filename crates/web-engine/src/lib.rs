@@ -8,7 +8,7 @@ pub mod mac;
 #[cfg(all(target_os = "windows", feature = "win-live"))]
 pub mod win;
 
-use std::{fmt, path::PathBuf, rc::Rc};
+use std::{fmt, path::PathBuf, rc::Rc, time::Duration};
 use tao::window::Window;
 pub use url::Url;
 
@@ -70,6 +70,30 @@ impl std::error::Error for EngineError {}
 
 pub type Events = Rc<dyn Fn(Event)>;
 
+/// `EngineView::source` gives nothing for a page that is longer than this, in bytes.
+pub const LONGEST_SOURCE: usize = 8 * 1024 * 1024;
+
+/// The style sheet of `EngineView::darken`. Pictures and films are turned back, so they keep their colours.
+pub const DARK: &str =
+    "@media not (forced-colors:active){html{background:#fff;filter:invert(.9) hue-rotate(180deg)!important}
+img,video{filter:invert(1) hue-rotate(180deg)!important}}";
+
+/// Host names that are safe to put into a pattern or a script: letters, digits, `-` and `.`, as `url` writes them.
+#[cfg(any(
+    all(target_os = "macos", feature = "mac-live"),
+    all(target_os = "windows", feature = "win-live")
+))]
+fn plain_hosts(hosts: &[String]) -> Vec<String> {
+    let plain = |host: &String| {
+        (1..=253).contains(&host.len())
+            && !host.starts_with(['.', '-'])
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    };
+    hosts.iter().filter(|host| plain(host)).cloned().collect()
+}
+
 pub trait Engine {
     fn support(&self) -> Support;
     /// Shows nothing and loads nothing until every protection of the view is in place.
@@ -96,6 +120,32 @@ pub trait EngineView {
     /// Answers `DownloadState::Named`. Without a path the download ends.
     fn save_download(&self, id: u64, to: Option<PathBuf>);
     fn cancel_download(&self, id: u64);
+    /// Asks the page whether it may be left, so that its beforeunload question can come as the usual event. `Close`
+    /// follows when it may go, and nothing when the person stays. The view may outlive `Close`, for example when the
+    /// person closes the Browser and a later page makes them stay: the next call then asks the page again. A page that
+    /// closed itself needs nothing of this, because the Browser drops it.
+    fn ask_to_close(&self) -> Closing;
+    /// The person stays. A page that has not answered yet does not close any more when it does.
+    fn keep(&self);
+    /// The hosts whose pages are shown dark, with `DARK`. Replaces the earlier list, and applies to pages that are open
+    /// and to later ones.
+    fn darken(&self, hosts: &[String]);
+    /// The HTML of the page on the screen as it is now. `done` is called exactly once, never from inside this call.
+    /// None when it is longer than `LONGEST_SOURCE` or cannot be read.
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>);
+}
+
+/// A page that has not answered for so long probably hangs.
+pub const SILENT_AFTER: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// Nothing to wait for: the caller closes the view. Also a page that was asked before and stays silent.
+    Free,
+    /// The page was asked, now or a moment ago.
+    Asked,
+    /// The person sees the question of the page. Only their answer counts.
+    Prompted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +198,8 @@ pub enum Event {
     },
     Download {
         view: ViewId,
+        /// Unique over all views of the engine, so downloads of different views never share a number. `save_download`
+        /// and `cancel_download` still go to the view that sent it.
         id: u64,
         state: DownloadState,
     },

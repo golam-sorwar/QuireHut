@@ -4,7 +4,7 @@ Run with xdotool on PATH and 100% scaling. The default opens the normal
 toolbar and tests lazy tabs without making requests. --project checks two
 synthetic roles against a local server. Add --reset-session to exercise the
 trusted session reset controls. --draft verifies native leave warnings on a
-local project. --fixtures requires browser-fixtures. --links takes the
+local project. All of these and --fixtures need browser-fixtures. --links takes the
 JSON lines log of a running browser-fixture.py --https in a disposable
 network namespace. Use the isolated setup in that script at 100% scale.
 Transition times include X11 input delivery and native window-title observation.
@@ -220,7 +220,7 @@ def measure(cycle, stage, samples, app_pid=None, *, settle=0, baseline=None, hel
     details = {}
     total = totals(processes)
     if app_pid:
-        if active_root and not visible_window(active_root[0], "QuireHut Browser · New tab · 0 loaded · 0 unloaded"):
+        if active_root and not visible_window(active_root[0], BLANK):
             raise RuntimeError("Expected one visible Browser with a blank tab")
         if not active_root and not visible_window(app_pid, "QuireHut"):
             raise RuntimeError("Expected a visible desktop while Browser is closed")
@@ -247,8 +247,13 @@ def visible_window(pid, title):
     return window if window.isdigit() else None
 
 
+# Only browser-fixtures builds count the pages in the title.
+BLANK = "(QuireHut Browser · New tab · 0 loaded · 0 unloaded|New tab · QuireHut Browser)"
+
+
 def check_window(process, page, count, unloaded=0):
-    title = f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
+    title = BLANK if (page, count, unloaded) == ("New tab", 0, 0) else \
+        f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
     deadline = monotonic() + 10
     while monotonic() < deadline:
         if process.poll() is not None:
@@ -735,7 +740,7 @@ def run(options, cycle, home):
             report(cycle=cycle, stage="restore", view_created_ms=open_tab("Guide", 3))
             sample("guide-restored")
 
-            # A blank reader has no selected page. Panel commands must not
+            # A blank tab has no selected page. Panel commands must not
             # implicitly select a page, dismiss the panel or reopen it on Escape.
             x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+t")
             check_window(process, "New tab", 3)
@@ -819,8 +824,8 @@ def browser_build_info(options):
         raise RuntimeError("A local Browser trial is not release or packaged evidence. Public packages keep Browser off.")
     if (options.project or options.draft or options.links) and info["mode"] != "live":
         raise RuntimeError("This workflow needs a local project-preview trial.")
-    if options.fixtures and not features["browser-fixtures"]:
-        raise RuntimeError("--fixtures needs a local browser-fixtures trial.")
+    if (options.fixtures or options.project or options.draft or options.links) and not features["browser-fixtures"]:
+        raise RuntimeError("This workflow reads the number of pages in the window title. Build with browser-fixtures too.")
     return info
 
 

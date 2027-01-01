@@ -16,15 +16,15 @@ function render(next, failed) {
   const panel = next.resources || library;
   const web = next.active === 'Web' && !panel;
   const review = !panel && !next.active && !nav.loading && !!nav.review;
-  const articleReview = next.studioSource && next.studioSource === previous?.studioSource && nav.interactive === previous.nav.interactive;
-  const sameReview = review && sameTab && (!nav.interactive || articleReview) && !nav.local && !byId('review').hidden &&
+  const sameReview = review && sameTab && !nav.local && !byId('review').hidden &&
     previous.nav.serial === nav.serial && previous.nav.review === nav.review && previous.nav.canHandoff === nav.canHandoff &&
     previous.nav.handoff === nav.handoff && previous.nav.sensitiveSearch === nav.sensitiveSearch;
   const sensitive = review && nav.sensitiveSearch === true;
   const project = !!current?.local;
   const localReview = review && !!nav.local && !privateTab && nav.review.startsWith('http:');
   const live = !!current?.live;
-  const interactive = review && !!nav.interactive && !nav.external && !localReview;
+  // Where this computer cannot show websites, the default browser is the way out.
+  const offline = next.live === false && review && !localReview;
   const siteSelection = next.siteSelection === true && !privateTab && !panel;
   const canWrite = !privateTab && !project && !localReview && !live && !siteSelection;
   const home = !panel && !next.active && !review && !nav.loading;
@@ -33,25 +33,17 @@ function render(next, failed) {
   const samePage = web && sameTab && previous.active === 'Web' && previous.nav.current === nav.current &&
     !previous.resources && !previous.libraryOpen;
   if (!samePage && !sameHome && !sameReview) closePopup();
+  if (!samePage && current) asked.delete(current.id);
+  if (!sameTab) profileMessage = '';
   state = next;
   forgetQuestions(({tab}) => !web || (tab !== current?.id && tab !== next.split));
   document.querySelector('main').hidden = !!next.active && !panel;
   byId('home').hidden = !home || privateTab || !!next.blankStart;
   if (sameHome && previous.blankStart && !byId('home').hidden) startSearch.value = address.value;
-  const profile = byId('profile');
-  const mode = privateTab ? 'Private' : project ? 'Local' : live ? 'Session ' + current.id : 'Reader';
-  profile.classList.toggle('private',privateTab);
-  profile.querySelector('use').setAttribute('href',privateTab ? '#lock' : project ? '#shield' : live ? '#globe' : '#book');
-  profile.querySelector('span').textContent = mode;
-  profile.querySelector('p').textContent = privateTab ? 'This tab keeps no history or bookmarks. Downloads and other browsers can leave records.' :
-    project ? 'Temporary local project. This tab has its own site data.' : live ? 'Temporary session. Cookies and site data end when you close this tab.' :
-    'Reader Mode loads text without scripts or cookies. Review each destination before opening it.';
-  byId('reading').hidden = !web || live || project;
   byId('pinWriter').hidden = !canWrite || !next.writing || !next.pinWriting;
   byId('privateHome').hidden = !home || !privateTab;
   byId('review').hidden = !review;
   byId('loading').hidden = !nav.loading || panel || web;
-  const openingDownloads = document.activeElement === downloadButton;
   const openedPanel = next.resources && byId('panel').hidden;
   byId('panel').hidden = !next.resources;
   if (!sameTab) closeIssue();
@@ -60,6 +52,7 @@ function render(next, failed) {
   byId('reopen').hidden = !next.canReopen || privateTab;
   byId('zoom').hidden = !web;
   byId('findButton').hidden = !web || !(live || project) || siteSelection;
+  byId('printButton').hidden = !web || !live || siteSelection;
   if (!sameTab || byId('findButton').hidden) closeFind();
   byId('zoomIn').disabled = next.zoom >= 300;
   byId('zoomOut').disabled = next.zoom <= 50;
@@ -75,7 +68,9 @@ function render(next, failed) {
   another.hidden = !web || !(project || live) || siteSelection;
   if (another.hidden) delete another.dataset.action;
   else another.dataset.action = 'duplicate-tab:' + current.id;
-  another.title = 'Open another session' + (another.hidden ? '' : ' · ' + (current.label || 'Session ' + current.id));
+  another.title = another.hidden ? '' : live ? 'Duplicate tab' + (current.label && ' · ' + current.label) :
+    'Open another session · ' + (current.label || 'Session ' + current.id);
+  another.querySelector('span').textContent = live ? 'Duplicate tab' : 'Open another session';
   another.setAttribute('aria-label',another.title);
   showProtocol(web ? project ? current.origin : nav.current : '');
   showLoading(!!nav.loading);
@@ -98,14 +93,14 @@ function render(next, failed) {
   if (showRestore) {
     const n = Number(sessionInfo.tabCount) || 0;
     byId('sessionRestoreText').textContent = (n === 1 ? '1 tab' : n + ' tabs') +
-      ' available to restore. Review each address before reloading.' +
+      ' available to restore. A page loads when you open its tab.' +
       (sessionInfo.available === false ? ' The saved list cannot be changed.' : '');
   } else byId('sessionRestoreText').textContent = '';
   // Split View controls & live status announcement.
   const splitTarget = next.split ? (next.readers ?? []).find(r => r.id === next.split) : null;
-  const samePrivacyCount = (next.readers ?? []).filter(r => r.private === privateTab).length;
+  const beside = (next.readers ?? []).some(r => !r.current && r.private === privateTab && (r.loaded || r.suspended));
   const splitBtn = byId('splitButton');
-  splitBtn.hidden = panel || library || samePrivacyCount < 2;
+  splitBtn.hidden = panel || library || !beside;
   splitBtn.setAttribute('aria-pressed', String(Boolean(splitTarget)));
   splitBtn.title = (splitTarget ? 'Close split view' : 'Split view') + ' (' + shiftMod + 'S)';
   splitBtn.setAttribute('aria-label', splitTarget ? 'Close split view' : 'Split view');
@@ -117,24 +112,16 @@ function render(next, failed) {
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('question').setAttribute('aria-describedby', byId('warning').hidden ? 'destination reviewSummary' : 'destination warning reviewSummary');
-  byId('mode').hidden = nav.external || localReview;
-  byId('browse').hidden = byId('browseMode').hidden = !interactive;
   const newTab = review && !nav.external && nav.newTab === true;
-  byId('linkNote').hidden = !newTab;
-  const reuse = interactive && !newTab && nav.reuse === true;
-  byId('fresh').hidden = byId('reuseNote').hidden = !reuse;
-  byId('browse').querySelector('span').textContent = reuse ? 'Browse in this tab' : newTab ? 'Browse in new tab' : 'Browse';
-  byId('read').classList.toggle('primary',!interactive);
   byId('localMode').hidden = !localReview;
   byId('webDisclosure').hidden = localReview || newTab || nav.handoff;
   byId('signInHelp').hidden = newTab || !nav.canHandoff || nav.handoff;
   byId('outsideOnly').hidden = !nav.handoff;
   const outside = byId('outside');
-  outside.hidden = !review || !nav.canHandoff || localReview || (nav.external && !nav.handoff);
-  outside.querySelector('span').textContent = nav.handoff ? 'Open in default browser' : 'Review in default browser…';
-  byId('question').textContent = localReview ? 'Open this local project?' :
-      nav.external ? 'Open in your default browser?' : newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
-  byId('read').hidden = nav.external || localReview;
+  outside.hidden = !review || !nav.canHandoff || localReview || (nav.external && !nav.handoff && !offline);
+  outside.querySelector('span').textContent = nav.handoff || offline ? 'Open in default browser' : 'Review in default browser…';
+  byId('question').textContent = localReview ? 'Open this local project?' : nav.external || offline ? 'Open in your default browser?' :
+    newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
   byId('local').hidden = !localReview;
   const summary = byId('reviewSummary');
   const cancelReview = byId('cancelReview');
@@ -150,38 +137,23 @@ function render(next, failed) {
     const reason = nav.signIn ? 'Only the previous site’s home page will open, not the sign-in link. Sign in there if needed. ' :
       (nav.remembered ? 'You chose to always open this site in your default browser. ' : '') +
       (nav.shortened ? 'The address was shortened to leave out private details. The page may be different. ' : '');
-    summary.textContent = (privateTab ? 'Your default browser may keep a record of this Private visit. ' : '') +
-      reason + 'Your default browser uses its own cookies and sign-ins.';
-  } else {
-    summary.textContent = localReview
-      ? 'Runs scripts from this local project in an isolated tab with downloads blocked.'
-      : interactive
-        ? 'Browse runs scripts and temporary cookies in this tab. Reader Mode and other options are under More ways to open.'
-        : 'Reader Mode loads text without scripts or cookies. Your request is shared with the site.';
-  }
+    summary.textContent = (offline ? (plain(next.liveReason) || 'Websites can’t open in this window on this computer.') + ' ' : '') +
+      (privateTab ? 'Your default browser may keep a record of this Private visit. ' : '') +
+      (nav.words ? 'Only the search engine opens. Type your words again there. ' : reason) + 'Your default browser uses its own cookies and sign-ins.';
+  } else if (localReview) {
+    summary.textContent = 'Runs scripts from this local project in an isolated tab with downloads blocked.';
+  } else if (offline) {
+    summary.textContent = (plain(next.liveReason) || 'Websites can’t open in this window on this computer.') +
+      ' Your default browser uses its own cookies and sign-ins.';
+  } else summary.textContent = 'Opening this address shares your request with the site.';
   if (!sensitive) cancelReview.removeAttribute('aria-describedby');
-  const primaryId = localReview ? 'local' : nav.external ? 'outside' : interactive ? 'browse' : 'read';
-  const primaryActions = byId('primaryActions');
-  const secondaryActions = byId('secondaryActions');
-  for (const id of openingActions) {
-    const btn = byId(id);
-    if (sensitive) btn.hidden = true;
-    const isPrimary = id === primaryId;
-    btn.classList.toggle('primary', isPrimary);
-    const group = isPrimary ? primaryActions : secondaryActions;
-    if (btn.parentElement !== group) group.append(btn);
-  }
-  const hasSecondary = openingActions.some(id => id !== primaryId && !byId(id).hidden);
-  byId('moreWays').hidden = !hasSecondary;
-  if (review && !sameReview) {
-    byId('moreWays').open = false;
-    byId('reviewDetails').open = false;
-  }
+  if (sensitive) byId('local').hidden = outside.hidden = true;
+  if (review && !sameReview) byId('reviewDetails').open = false;
   if (!sameReview) setApproval(review);
   // A passive notice must not interrupt typing or re-enable an edited review.
   if (!sameHome && !sameReview && !(samePage && document.activeElement === address)) {
     address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
-      nav.review || (nav.message && !nav.loading && sameTab ? address.value : '');
+      nav.words || nav.review || (nav.message && !nav.loading && sameTab ? address.value : '');
     address.title = sensitive || (home && nav.message) ? '' : address.value;
     if (sameTab && (home || web) && previous.nav.sensitiveSearch && previous.nav.review && !nav.review) {
       address.value = new URL(previous.nav.review).searchParams.get('q') ?? '';
@@ -195,34 +167,38 @@ function render(next, failed) {
   renderNotices(privateTab, failed);
   renderDownloads();
   renderTabs(next);
-  renderPolicy(next);
+  renderProfiles();
+  renderMemory(next);
   renderStart(next, !byId('home').hidden);
   renderLibrary(next, library, privateTab, web && !project);
   if (home && !sameHome && (!sameTab || byId('scratch')?.hidden)) focusAddress();
-  byId('erase').hidden = document.activeElement !== address || !address.value;
+  byId('erase').hidden = !document.hasFocus() || document.activeElement !== address || !address.value;
   window.writingRender?.(canWrite || siteSelection ? next : {...next, writing:false, ollama:false}, (home && canWrite) || siteSelection, !!next.writing && !privateTab);
   if (review && !sameReview) (sensitive ? cancelReview : byId('question')).focus();
   if (sameTab && web && previous.nav.review && !previous.nav.loading && !nav.review && !nav.loading) {
     if (previous.nav.handoff && !external.hidden) moreTools.focus();
     else focusAddress();
   }
-  if (openedPanel) (openingDownloads && !byId('downloads').hidden ? byId('downloadHeading') : tabFilter).focus({preventScroll:true});
+  if (openedPanel) tabFilter.focus({preventScroll:true});
   if (failed) {
     address.setCustomValidity('This page could not open. Close the window and try again.');
     address.reportValidity();
   }
   reportChrome();
 }
-window.updatePage = ({id, nav, saved, sitePrefs, title, audible}) => {
+window.updatePage = ({id, nav, saved, sitePrefs, title, audible, studioSource, studioState}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) {
     closeFind();
     forgetQuestions(({tab}) => tab === page.id);
+    asked.delete(page.id);
   }
   if (nav.loading !== state.nav.loading) tabLoading(tabNodes.get('select-tab:' + page.id), !!nav.loading);
   if (tabMenu.classList.contains('open') && (nav.loading || byId('bookmark').getAttribute('aria-pressed') !== String(!!saved))) closePopup(true);
   state.nav = nav;
+  Object.assign(state, {studioSource, studioState});
+  renderArticle(page);
   if (sitePrefs) {
     const previous = state.sitePrefs;
     state.sitePrefs = sitePrefs;
@@ -256,7 +232,6 @@ function reportChrome() {
   }
   const notices = byId('notices');
   if (notices.scrollHeight > notices.clientHeight) bottom = notices.getBoundingClientRect().bottom;
-  if (popup && document.querySelector('main').hidden) bottom = Math.max(bottom,popup.getBoundingClientRect().bottom + 6);
   const height = Math.ceil(bottom - header.getBoundingClientRect().top);
   if (!(height >= 82) || height === reportedChrome) return;
   reportedChrome = height;
@@ -350,6 +325,9 @@ document.addEventListener('keydown', event => {
         if (state.resources) tabFilter.focus();
         else send('resources');
       } else if (key === 'p' || key === 'n') send('new-private');
+      else if (key === 'r' && !byId('reload').disabled && !byId('reload').hidden) send('reload-fresh');
+      else if (key === 'g' && !byId('findButton').hidden && findBar.hidden) openFind();
+      else if (key === 'g' && !byId('findButton').hidden) findMatch(true);
       else if (key === 's' && !byId('splitButton').hidden) send('split-toggle');
       else if (key === 't' && !byId('reopen').hidden) send('reopen');
       else return;
@@ -361,6 +339,13 @@ document.addEventListener('keydown', event => {
         else return;
         break;
       case 'l': focusAddress(); break;
+      case 'g':
+        if (byId('findButton').hidden) return;
+        if (findBar.hidden) openFind();
+        else findMatch(false);
+        break;
+      case 'j': toggleDownloads(); break;
+      case 'p': if (!byId('printButton').hidden) send('print'); break;
       case 't': send('new'); break;
       case historyKey.toLowerCase(): if (!current?.private) send('library'); break;
       case 'd': if (!byId('bookmark').hidden) send('bookmark'); break;

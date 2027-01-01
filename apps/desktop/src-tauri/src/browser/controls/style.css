@@ -34,6 +34,7 @@
     * { box-sizing:border-box }
     [hidden] { display:none !important }
     body,h1,h2,p {margin:0}
+    body {background:inherit;min-height:100vh}
     svg { width:19px; height:19px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
     .symbols { width:0; height:0; position:absolute }
     button,input,select { font:inherit; border:0; color:inherit; border-radius:9px; background:transparent; min-width:0 }
@@ -41,6 +42,11 @@
     button {display:inline-flex; align-items:center; justify-content:center; gap:7px; line-height:1.4}
     button:hover:not(:disabled),button[aria-pressed=true],select:hover { background:var(--soft); color:var(--accent) }
     button:disabled {opacity:.45;cursor:default}
+    /* Toolbar and menu controls answer a pointer with a quiet grey, not the accent. */
+    :is(header,.popup) button:hover:not(:disabled):not([aria-pressed=true]) {background:color-mix(in srgb,var(--ink) 8%,transparent);color:inherit}
+    .popup button:focus-visible {outline:none;background:color-mix(in srgb,var(--ink) 10%,transparent)}
+    :root[data-theme="contrast"] .popup button:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+    @media(forced-colors:active) { .popup button:focus-visible {outline:2px solid CanvasText;outline-offset:-2px} }
     :focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
     header { background:var(--card); border-bottom:1px solid var(--line) }
     nav,section,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
@@ -54,27 +60,74 @@
     .tab .label {flex:1;justify-content:start;gap:6px;overflow:hidden}
     .tab .label svg {width:16px;height:16px}
     .tab .label span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-    .tab .badge {flex:none;font-size:11px;line-height:1.2;padding:1px 6px;border-radius:999px;background:var(--amber);color:var(--warn);border:1px solid var(--line)}
+    .tab .badge {flex:none;font-size:11px;line-height:1.2;padding:1px 6px;border-radius:999px;color:var(--sub);border:1px solid var(--line);font-style:normal}
     :root[data-theme="contrast"] .tab.active {border:2px solid var(--ink);border-bottom:0}
     #zoom {display:flex;align-items:center;gap:4px;border-block:1px solid var(--line);margin:4px;padding:3px 0}
     #zoom span {margin:0 auto 0 6px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
-    #downloadButton {background:var(--soft);color:var(--accent);font-variant-numeric:tabular-nums;gap:4px}
-    #downloadButton.failed {color:var(--warn);background:var(--amber)}
-    #downloads {margin-top:16px}
-    #downloads h2 {font-size:14px}
-    .transfer {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--card);margin-top:8px;overflow-wrap:anywhere}
-    .transfer button {grid-column:2;grid-row:1/4;border:1px solid var(--line);font-size:13px}
-    .transfer strong {unicode-bidi:isolate}
-    .transfer small {font-size:12px;font-variant-numeric:tabular-nums}
-    .transfer progress {width:100%;height:8px;accent-color:var(--accent)}
-    .transfer p {grid-column:1/-1;font-size:13px}
-    .transfer .failed {color:var(--warn)}
-    @media(max-width:600px) {
-      #downloadButton {font-size:11px;gap:2px}
-      .transfer {padding:10px}
-    }
+    /* Downloads: a quiet bar under the symbol shows progress, a dot a failure. */
+    #downloadButton {position:relative}
+    #downloadButton .meter {position:absolute;left:8px;right:8px;bottom:3px;height:3px;border-radius:2px;background:var(--line);overflow:hidden}
+    #downloadButton .meter>span {display:block;height:100%;width:0;border-radius:2px;background:var(--accent)}
+    #downloadButton .meter.unknown>span {width:35%}
+    #downloadButton.running svg {color:var(--accent)}
+    #downloadButton.failed::after {content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--warn);border:1.5px solid var(--card)}
+    #downloads {width:min(360px,calc(100vw - 12px));padding:6px}
+    #downloads h2,#profiles h2 {font-size:13px;padding:6px 8px 4px}
+    #downloadHeading:focus {outline:none}
+    #noDownloads {padding:10px 8px 12px}
+    .transfer {display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:8px;border-radius:9px;overflow-wrap:anywhere}
+    .transfer+.transfer {border-top:1px solid var(--line);border-radius:0}
+    .popup .transfer strong {font-weight:600;unicode-bidi:isolate;font-size:13px}
+    .transfer small {font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+    .transfer small span:first-child {unicode-bidi:isolate}
+    .transfer progress {width:100%;height:4px;margin:3px 0 1px;accent-color:var(--accent)}
+    .popup .transfer p {padding:0;font-size:12px;color:var(--warn)}
+    .transfer .tools {display:flex;gap:6px;margin-top:4px}
+    .transfer .tools button {font-size:12px;padding:3px 9px;border:1px solid var(--line);font-weight:500;border-radius:7px}
+    /* Profiles: a round tile with the first letter in the profile's colour. */
+    .avatar {display:inline-grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;color:#fff;font:600 12px/1 system-ui;background:var(--profile,#5a6578)}
+    .avatar::before {content:attr(data-letter)}
+    [data-colour=blue] {--profile:#2b65a8} [data-colour=green] {--profile:#2c7a50} [data-colour=orange] {--profile:#b3541e}
+    [data-colour=purple] {--profile:#6b4bb8} [data-colour=red] {--profile:#b83232} [data-colour=grey] {--profile:#5a6578}
+    #profileButton svg {display:none}
+    #profileButton.private svg {display:block;color:var(--warn)}
+    #profileButton.private .avatar {display:none}
+    #profiles {width:min(300px,calc(100vw - 12px))}
+    #profiles .who {display:flex;align-items:center;gap:10px;padding:8px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+    #profiles .who .avatar {width:32px;height:32px;font-size:15px}
+    #profiles .who svg {display:none;width:22px;height:22px;color:var(--warn)}
+    #profiles .who.private svg {display:block}
+    #profiles .who.private .avatar {display:none}
+    #profiles .who h2 {padding:0;font-size:14px}
+    #profiles .who p {padding:0;font-size:12px}
+    .profileRow {display:flex;align-items:center;gap:2px}
+    .profileRow>button:first-child {flex:1;justify-content:flex-start;gap:10px;padding:5px 9px;font-weight:500;min-height:34px;border-radius:7px}
+    .profileRow .avatar {width:20px;height:20px;font-size:11px}
+    .profileRow [aria-current=true]::after {content:"";flex:none;width:5px;height:10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 4px 3px auto}
+    .profileRow .icon {width:30px;height:30px;min-width:30px;padding:6px;color:var(--sub)}
+    #profileNotice:empty {display:none}
+    #profileColours {display:flex;gap:10px;border:0;padding:0;margin:12px 0 4px}
+    #profileColours legend {font-size:13px;font-weight:600;margin-bottom:6px;padding:0}
+    #profileEditor #profileColours input {appearance:none;width:26px;height:26px;padding:0;margin:0;border-radius:50%;border:2px solid var(--card);background:var(--profile);outline:2px solid transparent;cursor:pointer}
+    #profileEditor #profileColours input:checked {outline:2px solid var(--ink);outline-offset:1px}
+    #profileEditor #profileColours input:focus-visible {outline:2px solid var(--focus);outline-offset:3px}
+    #profileError {display:block;color:var(--warn);min-height:1.4em;font-size:12px}
+    .writer .buttons {justify-content:flex-end}
+    .buttons .danger {background:var(--warn);color:var(--card);border-color:var(--warn)}
+    /* A tile with the first letter of the site stands in for its icon. */
+    .tile {display:none;place-items:center;flex:none;width:16px;height:16px;border-radius:5px;font:700 10px/1 system-ui;
+      color:hsl(var(--hue,210) 45% 28%);background:hsl(var(--hue,210) 50% 88%)}
+    .tile::before {content:attr(data-letter)}
+    :root[data-theme="dark"] .tile {color:hsl(var(--hue,210) 70% 86%);background:hsl(var(--hue,210) 28% 30%)}
+    @media(prefers-color-scheme:dark) { :root[data-theme="system"] .tile,:root:not([data-theme]) .tile {color:hsl(var(--hue,210) 70% 86%);background:hsl(var(--hue,210) 28% 30%)} }
+    :root[data-theme="contrast"] .tile {color:#000;background:#fff;box-shadow:inset 0 0 0 1px #000}
+    .lettered:not(.loading) .label>.tile,#allTabs button>.tile {display:grid}
+    .lettered:not(.loading) .label>svg {display:none}
+    /* Over a page only the header and the open menu or dialog are drawn. */
+    html.over,html.over body {background:transparent}
+    html.over main {display:none}
     nav.finding>button {display:none}
     #findBar {display:flex;align-items:center;margin-left:auto;gap:2px;flex:0 0 min(68%,415px);min-width:220px}
     #findBar .bar {background:var(--card);height:36px;margin:0 4px;min-width:95px}
@@ -87,8 +140,6 @@
       nav.finding #tabs {min-width:70px}
       #findBar {flex-basis:355px}
     }
-    #another {color:var(--accent);background:var(--soft)}
-    #another span {font-size:13px}
     #localMode {margin:8px 0}
     #localMode code {font-weight:600;color:var(--ink);overflow-wrap:anywhere}
     #bookmark[aria-pressed=true] svg {fill:currentColor}
@@ -97,14 +148,13 @@
     #handoffBar label {display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
     #handoffBar input[type=checkbox] {width:15px;height:15px;accent-color:var(--accent)}
     #handoffBar input:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
-    #sendStudio {font-size:13px;padding:7px 10px;background:var(--soft);color:var(--accent)}
     #handoffBar {margin:8px 16px 0}
     #studioStatus {margin:8px 16px 0;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--ink);font-size:13px}
     @media(forced-colors:active) {
       #studioStatus {border:1px solid CanvasText;background:Canvas;color:CanvasText}
     }
     @media(forced-colors:active) {
-      #handoffBar,#sendStudio {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+      #handoffBar {border:1px solid CanvasText;background:Canvas;color:CanvasText}
     }
     #library .bar {margin:20px 0}
     #library h2 {margin-top:24px}
@@ -171,18 +221,8 @@
     .links {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
     .links button {justify-content:start;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:500;max-width:290px}
     #home h2 {margin:24px 0 8px;font-size:13px;font-weight:600;color:var(--sub)}
-    .preferences {display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-top:14px;padding:14px 18px;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:16px}
-    .preferences label {display:flex;align-items:center;gap:8px;font-weight:600}
-    .preferences p {flex-basis:100%}
-    .preferences input[type=checkbox] {width:16px;height:16px;accent-color:var(--accent)}
-    .preferences select,.preferences input[type=number] {background:var(--bg);border:1px solid var(--line);font:inherit;font-weight:500;border-radius:8px;padding:7px;max-width:150px}
-    .preferences input[type=number] {width:8em}
-    .preferences input:focus-visible {outline:2px solid var(--accent)}
     #panel .kicker {text-transform:none;letter-spacing:normal;font-size:15px}
     #summary {font-size:25px;display:inline-block;margin:10px 16px 10px 0}
-    #memoryControls {margin-top:8px}
-    #memoryControls summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
-    #memoryControls p {margin:0}
     #unloadHelp {margin-top:8px;font-size:13px}
     #tabFilterBar {margin:14px 0 0;background:var(--card)}
     #list {margin:8px 0}
@@ -197,7 +237,7 @@
     #sessionEditor input:focus-visible {outline:2px solid var(--accent)}
     #sessionOrigin {margin-top:4px;font-size:13px}
     #sessionHelp {margin-top:6px}
-    #sessionError,#resetWait,#reuseNote {color:var(--warn)}
+    #sessionError,#resetWait {color:var(--warn)}
     #sessionEditor .buttons {justify-content:flex-end}
     #sessionEditor .reset {display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
     #resetSession {flex:none;color:var(--warn);background:var(--amber)}
@@ -208,7 +248,7 @@
       #sessionEditor .reset {padding-top:6px}
     }
     #reviewHeading {flex-wrap:nowrap;justify-content:space-between;gap:10px;margin:0}
-    #question:focus-visible {outline-offset:2px}
+    #question:focus {outline:none}
     #cancelReview {flex:none}
     #omnibox {height:34px;border-radius:18px;padding:0 4px;gap:4px;min-width:0;position:relative}
     #omnibox .icon {width:29px;min-width:29px;height:29px;border-radius:50%}
@@ -224,10 +264,6 @@
     #address:focus + #domain {display:none}
     #domain {position:absolute;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub);direction:ltr;unicode-bidi:isolate}
     #domain strong {color:var(--ink);font-weight:600}
-    #profile h2 {display:flex;align-items:center;gap:8px;padding:4px 9px 0;font-size:13px;color:var(--accent)}
-    #profile.private h2 {color:var(--warn)}
-    #profile svg {color:inherit}
-    #profile p {padding:2px 9px 4px;font-size:12px}
     #bookmarkShelf {height:31px;padding:0 10px;display:flex;align-items:center;gap:3px;overflow-x:auto;scrollbar-width:thin}
     #bookmarkShelf button {font-size:12px;padding:4px 9px;flex:none;max-width:190px}
     #bookmarkShelf span,.popup button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -254,13 +290,13 @@
     #settings input[type=checkbox] {width:17px;height:17px;order:1;accent-color:var(--accent)}
     #settings input[type=checkbox]:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
     #settings p {font-size:13px;margin:6px 0}
-    #settings .preferences {display:block;padding:0;background:none;border:0;margin:0}
-    #settings .preferences label {font-weight:400;font-size:14px}
     #shortcutEditor {background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(440px,94vw);box-shadow:var(--shadow)}
     #shortcutEditor .bar {margin:12px 0}
     #shortcutEditor::backdrop {background:var(--backdrop)}
     /* Leave 200px for the page below the 82px header and optional 31px shelf. */
     #notices {max-height:87px;overflow:auto;overflow-wrap:anywhere}
+    /* The name of the site must stay in view beside its words. */
+    #notices:has(#askBar:not([hidden])) {max-height:none}
     #loadIssue {flex:none;font-size:12px;gap:4px;color:var(--warn);background:var(--amber);padding:4px 6px;border-radius:6px}
     #issueStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
     #loadIssue svg {display:block;color:currentColor;width:16px;height:16px}
@@ -302,10 +338,9 @@
     .buttons { flex-wrap:wrap; margin-top:20px }
     .buttons .primary {background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
     .primary:focus-visible {outline-color:var(--on-accent);outline-offset:-4px}
-    #reviewDetails,#moreWays {margin-top:12px}
-    #reviewDetails summary,#moreWays summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
+    #reviewDetails {margin-top:12px}
+    #reviewDetails summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
     #reviewDetails > :not(summary) {margin-top:8px}
-    #moreWays .buttons {margin-top:10px}
     .primary:hover:focus-visible {outline-color:var(--accent)}
     #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
     #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace}
@@ -317,10 +352,10 @@
       #question {font-size:21px;margin:4px 0}
       #destination {margin:4px 0 8px;padding:8px 12px;font-size:14px}
       #reviewSummary,#warning {font-size:13px}
-      #reviewDetails,#primaryActions,#moreWays {margin-top:6px}
+      #reviewDetails,#primaryActions {margin-top:6px}
       #home h1 {margin-bottom:12px}
     }
-    @media(max-width:1023px) { #pinWriter,#downloadButton span {display:none} }
+    @media(max-width:1023px) { #pinWriter {display:none} }
     @media(max-width:1060px),(max-height:540px) {
       #handoffBar {margin:0;padding:1px 8px;gap:4px 8px;border-radius:0}
       #handoffBar p {flex-basis:220px;font-size:12px;line-height:15px}
@@ -329,8 +364,6 @@
       #splitBar {padding:2px 8px;font-size:12px;line-height:15px}
       #splitBar button {padding:2px 8px}
       #studioStatus {margin:0;padding:1px 8px;border-radius:0}
-      .bar:has(#loadIssue:not([hidden])) ~ #another span {display:none}
-      .bar:has(#loadIssue:not([hidden])) ~ #another {padding:7px}
     }
     @media(max-width:767px) { nav,section {padding-inline:6px;gap:1px} .tab button {padding:6px} select {max-width:120px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
     @media(max-width:600px) {
@@ -351,7 +384,7 @@
       nav,section {padding:0 3px;gap:1px}
       #tabs {min-width:70px}
       #tabs .tab.active {max-width:100%}
-      #notices {max-height:56px}
+      #notices:not(:has(#askBar:not([hidden]))) {max-height:56px}
       header .icon,#zoom button,#moreTools {padding:5px 3px;min-width:24px}
       #moreTools {font-size:13px}
       section .bar {min-width:55px;gap:2px;padding:0 3px}
@@ -375,6 +408,8 @@
       :root:not([data-motion="reduced"]) :is(button,.bar) {transition:background .15s, color .15s, border-color .15s}
       :root:not([data-motion="reduced"]) :is(#loading:not([hidden]) .kicker svg,.tab.loading .label svg) {animation:spin 1.4s linear infinite}
       @keyframes spin {to{transform:rotate(360deg)}}
+      :root:not([data-motion="reduced"]) #downloadButton.fresh {animation:arrive .5s ease-out 2}
+      @keyframes arrive {40%{transform:scale(1.25);background:var(--soft)}}
       :root:not([data-motion="reduced"]) #omnibox.loading::after {background:linear-gradient(90deg,transparent,var(--accent),transparent) 0 0/40% 100% no-repeat;animation:progress 1.2s ease-in-out infinite}
       @keyframes progress {from{background-position:-70% 0} to{background-position:170% 0}}
     }

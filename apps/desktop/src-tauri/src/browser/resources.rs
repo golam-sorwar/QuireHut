@@ -1,33 +1,13 @@
-//! One optional deadline on the Browser event loop. There is no timer thread,
-//! no speculative reload and no per-tab background sampler.
+//! What the person chose for the Browser, and how much memory it uses. Pages are never put to sleep by themselves,
+//! because what was typed into them would be lost.
 use super::{library, Action, Tabs};
 use ff_broker::Theme;
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tao::event_loop::{ControlFlow, EventLoopProxy};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Policy {
-    Balanced,
-    Save,
-    Keep,
-}
-
-impl Policy {
-    // The native engines do not confirm suspension. Only inert Reader pages
-    // can be released, and only after the full inactivity interval.
-    fn limits(self) -> Option<(usize, Duration)> {
-        match self {
-            Self::Balanced => Some((5, Duration::from_secs(15 * 60))),
-            Self::Save => Some((2, Duration::from_secs(3 * 60))),
-            Self::Keep => None,
-        }
-    }
-}
+use tao::event_loop::EventLoopProxy;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,28 +28,7 @@ pub(super) enum SearchEngine {
     Bing,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum ReaderSpacing {
-    #[default]
-    Normal,
-    Tight,
-    Loose,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum ReaderWidth {
-    #[default]
-    Normal,
-    Narrow,
-    Wide,
-}
-
 pub(super) enum Setting {
-    Policy(Policy),
-    Budget(u32),
-    IdleMinutes(u16),
     Favorites(bool),
     Recent(bool),
     Reopen(bool),
@@ -78,16 +37,11 @@ pub(super) enum Setting {
     Blank(bool),
     Shelf(bool),
     PinWriting(bool),
-    ReaderSpacing(ReaderSpacing),
-    ReaderWidth(ReaderWidth),
 }
 
 impl Setting {
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
-            "policy:balanced" => Self::Policy(Policy::Balanced),
-            "policy:save" => Self::Policy(Policy::Save),
-            "policy:keep" => Self::Policy(Policy::Keep),
             "favorites-on" => Self::Favorites(true),
             "favorites-off" => Self::Favorites(false),
             "recent-on" => Self::Recent(true),
@@ -107,38 +61,14 @@ impl Setting {
             "shelf-off" => Self::Shelf(false),
             "pin-writing-on" => Self::PinWriting(true),
             "pin-writing-off" => Self::PinWriting(false),
-            "reader-spacing:normal" => Self::ReaderSpacing(ReaderSpacing::Normal),
-            "reader-spacing:tight" => Self::ReaderSpacing(ReaderSpacing::Tight),
-            "reader-spacing:loose" => Self::ReaderSpacing(ReaderSpacing::Loose),
-            "reader-width:normal" => Self::ReaderWidth(ReaderWidth::Normal),
-            "reader-width:narrow" => Self::ReaderWidth(ReaderWidth::Narrow),
-            "reader-width:wide" => Self::ReaderWidth(ReaderWidth::Wide),
-            _ => {
-                if let Some(digits) = text.strip_prefix("idle:") {
-                    let n = digits.parse::<u16>().ok()?;
-                    if n.to_string() != digits || n > 240 {
-                        return None;
-                    }
-                    return Some(Self::IdleMinutes(n));
-                }
-                let digits = text.strip_prefix("budget:")?;
-                let n = digits.parse::<u32>().ok()?;
-                if n.to_string() != digits {
-                    return None;
-                }
-                Self::Budget(n)
-            }
+            _ => return None,
         })
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preferences {
-    policy: Policy,
-    budget: u32,
-    #[serde(default)]
-    idle_minutes: u16,
     favorites: bool,
     recent: bool,
     // Session history starts off, so a list of open tabs on disk does too.
@@ -154,18 +84,22 @@ struct Preferences {
     shelf: bool,
     #[serde(default)]
     pin_writing: bool,
-    #[serde(default)]
-    reader_spacing: ReaderSpacing,
-    #[serde(default)]
-    reader_width: ReaderWidth,
+    /// Earlier versions wrote these. They are read, so that the other choices stay, and never written again.
+    #[serde(default, skip_serializing, rename = "policy")]
+    _policy: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "budget")]
+    _budget: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "idle_minutes")]
+    _idle_minutes: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "reader_spacing")]
+    _reader_spacing: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "reader_width")]
+    _reader_width: IgnoredAny,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            policy: Policy::Balanced,
-            budget: 0,
-            idle_minutes: 0,
             favorites: true,
             recent: false,
             reopen: false,
@@ -174,8 +108,11 @@ impl Default for Preferences {
             blank: false,
             shelf: false,
             pin_writing: false,
-            reader_spacing: ReaderSpacing::default(),
-            reader_width: ReaderWidth::default(),
+            _policy: IgnoredAny,
+            _budget: IgnoredAny,
+            _idle_minutes: IgnoredAny,
+            _reader_spacing: IgnoredAny,
+            _reader_width: IgnoredAny,
         }
     }
 }
@@ -256,17 +193,9 @@ pub(super) struct Scheduler {
     prefs: Preferences,
     private: Option<Preferences>,
     store: Store,
-    wake: Option<Instant>,
-    released: Option<Instant>,
     measured: Option<(Instant, Option<u64>)>,
     pending: bool,
     panel: bool,
-}
-
-enum Review {
-    Wait,
-    Sample,
-    Release(usize),
 }
 
 impl Scheduler {
@@ -277,50 +206,6 @@ impl Scheduler {
     fn record(&mut self, now: Instant, value: Option<u64>) {
         self.pending = false;
         self.measured = Some((now, value));
-    }
-
-    fn cooling(&self, now: Instant) -> bool {
-        self.released.is_some_and(|t| now < t + BACKOFF)
-    }
-
-    // Only arm a memory review if there is actually something we could
-    // release. Do not retry immediately if a kernel statistic is unavailable.
-    fn decide(&mut self, now: Instant, loaded: usize, oldest: Option<(usize, Instant)>) -> Review {
-        self.wake = None;
-        let (Some((preferred, policy_idle)), Some((index, since))) = (self.prefs.policy.limits(), oldest) else {
-            return Review::Wait;
-        };
-        let idle = if self.prefs.idle_minutes > 0 {
-            Duration::from_secs(u64::from(self.prefs.idle_minutes) * 60)
-        } else {
-            policy_idle
-        };
-        let over_count = loaded > preferred;
-        if !over_count && (!cfg!(target_os = "linux") || self.prefs.budget == 0) {
-            return Review::Wait;
-        }
-        let mut deadline = since + idle;
-        if let Some(last) = self.released {
-            deadline = deadline.max(last + BACKOFF);
-        }
-        if now < deadline {
-            self.wake = Some(deadline);
-            return Review::Wait;
-        }
-        if over_count {
-            return Review::Release(index);
-        }
-        if let Some((measured, reading)) = self.measured {
-            if measured >= deadline && now < measured + REVIEW {
-                if reading.is_some_and(|mib| mib > u64::from(self.prefs.budget)) {
-                    return Review::Release(index);
-                }
-                self.wake = Some(measured + REVIEW);
-                return Review::Wait;
-            }
-        }
-        // update_resources starts one measurement. Its completion wakes the loop.
-        Review::Sample
     }
 }
 
@@ -348,11 +233,7 @@ impl<V> Tabs<V> {
             return;
         }
         // Keep private choices out of the record even when another tab saves it later.
-        let temporary = self.private()
-            && matches!(
-                change,
-                Setting::Appearance(_) | Setting::Engine(_) | Setting::ReaderSpacing(_) | Setting::ReaderWidth(_)
-            );
+        let temporary = self.private() && matches!(change, Setting::Appearance(_) | Setting::Engine(_));
         let s = &mut self.readers.scheduler;
         let prefs = if temporary {
             s.private.get_or_insert(s.prefs)
@@ -360,9 +241,6 @@ impl<V> Tabs<V> {
             &mut s.prefs
         };
         match change {
-            Setting::Policy(policy) => prefs.policy = policy,
-            Setting::Budget(budget) => prefs.budget = budget,
-            Setting::IdleMinutes(mins) => prefs.idle_minutes = mins,
             Setting::Favorites(on) => prefs.favorites = on,
             Setting::Recent(on) => prefs.recent = on,
             Setting::Reopen(on) => prefs.reopen = on,
@@ -371,15 +249,13 @@ impl<V> Tabs<V> {
             Setting::Blank(on) => prefs.blank = on,
             Setting::Shelf(on) => prefs.shelf = on,
             Setting::PinWriting(on) => prefs.pin_writing = on,
-            Setting::ReaderSpacing(spacing) => prefs.reader_spacing = spacing,
-            Setting::ReaderWidth(width) => prefs.reader_width = width,
         }
         if !temporary {
             s.store.notice = if s.store.save(s.prefs).is_ok() { "" } else { TEMPORARY };
         }
     }
 
-    fn reading_preferences(&self) -> &Preferences {
+    fn choices(&self) -> &Preferences {
         let s = &self.readers.scheduler;
         s.private.as_ref().filter(|_| self.private()).unwrap_or(&s.prefs)
     }
@@ -392,33 +268,11 @@ impl<V> Tabs<V> {
         if app == Theme::Contrast {
             return app;
         }
-        match self.reading_preferences().theme {
+        match self.choices().theme {
             Appearance::App => app,
             Appearance::System => Theme::System,
             Appearance::Light => Theme::Light,
             Appearance::Dark => Theme::Dark,
-        }
-    }
-
-    pub fn reading_layout(&self) -> (u8, u8) {
-        let prefs = self.reading_preferences();
-        let line_height = match prefs.reader_spacing {
-            ReaderSpacing::Normal => 165,
-            ReaderSpacing::Tight => 150,
-            ReaderSpacing::Loose => 190,
-        };
-        let width = match prefs.reader_width {
-            ReaderWidth::Normal => 70,
-            ReaderWidth::Narrow => 56,
-            ReaderWidth::Wide => 84,
-        };
-        (line_height, width)
-    }
-
-    pub fn resource_flow(&self) -> ControlFlow {
-        match self.readers.scheduler.wake {
-            Some(when) if !self.dialog => ControlFlow::WaitUntil(when),
-            _ => ControlFlow::Wait,
         }
     }
 
@@ -430,55 +284,30 @@ impl<V> Tabs<V> {
         let s = &self.readers.scheduler;
         let now = Instant::now();
         let memory = s.measured.filter(|(t, _)| now < *t + REVIEW).and_then(|(_, n)| n);
-        snapshot["policy"] = serde_json::json!(s.prefs.policy);
-        snapshot["budget"] = s.prefs.budget.into();
-        snapshot["idleMinutes"] = s.prefs.idle_minutes.into();
         snapshot["showFavorites"] = s.prefs.favorites.into();
         snapshot["showRecent"] = s.prefs.recent.into();
-        let reading = self.reading_preferences();
-        snapshot["browserTheme"] = serde_json::json!(reading.theme);
-        snapshot["searchEngine"] = serde_json::json!(reading.engine);
+        let choices = self.choices();
+        snapshot["browserTheme"] = serde_json::json!(choices.theme);
+        snapshot["searchEngine"] = serde_json::json!(choices.engine);
         snapshot["blankStart"] = s.prefs.blank.into();
         snapshot["bookmarksBar"] = s.prefs.shelf.into();
         snapshot["pinWriting"] = s.prefs.pin_writing.into();
-        snapshot["readerSpacing"] = serde_json::json!(reading.reader_spacing);
-        snapshot["readerWidth"] = serde_json::json!(reading.reader_width);
-        snapshot["budgetSupported"] = cfg!(target_os = "linux").into();
         snapshot["memory"] = serde_json::json!(memory);
-        snapshot["cooldown"] = s.cooling(now).into();
         snapshot["resourceNotice"] = s.store.notice.into();
     }
 
-    fn review_at(&mut self, now: Instant) -> bool {
-        if self.dialog {
-            return false;
-        }
-        let (loaded, oldest) = self.readers.background(now);
+    /// Whether the panel just opened and has no recent number to show.
+    fn measures(&mut self, now: Instant) -> bool {
         let s = &mut self.readers.scheduler;
-        let opening = self.resources && !s.panel;
-        s.panel = self.resources;
-        let decision = s.decide(now, loaded, oldest);
-        if let Review::Release(index) = decision {
-            self.readers.slots[index].unload();
-            s.released = Some(now);
-            s.measured = None;
-            // Recompute the next deadline, including the mandatory pause
-            // before another release. Stop waking if only protected tabs remain.
-            let (remaining, next) = self.readers.background(now);
-            self.readers.scheduler.decide(now, remaining, next);
-        }
-        let s = &mut self.readers.scheduler;
-        let pressure = matches!(decision, Review::Sample);
-        let refresh = opening && s.measured.is_none_or(|(t, _)| now >= t + BACKOFF);
-        if cfg!(target_os = "linux") && !s.pending && (pressure || refresh) {
-            s.pending = true;
-            return true;
-        }
-        false
+        let opening = self.resources && !std::mem::replace(&mut s.panel, self.resources);
+        let old = s.measured.is_none_or(|(at, _)| now >= at + BACKOFF);
+        let wanted = cfg!(target_os = "linux") && opening && old && !s.pending;
+        s.pending |= wanted;
+        wanted
     }
 
     pub fn update_resources(&mut self, proxy: &EventLoopProxy<Action>) {
-        if self.review_at(Instant::now()) {
+        if self.measures(Instant::now()) {
             let channel = proxy.clone();
             if std::thread::Builder::new()
                 .name("browser-sample".into())
@@ -488,7 +317,6 @@ impl<V> Tabs<V> {
                 .is_err()
             {
                 self.accept_memory(None);
-                self.review_at(Instant::now());
             }
         }
     }
@@ -563,7 +391,7 @@ mod tests {
     use tauri::Url;
 
     fn load(tabs: &mut Tabs<()>, url: &str) {
-        tabs.readers.active_mut().commit((), 1, Url::parse(url).unwrap(), None);
+        tabs.readers.active_mut().visit(Url::parse(url).unwrap());
         tabs.reveal();
     }
 
@@ -578,12 +406,10 @@ mod tests {
     fn settings_are_bounded_and_only_written_after_an_explicit_change() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().canonicalize().unwrap().join("Browser বাংলা");
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
         let mut snapshot = serde_json::json!({});
         tabs.resource_snapshot(&mut snapshot);
-        assert_eq!(snapshot["policy"], "balanced");
-        assert_eq!(snapshot["budget"], 0);
         assert_eq!(snapshot["showFavorites"], true);
         assert_eq!(snapshot["showRecent"], false);
         assert!(!dir.exists());
@@ -595,12 +421,6 @@ mod tests {
         assert!(!tabs.reopens());
         tabs.start(false);
         for command in [
-            "policy:auto",
-            "budget:01",
-            "budget:+1",
-            "budget: 1",
-            "budget:-1",
-            "budget:4294967296",
             "recent-on:1",
             "appearance:contrast",
             "engine:https://example.org",
@@ -608,22 +428,18 @@ mod tests {
             "blank-on:1",
             "shelf-true",
             "pin-writing-once",
-            "reader-spacing:165",
-            "reader-width:70ch",
             "mute-tab:0",
         ] {
             assert!(parse(command).is_none());
         }
         assert!(matches!(parse("mute-tab:1"), Some(Command::Tab("mute-tab", 1))));
         load(&mut tabs, "https://example.org/private");
-        for command in ["policy:save", "budget:0", "budget:256", "favorites-off", "recent-on"] {
+        for command in ["favorites-off", "recent-on"] {
             setting(&mut tabs, command);
         }
         let mut reopened = Tabs::<()>::default();
         reopened.load_resources(Some(&dir));
         reopened.resource_snapshot(&mut snapshot);
-        assert_eq!(snapshot["policy"], "save");
-        assert_eq!(snapshot["budget"], 256);
         assert_eq!(snapshot["showFavorites"], false);
         assert_eq!(snapshot["showRecent"], true);
         assert_eq!(snapshot["resourceNotice"], "");
@@ -633,14 +449,14 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         // A second instance must not silently overwrite a more recent choice.
-        setting(&mut reopened, "policy:keep");
+        setting(&mut reopened, "shelf-on");
         setting(&mut tabs, "favorites-on");
         tabs.resource_snapshot(&mut snapshot);
         assert_eq!(snapshot["resourceNotice"], TEMPORARY);
         assert_eq!(snapshot["showFavorites"], true);
-        assert_eq!(read(&dir).unwrap().unwrap().policy, Policy::Keep);
+        assert!(read(&dir).unwrap().unwrap().shelf);
         fs::write(&path, "broken").unwrap();
-        let mut damaged = Tabs::default();
+        let mut damaged = Tabs::<()>::default();
         damaged.load_resources(Some(&dir));
         setting(&mut damaged, "recent-off");
         assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
@@ -650,7 +466,7 @@ mod tests {
     fn browser_choices_survive_reopening_and_can_return_to_defaults() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().canonicalize().unwrap();
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
         let mut snapshot = serde_json::json!({});
         for command in [
@@ -659,12 +475,10 @@ mod tests {
             "blank-on",
             "shelf-on",
             "pin-writing-on",
-            "reader-spacing:tight",
-            "reader-width:wide",
         ] {
             setting(&mut tabs, command);
         }
-        let mut reopened = Tabs::default();
+        let mut reopened = Tabs::<()>::default();
         reopened.load_resources(Some(&dir));
         reopened.resource_snapshot(&mut snapshot);
         assert_eq!(snapshot["browserTheme"], "dark");
@@ -672,11 +486,8 @@ mod tests {
         assert_eq!(snapshot["blankStart"], true);
         assert_eq!(snapshot["bookmarksBar"], true);
         assert_eq!(snapshot["pinWriting"], true);
-        assert_eq!(snapshot["readerSpacing"], "tight");
-        assert_eq!(snapshot["readerWidth"], "wide");
         assert_eq!(reopened.browser_theme(Theme::Light), Theme::Dark);
         assert_eq!(reopened.browser_theme(Theme::Contrast), Theme::Contrast);
-        assert_eq!(reopened.reading_layout(), (150, 84));
 
         setting(&mut reopened, "appearance:system");
         assert_eq!(reopened.browser_theme(Theme::Dark), Theme::System);
@@ -685,43 +496,31 @@ mod tests {
         setting(&mut reopened, "engine:bing");
         reopened.resource_snapshot(&mut snapshot);
         assert_eq!(snapshot["searchEngine"], "bing");
-        setting(&mut reopened, "reader-spacing:loose");
-        setting(&mut reopened, "reader-width:narrow");
-        assert_eq!(reopened.reading_layout(), (190, 56));
         for command in [
             "appearance:app",
             "engine:duckduckgo",
             "blank-off",
             "shelf-off",
             "pin-writing-off",
-            "reader-spacing:normal",
-            "reader-width:normal",
         ] {
             setting(&mut reopened, command);
         }
         assert_eq!(read(&dir).unwrap(), Some(Preferences::default()));
         assert_eq!(reopened.browser_theme(Theme::Dark), Theme::Dark);
-        assert_eq!(reopened.reading_layout(), (165, 70));
     }
 
     #[test]
-    fn private_reading_and_search_choices_end_with_the_last_private_tab() {
+    fn private_choices_end_with_the_last_private_tab() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().canonicalize().unwrap();
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
-        setting(&mut tabs, "reader-width:narrow");
+        setting(&mut tabs, "blank-on");
         let original = fs::read(dir.join(FILE)).unwrap();
         tabs.start(true);
-        for command in [
-            "reader-spacing:loose",
-            "reader-width:wide",
-            "appearance:dark",
-            "engine:bing",
-        ] {
+        for command in ["appearance:dark", "engine:bing"] {
             setting(&mut tabs, command);
         }
-        assert_eq!(tabs.reading_layout(), (190, 84));
         assert_eq!(tabs.browser_theme(Theme::Light), Theme::Dark);
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), original);
         tabs.start(true);
@@ -730,7 +529,6 @@ mod tests {
         tabs.resource_snapshot(&mut snapshot);
         assert_eq!(snapshot["searchEngine"], "bing");
         tabs.tab("select-tab", 1);
-        assert_eq!(tabs.reading_layout(), (165, 56));
         assert_eq!(tabs.browser_theme(Theme::Light), Theme::Light);
         setting(&mut tabs, "shelf-on");
         assert_eq!(read(&dir).unwrap().unwrap().engine, SearchEngine::DuckDuckGo);
@@ -738,7 +536,6 @@ mod tests {
         tabs.start(true);
         tabs.resource_snapshot(&mut snapshot);
         assert_eq!(snapshot["searchEngine"], "duckduckgo");
-        assert_eq!(tabs.reading_layout(), (165, 56));
     }
 
     #[test]
@@ -747,7 +544,7 @@ mod tests {
         let dir = home.path().canonicalize().unwrap();
         let old = r#"{"policy":"keep","budget":0,"favorites":true,"recent":false,"engine":"https://example.org"}"#;
         fs::write(dir.join(FILE), old).unwrap();
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
         let mut snapshot = serde_json::json!({});
         tabs.resource_snapshot(&mut snapshot);
@@ -760,50 +557,11 @@ mod tests {
     #[test]
     fn the_longest_preferences_fit_the_storage_limit() {
         let prefs = Preferences {
-            budget: u32::MAX,
-            idle_minutes: 240,
             favorites: false,
             theme: Appearance::System,
             ..Preferences::default()
         };
         assert!(serde_json::to_vec(&prefs).unwrap().len() as u64 <= MAX_BYTES);
-    }
-
-    #[test]
-    fn custom_idle_threshold_persists_and_overrides_policy_interval() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().canonicalize().unwrap().join("idle-test");
-        let mut tabs = Tabs::<()>::default();
-        tabs.load_resources(Some(&dir));
-        assert!(parse("idle:01").is_none());
-        assert!(parse("idle:241").is_none());
-        assert!(parse("idle:-1").is_none());
-        setting(&mut tabs, "policy:save");
-        setting(&mut tabs, "idle:1");
-        let mut snap = serde_json::json!({});
-        tabs.resource_snapshot(&mut snap);
-        assert_eq!(snap["idleMinutes"], 1);
-
-        // With Save policy (2 preferred tabs) and custom 1m idle threshold,
-        // the oldest of 3 loaded tabs suspends after 60s instead of 180s.
-        let t0 = Instant::now();
-        load(&mut tabs, "https://example.org/one");
-        tabs.start(false);
-        load(&mut tabs, "https://example.org/two");
-        tabs.start(false);
-        load(&mut tabs, "https://example.org/three");
-        tabs.review_at(t0);
-        assert!(tabs.readers.slots[0].loaded());
-        tabs.review_at(t0 + Duration::from_secs(60));
-        assert!(!tabs.readers.slots[0].loaded());
-        assert!(tabs.readers.slots[0].suspended);
-        // Active tab is never auto-suspended.
-        assert!(tabs.readers.active().loaded());
-
-        let mut reopened = Tabs::<()>::default();
-        reopened.load_resources(Some(&dir));
-        reopened.resource_snapshot(&mut snap);
-        assert_eq!(snap["idleMinutes"], 1);
     }
 
     #[test]
@@ -823,7 +581,8 @@ mod tests {
     fn preferences_from_before_the_newer_choices_are_kept() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().canonicalize().unwrap();
-        let old = r#"{"policy":"keep","budget":900,"favorites":false,"recent":true}"#;
+        let old =
+            r#"{"policy":"keep","budget":900,"idle_minutes":5,"favorites":false,"recent":true,"reader_width":"wide"}"#;
         fs::write(dir.join(FILE), old).unwrap();
         let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
@@ -835,11 +594,8 @@ mod tests {
         assert_eq!(snapshot["blankStart"], false);
         assert_eq!(snapshot["bookmarksBar"], false);
         assert_eq!(snapshot["pinWriting"], false);
-        assert_eq!(snapshot["readerSpacing"], "normal");
-        assert_eq!(snapshot["readerWidth"], "normal");
         setting(&mut tabs, "reopen-on");
         let saved = read(&dir).unwrap().unwrap();
-        assert_eq!((saved.policy, saved.budget), (Policy::Keep, 900));
         assert_eq!((saved.favorites, saved.recent, saved.reopen), (false, true, true));
     }
 
@@ -851,157 +607,11 @@ mod tests {
         let foreign = dir.join("other");
         fs::write(&foreign, "user data").unwrap();
         std::os::unix::fs::symlink(&foreign, dir.join(FILE)).unwrap();
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
-        setting(&mut tabs, "policy:keep");
+        setting(&mut tabs, "shelf-on");
         assert_eq!(tabs.readers.scheduler.store.notice, TEMPORARY);
         assert!(dir.join(FILE).is_symlink());
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "user data");
-    }
-
-    #[test]
-    fn save_memory_releases_least_recent_first_and_stops_at_target() {
-        let mut tabs = Tabs::default();
-        let start = Instant::now();
-        setting(&mut tabs, "policy:save");
-        for i in 0..4 {
-            if i != 0 {
-                tabs.start(false);
-            }
-            load(&mut tabs, "https://example.org/guide");
-            tabs.review_at(start + Duration::from_secs(i));
-        }
-        tabs.tab("pin-tab", 2);
-        // The oldest reader is pinned, so tab three sets the deadline.
-        tabs.tab("select-tab", 1);
-        tabs.review_at(start + Duration::from_secs(4));
-        let due = start + Duration::from_secs(183);
-        assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due));
-        tabs.review_at(due - Duration::from_millis(1));
-        assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
-        tabs.review_at(due);
-        assert_eq!(
-            tabs.readers
-                .slots
-                .iter()
-                .filter(|t| !t.loaded())
-                .map(|t| t.id)
-                .collect::<Vec<_>>(),
-            vec![3]
-        );
-        assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due + BACKOFF));
-        // Unpinning starts a new idle interval. At the target count the timer stops anyway.
-        tabs.tab("pin-tab", 2);
-        tabs.review_at(due + BACKOFF);
-        assert_eq!(
-            tabs.readers
-                .slots
-                .iter()
-                .filter(|t| !t.loaded())
-                .map(|t| t.id)
-                .collect::<Vec<_>>(),
-            vec![3, 4]
-        );
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        assert_eq!(tabs.tab("select-tab", 3).unwrap().as_str(), "https://example.org/guide");
-        assert!(!tabs.readers.active().loaded());
-    }
-
-    #[test]
-    fn keep_private_query_visible_and_pending_confirmation_prevent_release() {
-        let mut tabs = Tabs::default();
-        let start = Instant::now();
-        setting(&mut tabs, "budget:1");
-        load(&mut tabs, "https://example.org/guide");
-        tabs.tab("keep-tab", 1);
-        for (private, url) in [
-            (true, "https://example.org/guide"),
-            (false, "https://example.org/?q=user"),
-            (false, "https://example.org/help#section"),
-            (false, "https://example.org/final"),
-            (false, "https://example.org/current"),
-        ] {
-            tabs.start(private);
-            load(&mut tabs, url);
-        }
-        tabs.tab("keep-tab", 5);
-        assert!(!tabs.review_at(start));
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        tabs.tab("keep-tab", 5);
-        tabs.review_at(start);
-        let due = start + Duration::from_secs(900);
-        assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due));
-        tabs.dialog = true;
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        tabs.review_at(due);
-        assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
-        tabs.dialog = false;
-        setting(&mut tabs, "policy:keep");
-        tabs.review_at(due);
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
-        setting(&mut tabs, "policy:balanced");
-        tabs.review_at(due);
-        assert!(!tabs.readers.slots[4].loaded());
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_pending_memory_reading_cannot_override_new_tab_protection() {
-        for protect in ["pin-tab", "keep-tab", "split-tab"] {
-            let mut tabs = Tabs::default();
-            setting(&mut tabs, "budget:256");
-            load(&mut tabs, "https://example.org/guide");
-            tabs.start(false);
-            load(&mut tabs, "https://example.org/current");
-            let start = Instant::now();
-            tabs.review_at(start);
-            let due = start + Duration::from_secs(900);
-            assert!(tabs.review_at(due));
-
-            tabs.tab(protect, 1);
-            tabs.readers.scheduler.record(due, Some(512));
-            assert!(!tabs.review_at(due));
-            assert!(tabs.readers.slots.iter().all(|t| t.loaded()), "{protect}");
-            assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn budget_measurement_is_single_flight_and_rechecks_after_loading() {
-        let mut tabs = Tabs::default();
-        let start = Instant::now();
-        setting(&mut tabs, "budget:256");
-        load(&mut tabs, "https://example.org/guide");
-        tabs.start(false);
-        tabs.review_at(start);
-        let due = start + Duration::from_secs(900);
-        assert!(tabs.review_at(due));
-        assert!(!tabs.review_at(due));
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        tabs.readers.scheduler.record(due, None);
-        assert!(!tabs.review_at(due));
-        assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due + REVIEW));
-        let check = due + REVIEW;
-        assert!(tabs.review_at(check));
-        tabs.readers.scheduler.record(check, Some(256));
-        tabs.review_at(check);
-        assert!(tabs.readers.slots[0].loaded());
-        assert!(tabs.review_at(check + REVIEW));
-        tabs.tab("select-tab", 1);
-        tabs.readers.scheduler.record(check + REVIEW, Some(512));
-        tabs.review_at(check + REVIEW);
-        assert!(tabs.readers.active().loaded());
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        tabs.tab("select-tab", 2);
-        tabs.review_at(check + REVIEW);
-        let next = check + REVIEW + Duration::from_secs(900);
-        assert!(tabs.review_at(next));
-        tabs.readers.scheduler.record(next, Some(257));
-        tabs.review_at(next);
-        assert!(!tabs.readers.slots[0].loaded());
-        assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
     }
 }

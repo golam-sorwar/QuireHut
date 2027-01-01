@@ -4,15 +4,20 @@ use gtk::{prelude::*, ResponseType};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Instant,
 };
 use webkit2gtk::{ScriptDialog, ScriptDialogType, WebView, WebViewExt};
 
 pub(super) struct Guard {
-    /// The page was asked whether its tab may close, and has not answered yet.
-    pub closing: Cell<bool>,
+    /// Since when the page is asked whether its tab may close. It has not answered yet.
+    pub closing: Cell<Option<Instant>>,
+    /// The person stayed before the page answered. That answer no longer counts.
+    late: Cell<bool>,
     pending: RefCell<Option<(gtk::MessageDialog, ScriptDialog)>>,
     /// Closes the tab after Leave. WebKit forgets to when it was asked twice, as for a hidden tab.
     left: Box<dyn Fn()>,
+    /// Says that the person is asked whether the tab may close, and later that the person stays.
+    told: Box<dyn Fn(bool)>,
 }
 
 impl Guard {
@@ -22,19 +27,24 @@ impl Guard {
         ask: impl Fn(&WebView, &ScriptDialog) + 'static,
         front: impl Fn() + 'static,
         left: impl Fn() + 'static,
+        told: impl Fn(bool) + 'static,
     ) -> Rc<Self> {
         let guard = Rc::new(Self {
             closing: Cell::default(),
+            late: Cell::default(),
             pending: RefCell::default(),
             left: Box::new(left),
+            told: Box::new(told),
         });
         let owner = guard.clone();
         view.connect_script_dialog(move |view, request| {
             if request.dialog_type() != ScriptDialogType::BeforeUnloadConfirm {
                 ask(view, request);
+            } else if owner.closing.get().is_none() && owner.late.replace(false) {
+                // Answered with No below.
             } else if view.is_drawable() {
                 owner.ask(view, request);
-            } else if owner.closing.replace(false) {
+            } else if owner.closing.take().is_some() {
                 front();
             }
             // A dialog that nobody kept is answered with No. Closing it in here would crash WebKit.
@@ -86,10 +96,30 @@ impl Guard {
         self.pending.replace(Some((dialog.clone(), request.clone())));
         dialog.show_all();
         stay.grab_focus();
+        if self.closing.get().is_some() {
+            (self.told)(true);
+        }
     }
 
     pub fn stay(&self) {
         self.resolve(None, false);
+    }
+
+    /// The person sees the question right now.
+    pub fn asks(&self) -> bool {
+        self.pending.borrow().is_some()
+    }
+
+    /// The tab stays open, whatever the page answers later.
+    pub fn keep(&self) {
+        if self.closing.take().is_some() {
+            self.late.set(true);
+        }
+    }
+
+    /// Whether WebKit closes the page because of a request that no longer counts.
+    pub fn outdated(&self) -> bool {
+        self.closing.get().is_none() && self.late.replace(false)
     }
 
     fn resolve(&self, source: Option<&gtk::MessageDialog>, leave: bool) {
@@ -98,7 +128,7 @@ impl Guard {
             .borrow_mut()
             .take_if(|(dialog, _)| source.is_none_or(|s| s == dialog));
         let Some((dialog, request)) = pending else { return };
-        let closing = self.closing.replace(false);
+        let closing = self.closing.take().is_some();
         // Retire the request before any operation that can re-enter GTK.
         if dialog.is_visible() {
             dialog.hide();
@@ -108,8 +138,10 @@ impl Guard {
             request.confirm_set_confirmed(true);
         }
         request.close();
-        if leave && closing {
-            (self.left)();
+        match (closing, leave) {
+            (true, true) => (self.left)(),
+            (true, false) => (self.told)(false),
+            (false, _) => {}
         }
     }
 }

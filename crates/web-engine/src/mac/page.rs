@@ -1,7 +1,7 @@
 //! One website view, and the object that WebKit tells everything about it.
 use super::{
-    address, downloads::Download, later, profiles::Store, questions::site, questions::Challenged, questions::Pending,
-    questions::Reply, rules, view::SiteView, words, Shared,
+    address, content::Dark, downloads::Download, later, leave::Leave, profiles::Store, questions::site,
+    questions::Challenged, questions::Pending, questions::Reply, rules, view::watched, view::SiteView, words, Shared,
 };
 use crate::{Bounds, Event, Events, Failure, PageState, Question, ViewId};
 use block2::DynBlock;
@@ -13,9 +13,9 @@ use objc2::{
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
 use objc2_foundation::{
-    ns_string, NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
-    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString,
-    NSURLAuthenticationChallenge, NSURLRequest, NSURLResponse, NSURL,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURLAuthenticationChallenge,
+    NSURLRequest, NSURLResponse, NSURL,
 };
 use objc2_web_kit::*;
 use std::{
@@ -29,6 +29,8 @@ use url::Url;
 
 /// Seconds between two `Changed`, and between two reports about a download.
 const BETWEEN_CHANGES: f64 = 0.1;
+/// `WKDisplayCapturePermissionDecisionDeny`.
+const DISPLAY_CAPTURE_DENY: isize = 0;
 
 pub(super) struct Ivars {
     id: ViewId,
@@ -37,8 +39,10 @@ pub(super) struct Ivars {
     pub view: Retained<SiteView>,
     pub parent: Retained<NSView>,
     pub store: Rc<Store>,
-    opened_by_page: bool,
+    pub opened_by_page: bool,
     closed: Cell<bool>,
+    pub leave: Cell<Leave>,
+    pub dark: RefCell<Dark>,
     pub shown: Cell<bool>,
     pub bounds: Cell<Bounds>,
     /// The rule list is in place. Until then nothing loads and nothing shows.
@@ -47,6 +51,8 @@ pub(super) struct Ivars {
     pub held: RefCell<Option<Url>>,
     /// The document that is shown.
     address: RefCell<Option<Url>>,
+    /// A document has arrived. A window that opens only for a file never gets one.
+    filled: Cell<bool>,
     /// Another document is on its way, and WebKit already names that one.
     pub ahead: Cell<bool>,
     /// Where the page wants to go, until it is there.
@@ -103,6 +109,35 @@ define_class!(
                 self.ivars().changed.set(true);
             }
             self.settle_soon();
+        }
+
+        // Not public, so it is declared here and not with the protocol. WebKit looks for it when it gets its delegate.
+        // SAFETY: The types of WKUIDelegatePrivate.h, where text and frame may be nil. The handler is called once, by
+        // the `Pending` that takes it.
+        #[unsafe(method(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn leave_question(
+            &self,
+            _view: &WKWebView,
+            _message: Option<&NSString>,
+            frame: Option<&WKFrameInfo>,
+            done: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            self.ask_leave(frame, done);
+        }
+
+        // Without this method WebKit offers the screen, and the sound of the computer, in a window of its own.
+        // SAFETY: The types of WKUIDelegatePrivate.h, where the objects may be nil; the decision is an NSInteger. The
+        // handler is called once, here.
+        #[unsafe(method(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:))]
+        fn display_capture(
+            &self,
+            _view: Option<&WKWebView>,
+            _origin: Option<&WKSecurityOrigin>,
+            _frame: Option<&WKFrameInfo>,
+            _sound: Bool,
+            done: &DynBlock<dyn Fn(isize)>,
+        ) {
+            done.call((DISPLAY_CAPTURE_DENY,));
         }
     }
 
@@ -167,6 +202,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn stopped(&self, _view: &WKWebView) {
             self.ivars().ahead.set(false);
+            self.leave_stopped();
             self.drop_questions();
             self.send(Event::Stopped(self.id()));
         }
@@ -195,12 +231,9 @@ define_class!(
             self.popup(config, action)
         }
 
-        // A page may also close a window that only ever had one document. The tab of a person is not its to close.
         #[unsafe(method(webViewDidClose:))]
         fn closes(&self, _view: &WKWebView) {
-            if self.ivars().opened_by_page {
-                self.send(Event::Close(self.id()));
-            }
+            self.closes_itself();
         }
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
@@ -248,16 +281,18 @@ define_class!(
             self.ask(asker(frame), question, Reply::Files(done.copy()));
         }
 
+        // Camera and microphone are refused without asking. A page that records could send it past every question
+        // of the Browser, and calls are off anyway.
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn capture(
             &self,
             _view: &WKWebView,
             _page: &WKSecurityOrigin,
-            frame: &WKFrameInfo,
-            kind: WKMediaCaptureType,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
             done: &DynBlock<dyn Fn(WKPermissionDecision)>,
         ) {
-            self.ask_capture(asker(frame), kind, Reply::Capture(done.copy()));
+            done.call((WKPermissionDecision::Deny,));
         }
     }
 
@@ -308,47 +343,10 @@ define_class!(
 );
 
 /// The frame that asks can belong to another site than the page.
-fn asker(frame: &WKFrameInfo) -> String {
+pub(super) fn asker(frame: &WKFrameInfo) -> String {
     // SAFETY: A plain value of an object that is alive.
     let origin = unsafe { frame.securityOrigin() };
     site(&origin)
-}
-
-/// For a view that the person opens. A pop-up gets its own from WebKit, which already holds all of this.
-pub(super) fn configuration(shared: &Shared, store: &Store) -> Retained<WKWebViewConfiguration> {
-    // SAFETY: Called on the main thread, as the marker shows. `support` made sure that the last method exists, and it
-    // takes a truth value. Playing in place needs no setting on the Mac.
-    unsafe {
-        let config = WKWebViewConfiguration::new(shared.mtm);
-        config.setWebsiteDataStore(&store.data);
-        config.setApplicationNameForUserAgent(Some(&shared.agent));
-        let preferences = config.preferences();
-        preferences.setElementFullscreenEnabled(true);
-        // The application decides about windows that open without a click, and can say that one was blocked.
-        preferences.setJavaScriptCanOpenWindowsAutomatically(true);
-        preferences.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Throttle);
-        // WebRTC would reach this computer past the guard and past the rule list.
-        let () = msg_send![&preferences, _setPeerConnectionEnabled: false];
-        config
-    }
-}
-
-/// What a change is reported for. The last one is not public, so older or newer systems may not have it.
-fn watched(view: &SiteView) -> impl Iterator<Item = &'static NSString> {
-    let always = [
-        ns_string!("title"),
-        ns_string!("URL"),
-        ns_string!("loading"),
-        ns_string!("estimatedProgress"),
-        ns_string!("canGoBack"),
-        ns_string!("canGoForward"),
-        ns_string!("hasOnlySecureContent"),
-        ns_string!("fullscreenState"),
-    ];
-    let playing = view
-        .respondsToSelector(sel!(_isPlayingAudio))
-        .then_some(ns_string!("_isPlayingAudio"));
-    always.into_iter().chain(playing)
 }
 
 impl Page {
@@ -371,11 +369,14 @@ impl Page {
             store: seat.store,
             opened_by_page: seat.opened_by_page,
             closed: Cell::new(false),
+            leave: Cell::default(),
+            dark: RefCell::default(),
             shown: Cell::new(seat.shown),
             bounds: Cell::new(seat.bounds),
             ready: Cell::new(false),
             held: RefCell::default(),
             address: RefCell::default(),
+            filled: Cell::default(),
             ahead: Cell::new(false),
             aim: RefCell::default(),
             missed: Cell::new(false),
@@ -539,7 +540,7 @@ impl Page {
         let this = self.ivars();
         // SAFETY: Plain values of a view that is alive.
         unsafe {
-            if !(this.ahead.get() && this.view.isLoading()) {
+            if this.filled.get() && !(this.ahead.get() && this.view.isLoading()) {
                 this.address.replace(address(this.view.URL()));
             }
         }
@@ -549,6 +550,7 @@ impl Page {
     fn arrived(&self) {
         let this = self.ivars();
         this.ahead.set(false);
+        this.filled.set(true);
         this.missed.set(false);
         this.upgrades.set(0);
         this.aim.take();
@@ -596,6 +598,7 @@ impl Page {
         }
         self.drop_questions();
         self.end_downloads();
+        self.undarken();
         // SAFETY: Called on the main thread. The block holds the view until WebKit has closed the window that it made
         // for full screen. Without that the window and the view would keep each other forever.
         unsafe {

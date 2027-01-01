@@ -11,10 +11,15 @@ use crate::{
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 use webview2_com::{BytesReceivedChangedEventHandler, Microsoft::Web::WebView2::Win32::*, StateChangedEventHandler};
 use windows::core::Result;
+
+/// Download numbers count over all views, so that a download keeps its number when the Browser moves it to another
+/// tab.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl View {
     pub(super) fn on_download(self: &Rc<Self>, args: Option<ICoreWebView2DownloadStartingEventArgs>) -> Result<()> {
@@ -37,7 +42,7 @@ impl View {
                 .unwrap_or_default();
             let total = total(&operation);
             let deferral = args.GetDeferral()?;
-            let id = self.number();
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             self.downloads.borrow_mut().insert(
                 id,
                 Download {

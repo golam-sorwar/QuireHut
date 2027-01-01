@@ -48,6 +48,10 @@ impl Download {
             return;
         }
         let to = self.to.take();
+        // At once, because the program may be about to end, and once more when WebKit has written its last.
+        if let Some(path) = &to {
+            let _ = fs::remove_file(path);
+        }
         let stopped = RcBlock::new(move |_: *mut NSData| {
             if let Some(path) = &to {
                 let _ = fs::remove_file(path);

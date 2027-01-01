@@ -30,7 +30,7 @@ fn shortcut(value: Key, mods: ModifierType) -> Option<(String, bool)> {
     }
     let ch = value.to_lower().to_unicode()?;
     // Some layouts need Shift to type a zoom key, including 0.
-    let allowed = if shift { "anpstz" } else { "tfhlwdrz123456789" };
+    let allowed = if shift { "agnprstz" } else { "dfghjlprtwz123456789" };
     (allowed.contains(ch) || "0-=+".contains(ch)).then(|| (ch.to_string(), shift))
 }
 
@@ -113,6 +113,7 @@ mod tests {
         assert_eq!(shortcut(key::h, ctrl), Some(("h".into(), false)));
         assert_eq!(shortcut(key::N, ctrl | shift), Some(("n".into(), true)));
         assert_eq!(shortcut(key::T, ctrl | shift), Some(("t".into(), true)));
+        assert_eq!(shortcut(key::R, ctrl | shift), Some(("r".into(), true)));
         for value in [key::c, key::x, key::v, key::a, key::y, key::F6] {
             assert_eq!(shortcut(value, ctrl), None);
         }

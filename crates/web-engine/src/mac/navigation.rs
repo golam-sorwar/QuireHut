@@ -1,5 +1,5 @@
 //! Where a page may go, and why it did not get there.
-use super::{address, later, page, page::Page, page::Seat, request, rules};
+use super::{address, later, page::Page, page::Seat, request, rules, view};
 use crate::{
     site_policy::{decide, Verdict, Visit},
     Event, Failure, ViewId,
@@ -297,8 +297,10 @@ impl Page {
 
     fn open_tab(&self, url: &Url, by_click: bool, background: bool) {
         let this = self.ivars();
-        let config = page::configuration(&this.shared, &this.store);
+        let config = view::configuration(&this.shared, &this.store);
         if let Some(page) = self.sibling(&config, false) {
+            // A pop-up shares the sheet of this page through its controller; a new tab has a controller of its own.
+            page.darken(&self.darkened());
             page.load(url);
             self.hand_over(page, by_click, background);
         }

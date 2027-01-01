@@ -4,18 +4,42 @@ function tabLoading(tab, loading) {
   tab.classList.toggle('loading', loading);
   tab.firstElementChild.setAttribute('aria-busy', String(loading));
 }
-function addTab(order, name, icon, select, close, current, loaded, asleep, label = name, reader = {}) {
+// A quiet tile with the first letter of the site stands in for its icon, which
+// would need a request. The host name alone picks the colour.
+function siteTile(host) {
+  const name = plain(host).toLowerCase().replace(/^www\./, '');
+  const letter = Array.from(name)[0]?.toLocaleUpperCase() ?? '';
+  if (!/^[\p{L}\p{N}]$/u.test(letter)) return null;
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)) % 360;
+  return {letter, hue:String(hash)};
+}
+function hostOf(address) {
+  try {
+    return new URL(address).hostname;
+  } catch {
+    return String(address ?? '').replace(/^[a-z]+:\/\//i, '').split(/[/?#:]/)[0];
+  }
+}
+// The letter is drawn from an attribute, so it never joins the name of the tab.
+function showTile(node, tile) {
+  node.dataset.letter = tile?.letter ?? '';
+  if (tile) node.style.setProperty('--hue', tile.hue);
+}
+function addTab(order, name, icon, select, close, current, loaded, asleep, label = name, reader = {}, tile = null) {
   let tab = tabNodes.get(select);
   if (!tab) {
     tab = element('div', null, 'tab');
     tab.setAttribute('role', 'presentation');
     const button = control(select, '', icon, label, 'label');
+    button.querySelector('svg').after(element('span', null, 'tile'));
+    button.querySelector('.tile').setAttribute('aria-hidden', 'true');
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-controls', 'browserPanel');
     button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-expanded', 'false');
     button.setAttribute('aria-keyshortcuts', 'Shift+F10 Delete');
-    button.querySelector('span').dir = 'auto';
+    button.querySelector('span:not(.tile)').dir = 'auto';
     // Pointer shortcuts. The keyboard reaches both through the tab menu and Delete.
     const sound = control(null, '', 'silent', '', 'sound');
     const dismiss = control(close, '', 'cross', '', 'close');
@@ -24,15 +48,19 @@ function addTab(order, name, icon, select, close, current, loaded, asleep, label
   }
   order.set(select, tab);
   const button = tab.firstElementChild;
-  const title = name + (reader.pinned ? ', pinned' : '') + (asleep ? ', unloaded' : loaded ? ', loaded' : '') +
+  const title = name + (reader.pinned ? ', pinned' : '') + (asleep ? ', asleep' : loaded ? ', loaded' : '') +
     (reader.split ? ', split pane' : '');
-  if (button.title !== title || button.querySelector('span').textContent !== label) {
+  const text = button.querySelector('span:not(.tile)');
+  const letter = button.querySelector('.tile');
+  tab.classList.toggle('lettered', !!tile);
+  if (letter.dataset.letter !== (tile?.letter ?? '') || (tile && letter.style.getPropertyValue('--hue') !== tile.hue)) showTile(letter, tile);
+  if (button.title !== title || text.textContent !== label) {
     button.title = title;
     button.setAttribute('aria-label', title);
     button.querySelector('use').setAttribute('href', '#' + icon);
-    button.querySelector('span').textContent = label;
+    text.textContent = label;
     for (const badge of button.querySelectorAll('.badge')) badge.remove();
-    if (asleep) button.append(element('span', 'Unloaded', 'badge'));
+    if (asleep) button.append(element('span', 'Asleep', 'badge'));
     if (reader.split) button.append(element('span', 'Split', 'badge'));
     const dismiss = tab.lastElementChild;
     dismiss.title = 'Close ' + name + ' (Delete)';
@@ -102,7 +130,7 @@ const allTabs = byId('allTabs');
 const quickFilter = byId('quickFilter');
 const tabStatus = allTabs.querySelector('p');
 function filterAllTabs() {
-  // Reader exposes the site name, not a history of full addresses.
+  // The strip shows the site name, not a history of full addresses.
   const term = quickFilter.value.trim().toLowerCase().replace(/^https:\/\/([^/?#]+)\/?$/, '$1');
   const privateTab = !!tabStrip.querySelector('.active.private');
   let found = false;
@@ -132,8 +160,9 @@ function renderAllTabs() {
     let button = rows.get(action);
     if (!button) {
       const icon = label.querySelector('use').getAttribute('href').slice(1);
-      button = control(action, label.title, icon, label.querySelector('span').textContent);
+      button = control(action, label.title, icon, label.querySelector('span:not(.tile)').textContent);
       button.querySelector('span').dir = 'auto';
+      if (tab.classList.contains('lettered')) button.querySelector('svg').replaceWith(label.querySelector('.tile').cloneNode(true));
     }
     const current = label.getAttribute('aria-selected');
     if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
@@ -159,9 +188,9 @@ quickFilter.onkeydown = event => {
   event.preventDefault();
   if (!event.repeat) allTabs.querySelector('button:not([hidden])')?.click();
 };
-function canUnloadTab(reader) {
-  return reader.eligible && reader.loaded && !reader.current && !reader.split && !reader.keep && !reader.pinned &&
-    !reader.private && !reader.live && !reader.local;
+// The program decides which tabs can sleep. A tab in view, a pinned or a private one never does here.
+function canSleep(reader) {
+  return !!reader.canSuspend && reader.loaded && !reader.current && !reader.split && !reader.pinned && !reader.private;
 }
 function renderTabs(next) {
   if (tabMenu.classList.contains('open')) closePopup(true);
@@ -189,19 +218,12 @@ function renderTabs(next) {
     const current = name === next.active;
     addTab(order, name, icons[name], name, 'close-' + name, current, !asleep, asleep);
     if (!next.resources) continue;
-    const status = asleep ? 'Unloaded · reopen to reload' : current ? 'Selected · protected' :
-      !guide ? 'Background · test session' : next.protected ? 'Background · kept active' : 'Background · safe to unload';
-    const controls = [];
-    if (guide && !asleep) {
-      const keep = control('protect', 'Keep guide active', '', 'Keep active');
-      keep.setAttribute('aria-pressed', String(next.protected));
-      controls.push(keep);
-    }
-    controls.push(control('close-' + name, 'Close ' + name, 'cross'));
+    const status = asleep ? 'Asleep · select to wake' : current ? 'Selected' : 'Background · test session';
+    const controls = [control('close-' + name, 'Close ' + name, 'cross')];
     row(name, status, controls, name, current);
   }
   readers.forEach((reader, index) => {
-    const {id, blank, current, pinned, keep} = reader;
+    const {id, blank, current, pinned} = reader;
     const asleep = !reader.loaded && !blank;
     if (reader.loaded) loaded++;
     if (asleep) unloaded++;
@@ -212,20 +234,16 @@ function renderTabs(next) {
     const name = hidden ? 'Private tab ' + id : prefix + (blank ? 'New tab' :
       reader.live ? (nickname || reader.pageTitle || 'Session ' + id) + ' · ' + (reader.origin || reader.title) :
       nickname || reader.title);
-    const icon = reader.private ? 'lock' : pinned ? 'pin' : reader.live || blank || reader.local ? 'globe' : 'book';
-    // The strip shows the title of the page. Before it has one, it shows the site, with a number where two tabs
-    // show the same one.
+    const icon = reader.private ? 'lock' : pinned ? 'pin' : 'globe';
+    const tile = hidden || reader.private || blank ? null : siteTile(hostOf(reader.origin || reader.title));
+    // The strip shows the title of the page. Before it has one, it shows the site.
     const titled = nickname || reader.pageTitle;
-    const twin = !titled && readers.some(other => other !== reader && other.live && other.origin === reader.origin);
     const label = reader.live && !hidden ? (reader.private ? 'Private · ' : '') + (titled ||
-      (twin ? '#' + id + ' · ' : '') + (reader.origin || reader.title).replace(/^https:\/\//,'')) : name;
-    addTab(order, name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, hidden ? {...reader, muted:false, audible:false} : reader);
+      (reader.origin || reader.title).replace(/^https:\/\//,'')) : name;
+    addTab(order, name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, hidden ? {...reader, muted:false, audible:false} : reader, tile);
     if (!next.resources) return;
-    const canUnload = canUnloadTab(reader);
-    const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary · protected · ' + reader.origin :
-      reader.live ? (current ? 'Selected' : 'Background') + ' · interactive · protected' :
-      blank ? 'New tab' : asleep ? 'Unloaded · review to reload' : pinned ? 'Pinned · protected' : current ? 'Selected · protected' :
-      keep ? 'Background · kept active' : canUnload ? 'Background · safe to unload' : 'Background · protected';
+    const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary local project · ' + reader.origin :
+      blank ? 'New tab' : asleep ? 'Asleep · select to wake' : (pinned ? 'Pinned · ' : '') + (current ? 'Selected' : 'Background');
     const controls = [];
     const add = (action, text, icon, label, style) => {
       const button = control(action + '-tab:' + id, text + ' · ' + name, icon, label, style);
@@ -237,29 +255,22 @@ function renderTabs(next) {
     const pin = add('pin', pinned ? 'Unpin' : 'Pin', 'pin');
     pin.setAttribute('aria-pressed', String(pinned));
     pin.setAttribute('aria-describedby', 'unloadHelp');
+    if (canSleep(reader) && !hidden) add('suspend', 'Put to sleep', '', 'Put to sleep').setAttribute('aria-describedby', 'unloadHelp');
     if (session) {
       const manage = control(null, 'Manage session · ' + name, 'pen', 'Session');
       manage.dataset.session = id;
       manage.setAttribute('aria-haspopup','dialog');
       manage.onclick = () => manageSession(id);
       controls.push(manage);
-      add('duplicate', 'Open another session', 'copy');
+      add('duplicate', reader.live ? 'Duplicate tab' : 'Open another session', 'copy');
       if (reader.live) add('mute', reader.muted ? 'Unmute' : 'Mute', reader.muted ? 'silent' : 'speaker');
-    } else if (reader.loaded && !reader.live && !reader.local && !hidden) {
-      add('duplicate', 'Duplicate for review', 'copy');
-      const protect = add('keep', 'Keep active', '', 'Keep active');
-      protect.setAttribute('aria-pressed', String(keep));
-      protect.setAttribute('aria-describedby', 'unloadHelp');
-      const unload = add('unload', 'Unload', '', 'Unload');
-      unload.disabled = !canUnload;
-      unload.setAttribute('aria-describedby', 'unloadHelp');
     }
     add('close', 'Close', 'cross');
     row(name, status, controls, 'select-tab:' + id, current);
   });
-  byId('summary').textContent = loaded + ' loaded · ' + unloaded + ' unloaded';
-  byId('reason').textContent = !next.examples ? '' : next.eligible ? 'Only Guide will be unloaded.' :
-    next.active === 'Guide' ? 'Switch to another tab before unloading the guide.' : '';
+  byId('summary').textContent = loaded + ' loaded · ' + unloaded + ' asleep';
+  byId('reason').textContent = !next.examples ? '' : next.eligible ? 'Only Guide will be put to sleep.' :
+    next.active === 'Guide' ? 'Switch to another tab before putting the guide to sleep.' : '';
   const showUnload = Boolean(next.examples && next.loaded.includes('Guide'));
   byId('unload').hidden = !showUnload;
   byId('unload').disabled = !next.eligible;
@@ -276,7 +287,7 @@ function renderTabs(next) {
   if (previous && previousGroup) {
     const buttons = Array.from(previousGroup.querySelectorAll('button'));
     const fallbacks = [previous];
-    if (previous.startsWith('unload-tab:')) fallbacks.push(previous.replace('unload-', 'select-'));
+    if (previous.startsWith('suspend-tab:')) fallbacks.push(previous.replace('suspend-', 'select-'));
     for (const action of fallbacks) {
       const target = buttons.find(button => button.dataset.action === action);
       if (target) {
@@ -348,19 +359,14 @@ function showTabMenu(anchor, event) {
     return button;
   }
   if (reader) {
-    const {id, loaded, live, local, muted, pinned, keep} = reader;
+    const {id, loaded, live, local, muted, pinned} = reader;
     const visible = sessionVisible(reader, current?.private);
     if (visible && loaded) {
-      item('duplicate-tab:' + id, live || local ? 'Open another session' : 'Duplicate for review', 'copy');
+      item('duplicate-tab:' + id, local ? 'Open another session' : 'Duplicate tab', 'copy');
       if (live) item('mute-tab:' + id, muted ? 'Unmute tab' : 'Mute tab', muted ? 'speaker' : 'silent');
-      if (!live && !local && !reader.private) {
-        item('keep-tab:' + id, keep ? 'Allow unloading' : 'Keep active', 'shield');
-        if (canUnloadTab(reader) && reader.canSuspend) {
-          item('suspend-tab:' + id, 'Unload', 'minus', 'Unload · Review the address to reload');
-        }
-      }
+      if (canSleep(reader) && !reader.private) item('suspend-tab:' + id, 'Put to sleep', 'minus', 'Put to sleep · It wakes when you select it. Text you typed there is lost');
     } else if (visible && !reader.blank && !loaded && !reader.private) {
-      item('wake-tab:' + id, 'Reload after review…', 'refresh');
+      item('wake-tab:' + id, 'Wake tab', 'refresh');
     }
     if (reader.current && !reader.private && !local && !state.nav.loading && !byId('bookmark').hidden && state.library?.available) {
       const text = byId('bookmark').getAttribute('aria-pressed') === 'true' ? 'Remove bookmark' : 'Bookmark tab';
@@ -383,12 +389,11 @@ function showTabMenu(anchor, event) {
     if (state.canReopen && !current?.private && !reader.private) {
       item('reopen', 'Reopen closed tab', 'restore').append(element('kbd', shiftMod + 'T'));
     }
-    // Never queue a second close behind a native session, draft or download prompt.
+    // Never queue a second close behind a project, draft or download prompt. A website with unsaved work stays open.
     if (reader.current && !reader.private && !state.examples) {
       const group = (tabs, text) => {
         const targets = tabs.filter(tab => !tab.current && !tab.pinned);
-        if (!targets.length || targets.some(tab => tab.private || tab.live || tab.local || tab.download || tab.keep ||
-            tab.split || (tab.loaded && !canUnloadTab(tab)))) return;
+        if (!targets.length || targets.some(tab => tab.private || tab.local || sessionBusy(tab) || tab.split)) return;
         item(targets.map(tab => 'close-tab:' + tab.id), text, 'cross');
       };
       group(readers, 'Close other tabs');

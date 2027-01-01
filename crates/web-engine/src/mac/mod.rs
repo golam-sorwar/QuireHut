@@ -1,6 +1,9 @@
 //! Websites on the Mac, shown by WebKit. A page is kept away from this computer by three things that only work
-//! together: the guard as the proxy of its data store, the rule list, and WebRTC switched off.
+//! together: the guard as the proxy of its data store, the rule list, and the parts of WebKit that heed neither, such as
+//! WebRTC, switched off.
+mod content;
 mod downloads;
+mod leave;
 mod navigation;
 mod page;
 mod profiles;
@@ -59,7 +62,7 @@ impl MacEngine {
             .ok_or_else(|| EngineError("The Browser can only start on the main thread.".into()))?;
         let shared = Shared {
             mtm,
-            support: support(),
+            support: support(mtm),
             agent: NSString::from_str(&agent()),
             profiles: RefCell::default(),
             rules: RefCell::default(),
@@ -90,7 +93,7 @@ impl Engine for MacEngine {
             .profiles
             .borrow_mut()
             .open(shared.mtm, spec.profile, &spec.guard)?;
-        let config = page::configuration(shared, &store);
+        let config = view::configuration(shared, &store);
         let seat = Seat {
             id: spec.view,
             events,
@@ -175,7 +178,7 @@ fn later(seconds: f64, run: impl FnOnce() + 'static) {
     }
 }
 
-fn support() -> Support {
+fn support(mtm: MainThreadMarker) -> Support {
     if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion < 14 {
         return Support::Unavailable("Websites need macOS 14 or newer.");
     }
@@ -183,7 +186,9 @@ fn support() -> Support {
     let safe = store.metaclass().responds_to(sel!(dataStoreForIdentifier:))
         && store.responds_to(sel!(setProxyConfigurations:))
         && WKPreferences::class().responds_to(sel!(_setPeerConnectionEnabled:))
-        && profiles::Network::load().is_some();
+        && profiles::Network::load().is_some()
+        // SAFETY: Called on the main thread, as the marker shows.
+        && view::close_gaps(&*unsafe { WKPreferences::new(mtm) });
     if safe {
         Support::Live
     } else {

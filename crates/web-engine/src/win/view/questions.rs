@@ -36,7 +36,11 @@ impl View {
         };
         // SAFETY: a COM call on the UI thread on arguments of this event.
         let deferral = unsafe { args.GetDeferral()? };
-        self.ask(site(&uri), ask, Deferred::new(deferral, Pending::Dialog(args)));
+        let leaving = ask == Question::LeavePage;
+        let id = self.ask(site(&uri), ask, Deferred::new(deferral, Pending::Dialog(args)));
+        if leaving {
+            self.leave_asked(id);
+        }
         Ok(())
     }
 

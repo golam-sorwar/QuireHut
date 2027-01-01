@@ -1,5 +1,5 @@
-//! A chooser-approved download is staged next to its destination. WebKit never
-//! gets the final name. A numbered suggestion still needs the chooser's approval.
+//! A download is staged next to its destination. WebKit never gets the final
+//! name, and a name that is taken gets a number instead of being replaced.
 use super::{backend::public_destination, download_item::safe};
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
@@ -79,27 +79,7 @@ fn selection(destination: &Path) -> io::Result<(&Path, &str)> {
     Ok((base, name))
 }
 
-#[derive(Default)]
-pub(super) struct Numbering {
-    original: PathBuf,
-    suggestion: PathBuf,
-}
-
-impl Numbering {
-    pub(super) fn suggest(&mut self, choice: &Path) -> io::Result<String> {
-        // Only continue a sequence for our own suggestion. A number typed
-        // by the person choosing a name is part of the original stem.
-        if choice != self.suggestion {
-            self.original = choice.to_owned();
-        }
-        let name = numbered_copy(&self.original)?;
-        self.suggestion = choice.with_file_name(&name);
-        Ok(name)
-    }
-}
-
-// This is a hint, not a reservation. Recheck the actual choice before staging
-// and let linkat reject a competing creation during the transfer.
+// This is a hint, not a reservation. Only linkat decides whether a name is free.
 fn numbered_copy(destination: &Path) -> io::Result<String> {
     let (base, name) = selection(destination)?;
     let parent = directory(base)?;
@@ -145,7 +125,6 @@ impl Staging {
         let (base, name) = selection(destination)?;
         let parent = directory(base)?;
         let root = fd_path(&parent);
-        absent(&root.join(name))?;
         let name = CString::new(name).map_err(|_| BAD)?;
         // Never let a temporary-directory destructor recurse into a path
         // that may have been swapped out from under the pinned parent.
@@ -407,7 +386,8 @@ pub(super) struct Verified {
 }
 
 impl Verified {
-    pub(super) fn publish(self) -> io::Result<()> {
+    /// Gives the file its name, or the next free one, and says where it is.
+    pub(super) fn publish(self) -> io::Result<PathBuf> {
         self.stage.check()?;
         let root = fd_path(&self.stage.directory);
         absent(&root.join(PARTIAL))?;
@@ -421,23 +401,34 @@ impl Verified {
         // Link the verified inode itself. No fallback to a copying rename or
         // a check-then-replace operation on unsupported filesystems.
         let src = CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd())).map_err(|_| BAD)?;
-        // SAFETY: both descriptors and both NUL-terminated names stay live.
-        // AT_SYMLINK_FOLLOW applies only to our source descriptor link. The
-        // kernel fails atomically if the chosen output already exists.
-        let result = unsafe {
-            libc::linkat(
-                libc::AT_FDCWD,
-                src.as_ptr(),
-                self.stage.parent.as_raw_fd(),
-                self.stage.name.as_ptr(),
-                libc::AT_SYMLINK_FOLLOW,
-            )
-        };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        let wanted = self.stage.name.to_str().map_err(|_| BAD)?;
+        let wanted = self.stage.path.with_file_name(wanted);
+        let mut path = wanted.clone();
+        for _ in 0..100 {
+            let name = path.file_name().and_then(|name| name.to_str()).ok_or(BAD)?;
+            let name = CString::new(name).map_err(|_| BAD)?;
+            // SAFETY: both descriptors and both NUL-terminated names stay live.
+            // AT_SYMLINK_FOLLOW applies only to our source descriptor link. The
+            // kernel fails atomically if the chosen output already exists.
+            let result = unsafe {
+                libc::linkat(
+                    libc::AT_FDCWD,
+                    src.as_ptr(),
+                    self.stage.parent.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                )
+            };
+            if result == 0 {
+                return Ok(path);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            path.set_file_name(numbered_copy(&wanted)?);
         }
+        Err(ErrorKind::AlreadyExists.into())
     }
 }
 
@@ -500,28 +491,21 @@ mod tests {
     }
 
     #[test]
-    fn a_numbered_suggestion_writes_nothing_until_the_new_choice_is_accepted() {
+    fn a_taken_name_gets_the_next_free_number_and_every_other_file_stays() {
         let dir = workspace();
         let original = dir.path().join("ফাইল.v2.pdf");
         fs::write(&original, b"old").unwrap();
         let second = dir.path().join("ফাইল.v2 (2).pdf");
         symlink("missing", &second).unwrap();
         fs::create_dir(dir.path().join("ফাইল.v2 (3).pdf")).unwrap();
-        let mut numbering = Numbering::default();
-        let suggested = numbering.suggest(&original).unwrap();
-        assert_eq!(suggested, "ফাইল.v2 (4).pdf");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
-        let choice = dir.path().join(suggested);
-        fs::write(&choice, b"concurrent").unwrap();
-        assert!(Staging::new(&choice).is_err());
-        let next = numbering.suggest(&choice).unwrap();
-        assert_eq!(next, "ফাইল.v2 (5).pdf");
-        assert_eq!(numbering.suggest(&second).unwrap(), "ফাইল.v2 (2) (2).pdf");
-        let approved = dir.path().join(next);
-        download(&approved).publish().unwrap();
-        assert_eq!(fs::read(approved).unwrap(), b"saved");
+        let ready = download(&original);
+        let other = dir.path().join("ফাইল.v2 (4).pdf");
+        fs::write(&other, b"concurrent").unwrap();
+        let saved = ready.publish().unwrap();
+        assert_eq!(saved, dir.path().join("ফাইল.v2 (5).pdf"));
+        assert_eq!(fs::read(saved).unwrap(), b"saved");
         assert_eq!(fs::read(original).unwrap(), b"old");
-        assert_eq!(fs::read(choice).unwrap(), b"concurrent");
+        assert_eq!(fs::read(other).unwrap(), b"concurrent");
         assert!(second.is_symlink());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
     }
@@ -701,13 +685,12 @@ mod tests {
         let destination = dir.path().join("new");
         let ready = download(&destination);
         fs::write(&destination, b"concurrent").unwrap();
-        assert_eq!(ready.publish().unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(ready.publish().unwrap(), dir.path().join("new (2)"));
         assert_eq!(fs::read(&destination).unwrap(), b"concurrent");
-        assert!(Staging::new(&destination).is_err());
         let target = dir.path().join("new-link");
         let ready = download(&target);
         symlink(&original, &target).unwrap();
-        assert!(ready.publish().is_err());
+        assert_eq!(ready.publish().unwrap(), dir.path().join("new-link (2)"));
         assert!(target.is_symlink());
         let path = dir.path().join("unsafe");
         for hard in [true, false] {

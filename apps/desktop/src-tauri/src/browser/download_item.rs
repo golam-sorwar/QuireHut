@@ -1,18 +1,19 @@
-//! What the toolbar shows about a download, and which names a file may get.
+//! What the toolbar shows about a download, where files go, and which names they may get.
 use super::backend::public_destination;
+use std::path::PathBuf;
 use tauri::Url;
 
-pub(super) const WRITE_ERROR: &str = "Could not save this file. Choose a new name in a writable local folder.";
+pub(super) const WRITE_ERROR: &str = "This file could not be saved. Check the free space of your Downloads folder.";
+pub(super) const NO_FOLDER: &str = "Your Downloads folder is not available. Nothing was saved.";
+const MOVED: &str = "This file is no longer where it was saved.";
+/// A page could start any number of files. More than these at once, or in one list, are refused.
+const MOST_BUSY: usize = 10;
+const MOST_LISTED: usize = 100;
 pub(super) const INCOMPLETE: &str = "The download was interrupted or could not be verified. No copy was saved.";
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Phase {
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(dead_code, reason = "Only on Linux does the person choose a place first")
-    )]
-    Choosing,
     Receiving,
     #[cfg_attr(
         not(target_os = "linux"),
@@ -24,14 +25,97 @@ pub(super) enum Phase {
     Cancelled,
 }
 
+/// What the person does with a file in the list.
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Cancel,
+    Dismiss,
+    Show,
+}
+
+impl Phase {
+    pub fn busy(self) -> bool {
+        matches!(self, Self::Receiving | Self::Verifying)
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(super) struct Status {
+    #[serde(serialize_with = "text")]
+    pub id: u64,
     pub phase: Phase,
     pub origin: String,
     pub name: String,
     pub bytes: u64,
     pub total: Option<u64>,
     pub message: &'static str,
+    /// Where the finished file is. The toolbar never learns this.
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+}
+
+/// The toolbar could not hold every number exactly.
+fn text<S: serde::Serializer>(id: &u64, to: S) -> Result<S::Ok, S::Error> {
+    to.collect_str(id)
+}
+
+impl Status {
+    /// Shows a finished file in its folder. It never opens the file itself.
+    pub fn reveal(&mut self) {
+        let Some(path) = self.path.clone().filter(|_| self.phase == Phase::Done) else {
+            return;
+        };
+        if path.symlink_metadata().is_ok() {
+            self.message = "";
+            // The file manager may take its time to answer.
+            std::thread::spawn(move || tauri_plugin_opener::reveal_item_in_dir(path));
+        } else {
+            self.message = MOVED;
+        }
+    }
+}
+
+/// Whether one more file may start beside those of the same tab.
+pub(super) fn room<'a>(listed: impl Iterator<Item = &'a Status>) -> bool {
+    let (mut busy, mut all) = (0, 0);
+    for item in listed {
+        busy += usize::from(item.phase.busy());
+        all += 1;
+    }
+    busy < MOST_BUSY && all < MOST_LISTED
+}
+
+/// Windows lets a person move the folder, for example to another disk.
+#[cfg(target_os = "windows")]
+fn chosen() -> Option<PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    // SAFETY: the id is a constant. The returned text is copied and then freed once.
+    unsafe {
+        let text = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const _));
+        path.map(PathBuf::from)
+    }
+}
+
+/// The Downloads folder of the person. A link to another disk is followed once, here.
+pub(super) fn folder() -> Option<PathBuf> {
+    let usual = || std::env::home_dir().map(|home| home.join("Downloads"));
+    #[cfg(target_os = "linux")]
+    let folder = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Downloads).or_else(|| {
+        // A small system has no list of such folders, and maybe no folder yet.
+        let folder = usual()?;
+        let _ = std::fs::create_dir(&folder);
+        Some(folder)
+    });
+    #[cfg(target_os = "windows")]
+    let folder = chosen().or_else(usual);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let folder = usual();
+    folder?.canonicalize().ok().filter(|folder| folder.is_dir())
 }
 
 pub(super) fn safe(name: &str) -> bool {

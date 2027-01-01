@@ -368,7 +368,7 @@
     for (const button of [sendToStudio,sendOnClose]) button.setAttribute('aria-disabled',String(next === 'pending'));
     draftNotice.textContent = publicWriting ? message : '';
     if (closeDraft.open) describeTransfer();
-    // The same status area can now belong to an article or another tab.
+    // The same status area can now belong to a page or another tab.
     const status = get('studioStatus');
     if (!status.hidden && status.firstChild !== draftStatus) return;
     const announce = scratch.hidden && publicWriting && next !== 'pending' && message;
@@ -438,7 +438,7 @@
     if (closeDraft.open) closeDraft.close();
     else freezeEditing(false);
   };
-  window.checkDraft = (mode = 'window', session = '', prompt, watch, articles) => {
+  window.checkDraft = (mode = 'window', session = '', prompt, watch) => {
     if (activePrompt !== undefined) return;
     activePrompt = prompt;
     function approveDiscard(discardVersion) {
@@ -452,7 +452,7 @@
     saveDraft();
     const cleared = !draft.value && (pendingVersion || checkpointVersion);
     const empty = !draft.value && !conflict && !cleared;
-    if (mode === 'window' && empty && !articles) return approveDiscard(0);
+    if (mode === 'window' && empty) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
@@ -471,11 +471,10 @@
         'Any unsaved changes, temporary sign-ins and drafts will be lost. Keep Browser open to save your work.' :
         'Your temporary sign-in and any unsaved changes in this tab will be lost.';
     }
-    if (mode === 'site' || mode === 'sites' || mode === 'reload-site') {
-      get('closeDraftTitle').textContent = reload ? 'Reload this page?' : mode === 'sites' ? 'Close Browser?' : 'Close this tab?';
+    if (mode === 'sites' || mode === 'reload-site') {
+      get('closeDraftTitle').textContent = reload ? 'Reload this page?' : 'A page does not answer. Close Browser?';
       get('closeDraftMessage').textContent = reload ? 'Reloading may discard unsaved changes. Save your work first.' :
-        mode === 'sites' ? 'All temporary sessions will end. Save unsaved work and copy any drafts before closing.' :
-        'This temporary session will end. Save any unsaved changes before closing.';
+        'It may hold unsaved work, which is lost when you close. Copy any drafts first.';
     }
     const downloading = mode === 'download' || mode === 'downloads';
     if (downloading) {
@@ -497,15 +496,6 @@
         get('closeDraftMessage').textContent = 'You cleared your Browser draft.';
       }
       get('closeRecoveryNotice').textContent = 'Closing will discard any recovery copy of the cleared draft.';
-    }
-    if (mode === 'article' || articles) {
-      const warning = 'Markdown Studio may not have saved the article. Keep open to copy it before closing.';
-      if (mode === 'article' || (mode === 'window' && empty)) {
-        get('closeDraftTitle').textContent = mode === 'article' ? 'Close this tab?' : 'Close Browser?';
-        get('closeDraftMessage').textContent = warning;
-      } else {
-        get('closeDraftMessage').textContent += ' ' + warning;
-      }
     }
     describeTransfer();
     // Only the live prompt can answer, and only for the draft it asked about.

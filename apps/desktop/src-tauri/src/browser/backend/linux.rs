@@ -5,6 +5,7 @@ use super::{
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
     attachments::Picker,
+    download_item::Step,
     downloads::{self, Downloads},
     keys_gtk,
     leave::Guard,
@@ -19,28 +20,24 @@ use std::{
     cell::{Cell, RefCell},
     os::unix::fs::DirBuilderExt,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
     site_policy::{decide, Verdict, Visit},
-    Answer, Event, Failure, Permission, Profile, Question, ViewId,
+    Answer, Closing, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
 };
 use webkit2gtk::{
     AuthenticationRequest, AuthenticationRequestExt, CookieManagerExt, CookiePersistentStorage, DownloadExt,
     FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest, NavigationPolicyDecision,
     NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, NotificationPermissionRequest,
     PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt,
-    URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext,
-    WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    PrintOperationExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt,
+    URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet,
+    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
-
-/// Pictures and films are turned back, so they keep their colours.
-const DARK: &str =
-    "@media not (forced-colors:active){html{background:#fff;filter:invert(.9) hue-rotate(180deg)!important}
-img,video{filter:invert(1) hue-rotate(180deg)!important}}";
 
 pub(super) struct LinuxBackend;
 
@@ -52,7 +49,9 @@ fn sandbox_helper(path: &std::path::Path) -> bool {
 impl NativeSessionBackend for LinuxBackend {
     fn probe(&self, url: &Url) -> ProbeResult {
         if env!("QUIREHUT_BROWSER_MODE") != "live" {
-            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable("Interactive browsing is off"));
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "Websites are turned off in this version.",
+            ));
         }
         // SAFETY: these version getters have no parameters or initialization
         // preconditions and return the version of the linked system library.
@@ -70,7 +69,7 @@ impl NativeSessionBackend for LinuxBackend {
         }
         if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some() {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
-                "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS is set",
+                "The setting WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS turns the protection off. Remove it to open websites.",
             ));
         }
         if !["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
@@ -78,7 +77,7 @@ impl NativeSessionBackend for LinuxBackend {
             .all(|p| sandbox_helper(std::path::Path::new(p)))
         {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
-                "bwrap or xdg-dbus-proxy is missing or not executable",
+                "Websites need the packages bubblewrap and xdg-dbus-proxy. Install them, then open Browser again.",
             ));
         }
         if !permitted(url) && !public_destination(url) {
@@ -99,6 +98,22 @@ impl NativeSessionBackend for LinuxBackend {
         }
         let session = Session::open(host, &spec, proxy).map_err(BackendError::from)?;
         Ok(Box::new(session))
+    }
+
+    fn erase(&self, session: Rc<profiles::Session>, data: &std::path::Path, done: Box<dyn FnOnce(bool)>) {
+        let Ok(context) = profile_context(&session, data) else {
+            return done(false);
+        };
+        let Some(manager) = context.website_data_manager() else {
+            return done(false);
+        };
+        let (all, always) = (WebsiteDataTypes::all(), gtk::glib::TimeSpan(0));
+        // The data belongs to this context, which has to stay until all of it is gone. WebKit answers on this thread.
+        let held = gtk::glib::thread_guard::ThreadGuard::new((context, session, done));
+        manager.clear(all, always, None::<&gtk::gio::Cancellable>, move |result| {
+            let (_context, _session, done) = held.into_inner();
+            done(result.is_ok());
+        });
     }
 
     fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {
@@ -166,7 +181,10 @@ fn profile_context(session: &profiles::Session, data: &std::path::Path) -> Resul
 
 /// Nothing opens before the sandbox is on and all traffic goes to the guard.
 fn guarded(context: &WebContext, guard: &str) -> Result<()> {
-    context.set_sandbox_enabled(true);
+    // WebKit ends the program when this is called for a profile that already has an open page.
+    if !context.is_sandbox_enabled() {
+        context.set_sandbox_enabled(true);
+    }
     if !context.is_sandbox_enabled() {
         return Err("The sandbox of the web engine is unavailable.".into());
     }
@@ -209,6 +227,8 @@ impl Waiting {
 #[derive(Default)]
 struct Questions {
     last: Cell<u64>,
+    /// The person wants no more questions from this page.
+    quiet: Cell<bool>,
     waiting: RefCell<Vec<(u64, Waiting)>>,
 }
 
@@ -217,7 +237,7 @@ impl Questions {
     fn ask(&self, view: &WebView, id: u64, channel: &EventLoopProxy<Action>, ask: Question, waiting: Waiting) {
         let site = view.uri().and_then(|u| Url::parse(&u).ok());
         let site = site.as_ref().and_then(Url::host_str).unwrap_or_default().to_owned();
-        if !view.is_drawable() || self.waiting.borrow().len() >= 4 {
+        if self.quiet.get() || !view.is_drawable() || self.waiting.borrow().len() >= 4 {
             // WebKit answers a dialog with No when nobody keeps it, and crashes when it is closed while it opens.
             if !matches!(waiting, Waiting::Script(_)) {
                 waiting.answer(Answer::No);
@@ -333,13 +353,13 @@ impl Session {
             }
             _ => return Err("Missing network profile".into()),
         };
-        let session = Self::dress(maker, WebView::with_context(&context), spec.tab_id)?;
+        let session = Self::dress(maker, WebView::with_context(&context), spec.tab_id, None)?;
         session.view.load_uri(spec.url.as_str());
         Ok(session)
     }
 
     /// Puts every protection on a view before it loads anything.
-    fn dress(maker: Maker, view: WebView, id: u64) -> Result<Self> {
+    fn dress(maker: Maker, view: WebView, id: u64, opener: Option<&Rc<Downloads>>) -> Result<Self> {
         let live = maker.mode == SessionMode::PublicBrowse;
         let channel = maker.channel.clone();
         let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
@@ -349,7 +369,7 @@ impl Session {
         if settings.enables_site_specific_quirks() {
             return Err("WebKit could not disable site-specific overrides. Use your default browser instead.".into());
         }
-        let downloads = live.then(|| Downloads::install(&view, id, channel.clone()));
+        let downloads = live.then(|| Downloads::install(&view, id, channel.clone(), opener));
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
         settings.set_allow_top_navigation_to_data_urls(false);
@@ -390,6 +410,7 @@ impl Session {
         let popup = denied.clone();
         let opener = maker.clone();
         let source = id;
+        let files = downloads.clone();
         view.connect_create(move |page, action| {
             let wanted = action.request().and_then(|r| r.uri()).unwrap_or_default();
             let visit = Visit {
@@ -405,7 +426,7 @@ impl Session {
                 return None;
             }
             let id = NEXT.replace(NEXT.get() + 1);
-            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id).ok()?;
+            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files.as_ref()).ok()?;
             let widget = session.view.clone().upcast();
             WAITING.set(Some(session));
             let _ = opener.channel.send_event(Action::Engine(Event::Popup {
@@ -431,7 +452,6 @@ impl Session {
             }
         };
         let left = close.clone();
-        view.connect_close(move |_| close());
         if live {
             settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
         }
@@ -491,6 +511,7 @@ impl Session {
         let asked = questions.clone();
         let events = channel.clone();
         let front = channel.clone();
+        let parting = channel.clone();
         let guard = Guard::install(
             &view,
             move |page, dialog| {
@@ -512,7 +533,16 @@ impl Session {
                 }
             },
             left,
+            move |asked| {
+                let _ = parting.send_event(Action::Parting(id, asked));
+            },
         );
+        let outdated = guard.clone();
+        view.connect_close(move |_| {
+            if !outdated.outdated() {
+                close();
+            }
+        });
         // Only a site that the person allowed gets this far.
         view.connect_show_notification(move |_, _| !live);
         let origin = maker.start.clone();
@@ -573,14 +603,6 @@ impl Session {
             if approved {
                 decision.use_();
             } else {
-                // Retire any unspent click without cancelling an ongoing save.
-                let retire = kind == PolicyDecisionType::NavigationAction
-                    || decision
-                        .downcast_ref::<ResponsePolicyDecision>()
-                        .is_some_and(|p| p.is_main_frame_main_resource());
-                if let Some(downloads) = transfers.as_ref().filter(|d| retire && !d.busy()) {
-                    downloads.hide();
-                }
                 decision.ignore();
                 denied(page, gesture);
             }
@@ -604,6 +626,7 @@ impl Session {
         let changed = notify.clone();
         let active_picker = picker.clone();
         let active_guard = guard.clone();
+        let files = downloads.clone();
         let warning = blocked.clone();
         let asked = questions.clone();
         view.connect_load_changed(move |page, event| {
@@ -617,11 +640,15 @@ impl Session {
                     }
                     warning.set(false);
                     asked.refuse_all();
+                    asked.quiet.set(false);
                     error.set(None);
                     record.set(false);
                 }
                 webkit2gtk::LoadEvent::Committed => {
                     active_guard.stay();
+                    if let Some(files) = &files {
+                        files.settle();
+                    }
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
                     ready.replace(current_uri(page));
@@ -749,6 +776,11 @@ impl Session {
             Movement::Back => self.view.go_back(),
             Movement::Forward => self.view.go_forward(),
             Movement::Reload => self.view.reload(),
+            Movement::ReloadFresh => self.view.reload_bypass_cache(),
+            Movement::Print => {
+                let window = self.view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+                webkit2gtk::PrintOperation::new(&self.view).run_dialog(window.as_ref());
+            }
             Movement::Stop => self.view.stop_loading(),
         }
     }
@@ -764,9 +796,6 @@ impl Session {
             if !visible {
                 self.guard.stay();
                 self.questions.refuse_all();
-                if let Some(downloads) = &self.downloads {
-                    downloads.hide();
-                }
                 if let Some(picker) = &self.picker {
                     picker.cancel();
                 }
@@ -829,7 +858,7 @@ impl NativeSession for Session {
             let sites: Vec<String> = hosts.iter().map(|host| format!("*://{host}/*")).collect();
             let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
             manager.add_style_sheet(&UserStyleSheet::new(
-                DARK,
+                web_engine::DARK,
                 UserContentInjectedFrames::TopFrame,
                 UserStyleLevel::User,
                 &sites,
@@ -847,22 +876,27 @@ impl NativeSession for Session {
     fn set_writing_enabled(&self, enabled: bool) {
         self.writing.set(enabled);
     }
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        crate::browser::selection::source(&self.view, done);
+    }
+    fn quiet(&self) {
+        self.questions.quiet.set(true);
+        self.questions.refuse_all();
+    }
     fn downloading(&self) -> bool {
         self.downloads.as_ref().is_some_and(|d| d.busy())
     }
-    fn cancel_download(&self, _id: u64) {
-        if let Some(downloads) = &self.downloads {
-            downloads.cancel();
-        }
-    }
-    fn download_snapshot(&self) -> serde_json::Value {
+    fn downloads(&self) -> serde_json::Value {
         self.downloads
             .as_ref()
-            .map_or(serde_json::Value::Null, |d| d.snapshot())
+            .map_or_else(|| serde_json::json!([]), |d| d.snapshot())
     }
-    fn dismiss_download(&self, _id: u64) {
-        if let Some(downloads) = &self.downloads {
-            downloads.dismiss();
+    fn change_download(&self, id: u64, step: Step) {
+        let Some(downloads) = &self.downloads else { return };
+        match step {
+            Step::Cancel => downloads.cancel(id),
+            Step::Dismiss => downloads.dismiss(id),
+            Step::Show => downloads.reveal(id),
         }
     }
     fn acknowledge_download(&self) {
@@ -885,15 +919,30 @@ impl NativeSession for Session {
     fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
         crate::browser::selection::read(&self.view, serial, proxy);
     }
-    fn close(&self) -> bool {
+    fn close(&self) -> Closing {
         let gone =
             self.closed.get() || self.failed.get() == Some(Failure::Stopped) || self.committed.borrow().is_none();
-        // A page that hangs never answers. Closing it again does not wait.
-        if self.mode != SessionMode::PublicBrowse || gone || self.guard.closing.replace(true) {
-            return false;
+        if self.mode != SessionMode::PublicBrowse || gone {
+            return Closing::Free;
+        }
+        let asked = self.guard.closing.replace(Some(Instant::now()));
+        if self.guard.asks() {
+            return Closing::Prompted;
+        }
+        if let Some(since) = asked {
+            self.guard.closing.set(asked);
+            return if since.elapsed() < SILENT_AFTER {
+                Closing::Asked
+            } else {
+                Closing::Free
+            };
         }
         self.view.try_close();
-        true
+        Closing::Asked
+    }
+    fn stay(&self) {
+        self.closed.set(false);
+        self.guard.keep();
     }
     fn answer(&self, question: u64, answer: Answer) {
         self.questions.answer(question, answer);
@@ -911,7 +960,7 @@ impl Drop for Session {
             picker.cancel();
         }
         if let Some(downloads) = &self.downloads {
-            downloads.cancel();
+            downloads.cancel_all();
         }
         self.view.stop_loading();
         if let Some(container) = self.view.parent().and_then(|p| p.downcast::<gtk::Container>().ok()) {

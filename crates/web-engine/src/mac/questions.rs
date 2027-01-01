@@ -1,14 +1,14 @@
 //! Questions of a website that wait for the person. WebKit raises an exception when one is never answered, or twice.
 use super::{page::Page, words};
-use crate::{Answer, Event, Permission, Question};
+use crate::{Answer, Event, Question};
 use block2::{DynBlock, RcBlock};
 use objc2::{rc::Retained, runtime::Bool, DefinedClass};
 use objc2_foundation::{
-    NSArray, NSBundle, NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
+    NSArray, NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
     NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodServerTrust,
     NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition as Disposition, NSURL,
 };
-use objc2_web_kit::{WKMediaCaptureType, WKPermissionDecision, WKSecurityOrigin};
+use objc2_web_kit::WKSecurityOrigin;
 use std::ptr::null_mut;
 
 /// More open questions than this from one page are answered with No.
@@ -22,7 +22,6 @@ pub(super) enum Reply {
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
     Password(RcBlock<dyn Fn(Disposition, *mut NSURLCredential)>),
     Files(RcBlock<dyn Fn(*mut NSArray<NSURL>)>),
-    Capture(RcBlock<dyn Fn(WKPermissionDecision)>),
     /// Where a download goes: the first of the files.
     Place(RcBlock<dyn Fn(*mut NSURL)>),
 }
@@ -79,8 +78,6 @@ impl Reply {
                 }
             }
             (Self::Files(done), _) => done.call((null_mut(),)),
-            (Self::Capture(done), Answer::Yes) => done.call((WKPermissionDecision::Grant,)),
-            (Self::Capture(done), _) => done.call((WKPermissionDecision::Deny,)),
             (Self::Place(done), Answer::Files(paths)) => match paths.first().and_then(NSURL::from_file_path) {
                 Some(file) => done.call((Retained::as_ptr(&file).cast_mut(),)),
                 None => done.call((null_mut(),)),
@@ -112,10 +109,11 @@ fn with_port(host: String, port: isize) -> String {
 }
 
 impl Page {
-    pub(super) fn ask(&self, site: String, ask: Question, reply: Reply) {
+    /// The number of the question, or nothing when it was answered with No at once.
+    pub(super) fn ask(&self, site: String, ask: Question, reply: Reply) -> Option<u64> {
         let pending = Pending::new(reply);
         if self.closed() || self.ivars().questions.borrow().len() >= MOST_OPEN {
-            return;
+            return None;
         }
         let id = self.ivars().shared.number();
         self.ivars().questions.borrow_mut().insert(id, pending);
@@ -125,12 +123,14 @@ impl Page {
             site,
             ask,
         });
+        Some(id)
     }
 
     /// Cheap, and allowed straight from the event, so the application can turn down a page that never stops asking.
     pub(super) fn answer(&self, question: u64, answer: Answer) {
         let pending = self.ivars().questions.borrow_mut().remove(&question);
         if let Some(pending) = pending {
+            self.leave_answered(question, matches!(answer, Answer::Yes));
             pending.answer(answer);
         }
     }
@@ -138,28 +138,8 @@ impl Page {
     /// The document that asked is gone.
     pub(super) fn drop_questions(&self) {
         let all = self.ivars().questions.take();
+        self.leave_forgotten();
         drop(all);
-    }
-
-    pub(super) fn ask_capture(&self, site: String, kind: WKMediaCaptureType, reply: Reply) {
-        let (permission, needs) = match kind {
-            WKMediaCaptureType::Camera => (Permission::Camera, &["NSCameraUsageDescription"][..]),
-            WKMediaCaptureType::Microphone => (Permission::Microphone, &["NSMicrophoneUsageDescription"][..]),
-            WKMediaCaptureType::CameraAndMicrophone => (
-                Permission::CameraAndMicrophone,
-                &["NSCameraUsageDescription", "NSMicrophoneUsageDescription"][..],
-            ),
-            _ => return drop(Pending::new(reply)),
-        };
-        // macOS ends a program that reaches for these without the sentence that explains it.
-        let bundle = NSBundle::mainBundle();
-        if needs
-            .iter()
-            .any(|key| bundle.objectForInfoDictionaryKey(&NSString::from_str(key)).is_none())
-        {
-            return drop(Pending::new(reply));
-        }
-        self.ask(site, Question::Permission(permission), reply);
     }
 
     pub(super) fn challenge(&self, challenge: &NSURLAuthenticationChallenge, done: &Challenged) {

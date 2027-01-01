@@ -103,10 +103,11 @@ function openSettings(target, opener = moreTools) {
 }
 byId('openSettings').onclick = () => openSettings(settingsSearch);
 byId('customize').onclick = event => openSettings(byId('blankStart'), event.currentTarget);
-byId('reading').onclick = event => openSettings(byId('readerSpacing'), event.currentTarget);
 byId('closeSettings').onclick = () => settings.close();
 byId('manageLibrary').onclick = () => { settings.close(); if (!state.libraryOpen) send('library'); };
 byId('manageMemory').onclick = () => { settings.close(); if (!state.resources) send('resources'); };
-for (const [id, key] of [['browserTheme','appearance'],['readerWidth','reader-width'],['readerSpacing','reader-spacing']]) {
-  byId(id).onchange = () => send(key + ':' + byId(id).value);
-}
+byId('browserTheme').onchange = () => send('appearance:' + byId('browserTheme').value);
+byId('downloadsItem').onclick = () => {
+  closePopup();
+  toggleDownloads();
+};
