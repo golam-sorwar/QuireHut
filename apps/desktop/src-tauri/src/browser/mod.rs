@@ -436,8 +436,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     Question::Password { realm } => ("password", realm, String::new()),
                     Question::Permission(Permission::Location) => ("location", String::new(), String::new()),
                     Question::Permission(Permission::Notifications) => ("notifications", String::new(), String::new()),
-                    // Camera and microphone stay off, and each engine has its own way to choose files.
-                    Question::Permission(_) | Question::Files { .. } => {
+                    // Camera and microphone stay off.
+                    Question::Permission(_) => {
                         project.answer(id, web_engine::Answer::No);
                         return;
                     }
