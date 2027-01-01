@@ -258,8 +258,8 @@ fn small_figures_of_a_scan_stay_readable() {
     let figures = |b: &[u8]| {
         let t = tempfile::tempdir().unwrap();
         let v = Pdfium::get().unwrap().open(b.to_vec(), None).unwrap();
-        let page = image::DynamicImage::ImageRgba8(v.render(0, 300.0).unwrap()).to_luma8();
-        let strip = image::imageops::crop_imm(&page, 180, 150, 1500, 500).to_image();
+        let page = image::DynamicImage::ImageRgba8(v.render(0, 300.0).unwrap());
+        let strip = page.crop_imm(180, 150, 1500, 500).to_luma8();
         strip.save(t.path().join("a.png")).unwrap();
         let o = std::process::Command::new("tesseract")
             .args(["a.png", "-", "--psm", "6", "--dpi", "300", "-l", "eng"])
