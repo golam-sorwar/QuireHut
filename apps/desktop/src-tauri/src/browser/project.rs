@@ -210,11 +210,11 @@ fn remember_site(last: &mut Option<Url>, status: &Status) {
     }
 }
 
-// New sessions propose only a safe route from the committed document.
+// A new session of a local project proposes only a safe route from the committed document.
 // Keep session-bearing queries, fragments and opaque paths in the source.
 fn route(start: &Url, current: &Url) -> Option<Url> {
     // Removing the callback parameters first could make a return site look ordinary.
-    if sign_in(current) {
+    if sign_in(current) || current.origin() != start.origin() {
         return None;
     }
     let mut address = current.clone();
@@ -223,11 +223,8 @@ fn route(start: &Url, current: &Url) -> Option<Url> {
     if address.path_segments()?.any(library::opaque) {
         address.set_path("/");
     }
-    if start.scheme() == "https" {
-        return library::clean(&address);
-    }
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
-    if address.origin() == start.origin() && super::local_proxy::permitted(&address) {
+    if super::local_proxy::permitted(&address) {
         return Some(address);
     }
     None
@@ -632,7 +629,10 @@ mod route_tests {
                 assert_eq!(handoff(&provider, tab), expected, "{query}");
                 assert_eq!(last, expected, "{query}");
             }
-            assert!(route(&first, &url).is_none(), "{query}");
+            let mut tabs = crate::browser::Tabs::<()>::default();
+            tabs.readers.active_mut().visit(url);
+            tabs.reveal();
+            assert!(tabs.tab("duplicate-tab", 1).is_none(), "{query}");
         }
         let tabs = crate::browser::Tabs::<()>::default();
         for query in [
@@ -747,22 +747,18 @@ mod route_tests {
 
     #[test]
     fn new_sessions_use_the_committed_route_without_replaying_secrets() {
-        let start = Url::parse("https://example.org/first").unwrap();
-        let now = Url::parse("https://other.example.org/inbox?view=mine#message").unwrap();
-        assert_eq!(route(&start, &now).unwrap().as_str(), "https://other.example.org/inbox");
-        for callback in ["?client_id=sample", "#%73tate=sample", "/%63allback", "/login/short"] {
-            assert!(route(&start, &now.join(callback).unwrap()).is_none(), "{callback}");
-        }
-        let token = now.join("/reset/ticket").unwrap();
-        assert_eq!(route(&start, &token).unwrap().as_str(), "https://other.example.org/");
         let local = Url::parse("http://localhost:8089/class").unwrap();
-        assert!(route(&start, &local).is_none());
-        assert!(route(&local, &now).is_none());
+        assert!(route(&local, &Url::parse("https://other.example.org/inbox").unwrap()).is_none());
         assert!(route(&local, &Url::parse("http://localhost:8090/").unwrap()).is_none());
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
         {
             let next = local.join("/two?role=1#x").unwrap();
             assert_eq!(route(&local, &next).unwrap().as_str(), "http://localhost:8089/two");
+            for callback in ["?client_id=sample", "#%73tate=sample", "/%63allback", "/login/short"] {
+                assert!(route(&local, &local.join(callback).unwrap()).is_none(), "{callback}");
+            }
+            let token = local.join("/reset/ticket").unwrap();
+            assert_eq!(route(&local, &token).unwrap().as_str(), "http://localhost:8089/");
         }
     }
 }
