@@ -2,6 +2,7 @@
 
 ## Unreleased · Work across studios
 
+- Put clips, pictures, sound and titles in order in the **Video editor**. Trim, split, add captions, choose a shape and export a new video. Transitions and captions are shown in the preview, but the exported file does not burn captions in and does not apply transitions yet.
 - When a typed request that names several steps cannot be fully understood, the search box says so beside the closest tools instead of staying quiet.
 - Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
 - Expand nested JSON lists in a reusable recipe. Check the row count after each step.

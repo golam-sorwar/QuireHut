@@ -12,16 +12,16 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 
 ## Not available
 
-| You may be looking for | What you can do today |
-| --- | --- |
-| Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
-| Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
-| Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut |
-| 7z archives | Unpack them with another program. ZIP and TAR work |
-| Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
-| Subtitles made from speech in a video | None yet. You can add, move, burn in or save subtitles that are already in the file |
-| Languages other than English in the menus | None yet. Your documents can be in other languages |
+| You may be looking for                                                    | What you can do today                                                                 |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Written answers or summaries of a document                                | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
+| Scanning directly on Windows                                              | Scan with your scanner's own program, or take a photo, then open the file             |
+| Camera RAW photos                                                         | Save the photo as JPG or TIFF in another program first                                |
+| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut                     |
+| 7z archives                                                               | Unpack them with another program. ZIP and TAR work                                    |
+| Sending files between a phone and this computer                           | Use a cable, a memory stick or your usual service                                     |
+| Subtitles made from speech in a video                                     | None yet. You can add, move, burn in or save subtitles that are already in the file   |
+| Languages other than English in the menus                                 | None yet. Your documents can be in other languages                                    |
 
 ## PDFs
 
@@ -89,7 +89,8 @@ When you compare or clean tables:
 ## Video, sound and recording
 
 - **Videos from newer phones** may use a format called HEVC. You can take out the sound or copy the video, but not convert or trim it. To avoid this, choose the most compatible format in your phone's camera settings.
-- **Editing.** You can cut, join and add sound. There is no timeline with several layers.
+- **Editing.** You can cut, join and add sound. The Video editor puts clips in one line. There is no timeline with several layers.
+- **Video editor export.** Transitions and captions can be shown in the preview. In the exported file, transitions are not applied yet and captions are not burned in. QuireHut shows a warning when this happens.
 - **Removing the background of a video** needs an evenly lit green or blue wall.
 - **Recording computer sound**, or only part of the screen, is not available on Mac or Linux. It hasn't been tested on a real Windows computer.
 - **On Linux**, a recording must be repaired in QuireHut before you play or edit it.

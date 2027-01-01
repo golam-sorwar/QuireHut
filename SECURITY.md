@@ -112,6 +112,10 @@ Code images are read in the isolated worker. The reader checks the file size, im
 
 The per-request **Omit session cookies** option bypasses session cookie reads and writes, including on redirects. It does not remove an explicit Cookie header. The option lives only in the open session. Response masking and cross-origin redirect protections still apply.
 
+## Redaction
+
+Redaction rebuilds the marked pages as pictures before saving, so removed text is not left as selectable text on those pages. QuireHut checks the saved result. Save a copy and search that copy for a word you removed.
+
 ## Supported versions
 
 Security fixes target the [latest stable release](https://github.com/golam-sorwar/QuireHut/releases/latest). Older versions have no guaranteed backports. Reports affecting the development branch are welcome. If you use 0.4.0, update before relying on redaction.

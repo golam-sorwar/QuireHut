@@ -86,7 +86,7 @@ Under **Background**, **Remove the background** finds the subject with a model o
 
 ## Capture and record
 
-Search for **Capture and record**. Try *screenshot*, *screen recorder*, *scrolling screenshot* or *eyedropper*. [Check recording support on your system](#capture) before you start.
+Search for **Capture and record**. Try _screenshot_, _screen recorder_, _scrolling screenshot_ or _eyedropper_. [Check recording support on your system](#capture) before you start.
 
 - **Screenshot:** Choose **Area**, **Window** or **Display**, set an optional delay (3, 5 or 10 seconds), and pick PNG, JPEG or WebP. On macOS, QuireHut hides briefly and lets you select directly over other apps, with optional pointer and window shadow. **Guided scrolling capture** stitches frames you scroll yourself while skipping sticky headers and unchanged frames.
 - **Record video:** Pick a preset (**Everyday**, **Tutorial**, **Smooth demo**, **Vertical** or **Square**), turn on the microphone or computer sound where your system supports it, and optionally set a countdown or timed stop. While recording, use the persistent status bar, the floating always-on-top recording bar or the **Capture** menu to **Pause**, **Resume**, **Mute mic**, **Add bookmark** or **Stop**. Choose Stop to keep the take, then check playback and save a copy.
@@ -105,20 +105,32 @@ Open **All tools → Video Tools → Convert and compress video** or **All tools
 
 More tools are under **All tools → Video Tools** and **Audio Tools**:
 
-| To | Open |
-| --- | --- |
-| Divide a file by length, size, chapters, silence or times | Split video, Split audio |
-| Put clips or songs together | Join videos, Join audio |
-| Add music or speech | Add sound to a video |
-| Draw, add, move or save subtitles | Subtitles |
-| Save stills or a contact sheet | Pictures from a video |
-| Lay a text or logo over a video | Watermark video |
-| Put a picture or video behind a person in front of a green wall | Replace a green screen |
-| Save what is left of a damaged file | Repair video or audio |
+| To                                                              | Open                     |
+| --------------------------------------------------------------- | ------------------------ |
+| Divide a file by length, size, chapters, silence or times       | Split video, Split audio |
+| Put clips or songs together                                     | Join videos, Join audio  |
+| Add music or speech                                             | Add sound to a video     |
+| Draw, add, move or save subtitles                               | Subtitles                |
+| Save stills or a contact sheet                                  | Pictures from a video    |
+| Lay a text or logo over a video                                 | Watermark video          |
+| Put a picture or video behind a person in front of a green wall | Replace a green screen   |
+| Save what is left of a damaged file                             | Repair video or audio    |
 
 **Original** is quick and keeps the full quality, but a cut can begin slightly before the time you chose. The other choices cut exactly.
 
 **Add sound to a video** keeps the picture as it is when the format you choose allows it. A different size, quality or picture setting makes the video again, which takes longer. **Original** can't be used here, because the new sound has to be written.
+
+## Make a video from clips {#video-editor}
+
+Open **All tools → Video Tools → Video editor**. You can also choose **Send to → Video editor** from another video tool.
+
+- **Add clips.** Add video, picture or sound files. Drag them into the order you want.
+- **Change a clip.** Trim the start or end, split a clip, change speed or volume, fade sound in or out, or adjust the picture.
+- **Add words and sound.** Add a title card, extra sound, or captions. You can change caption words and timing, and choose a simple style, place and size.
+- **Preview and export.** Choose a shape, then save a new video. You can make a short sample with the engine to check the result.
+- **Your project.** The project is saved on this computer and can be offered again after a crash. Undo and redo are available.
+
+Transitions and captions can be shown in the preview. In the exported file, transitions are not applied yet and captions are not burned in yet. If that happens, QuireHut shows a warning. To make subtitles from speech, use another tool for now.
 
 ## QuireHut Computer Care
 
@@ -160,12 +172,12 @@ On Windows, try another destination if Controlled folder access blocks a save. K
 
 Open **Space** and let the map finish measuring. A second reading can replace the first. Choose a measured area for its details. Select **Not identified** to see what the check missed. **Hidden space** groups items that are easy to miss, including app data, downloads for development tools, phone backups and virtual disks. These amounts already contribute to the map. **Not identified** is the remaining gap when the readings can be compared. It can include other accounts, snapshots and places that could not be checked. On a Mac, a second estimate can include space your system might release later. Only the free amount is available now.
 
-| Choice | What to do |
-| --- | --- |
-| **Safe to clear** | Review matching older compiled scripts for VS Code or VSCodium. The editor can rebuild them. Confirm the move separately. |
-| **Your choice** | Check what you might lose, especially backups, downloads and build files. |
-| **Clear it in its app** | Use the app that manages the data. A large folder may contain something unique. |
-| **Leave it to your Mac** or **Leave it to your computer** | Let the operating system manage these files. |
+| Choice                                                    | What to do                                                                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| **Safe to clear**                                         | Review matching older compiled scripts for VS Code or VSCodium. The editor can rebuild them. Confirm the move separately. |
+| **Your choice**                                           | Check what you might lose, especially backups, downloads and build files.                                                 |
+| **Clear it in its app**                                   | Use the app that manages the data. A large folder may contain something unique.                                           |
+| **Leave it to your Mac** or **Leave it to your computer** | Let the operating system manage these files.                                                                              |
 
 Choose a place to see what it holds, the effect of removing it and whether it comes back. A size alone never selects a file. For a goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check the selection before choosing **Review**. A goal can exceed the available selection.
 
@@ -222,11 +234,11 @@ In **Apps → Compare apps**, select up to eight apps to check for shared helper
 2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer, an app’s own uninstaller and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
-| Platform | What the removal request does |
-| --- | --- |
-| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there. |
-| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
-| Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
+| Platform | What the removal request does                                                                                                                                                                                                                                                                                                 |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS    | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there.                                                                                               |
+| Windows  | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
+| Linux    | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut.                                                                                       |
 
 **Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
 
@@ -341,14 +353,14 @@ To combine pages from several PDFs, open **Merge PDF**. Show the pages for a fil
 
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
-| Mode | Use it to |
-| --- | --- |
-| Read | Search, select and copy. **Two pages** and **Full screen** are at the bottom right |
-| Edit | **Edit text** changes what is already on the page, see below. **Add** places new text, shapes, pictures or a drawn signature |
-| Comment | Highlight, underline or write notes |
-| Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate |
-| Redact | Mark what must disappear, then **Remove marked content** |
-| Pages | Drag to reorder, rotate, delete or insert |
+| Mode        | Use it to                                                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Read        | Search, select and copy. **Two pages** and **Full screen** are at the bottom right                                           |
+| Edit        | **Edit text** changes what is already on the page, see below. **Add** places new text, shapes, pictures or a drawn signature |
+| Comment     | Highlight, underline or write notes                                                                                          |
+| Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate                                      |
+| Redact      | Mark what must disappear, then **Remove marked content**                                                                     |
+| Pages       | Drag to reorder, rotate, delete or insert                                                                                    |
 
 **Protect** and **More** beside the modes hold passwords, compression and the other tools for the open document. They work on the document as you see it, also before you save it.
 
@@ -362,11 +374,11 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ### Change what is already on the page
 
-| Choose | To |
-| --- | --- |
-| **Type** | Click into text and change it where it stands. **Layout: Preserve** keeps every other line and object in place, **Flexible** lets the text wrap. When it doesn't fit, you choose how to continue. Select words to change font, size, colour or style. Drag the handle on the right to change the width |
-| **Select** | Move, resize, turn, flip, copy, recolour, stack or delete text, pictures and shapes. Hold Shift or drag a box to choose several. Double-click text to rewrite it |
-| **Lines** | Change one line exactly where it stands, for forms and labels |
+| Choose     | To                                                                                                                                                                                                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Type**   | Click into text and change it where it stands. **Layout: Preserve** keeps every other line and object in place, **Flexible** lets the text wrap. When it doesn't fit, you choose how to continue. Select words to change font, size, colour or style. Drag the handle on the right to change the width |
+| **Select** | Move, resize, turn, flip, copy, recolour, stack or delete text, pictures and shapes. Hold Shift or drag a box to choose several. Double-click text to rewrite it                                                                                                                                       |
+| **Lines**  | Change one line exactly where it stands, for forms and labels                                                                                                                                                                                                                                          |
 
 - **Ctrl+Enter** (⌘ Return) applies a paragraph and **Escape** leaves it unchanged. Arrow keys move a chosen item by one point, or ten with Shift.
 - When a letter is in neither the document nor your computer in the right font, you see a similar one and decide. You can also add the font from a file.
@@ -423,7 +435,7 @@ Saving to another folder asks whether addresses of pictures and links should be 
 2. Under **Pictures and sources the files refer to**, choose the pictures, a .bib or .json file if the text cites sources, and the .csv, .json or .geojson files that charts and maps name. Nothing else on your computer is opened, and nothing is loaded from the internet. A picture that is missing is named in the result.
 3. Choose the paper, and whether to start with a table of contents. **Save these settings…** keeps them under a name, and Batch and folder rules can use them too. Batch asks for these files as well, for all documents together. A recipe never names files, and a folder rule can't have any.
 
-Diagrams, charts and maps in fences such as ```` ```mermaid ```` are drawn. [Diagrams, charts and maps](diagrams.md) shows an example of each kind and what isn’t supported.
+Diagrams, charts and maps in fences such as ` ```mermaid ` are drawn. [Diagrams, charts and maps](diagrams.md) shows an example of each kind and what isn’t supported.
 
 **Make** offers the same other formats as Markdown Studio.
 
@@ -796,12 +808,12 @@ Wait for the recording to finish saving before closing the tab. Cancelling disca
 
 ## When something is missing
 
-| Message | What to do |
-| --- | --- |
-| This older or rarer format can't be read | Files ending in .doc, .xls, .ppt or .odp. Save them as .docx, .xlsx or .pptx in the program they were made with |
-| A language for text recognition is missing | Add its file in Settings, Text recognition |
-| A video is stored as HEVC | Choose Original to copy it into another format, or extract its audio. To convert or trim it, record with the phone's setting for the most compatible format |
-| HEIC can't be opened | This computer has no support for iPhone photos in HEIC format. Export the photo as JPG from your phone |
+| Message                                    | What to do                                                                                                                                                  |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| This older or rarer format can't be read   | Files ending in .doc, .xls, .ppt or .odp. Save them as .docx, .xlsx or .pptx in the program they were made with                                             |
+| A language for text recognition is missing | Add its file in Settings, Text recognition                                                                                                                  |
+| A video is stored as HEVC                  | Choose Original to copy it into another format, or extract its audio. To convert or trim it, record with the phone's setting for the most compatible format |
+| HEIC can't be opened                       | This computer has no support for iPhone photos in HEIC format. Export the photo as JPG from your phone                                                      |
 
 ## Your data
 
@@ -933,17 +945,17 @@ In Markdown Studio, select words in the source and choose **Send to** on the bot
 
 Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 or 1.3.1 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
 
-| Shortcut with Command or Control | Action |
-| --- | --- |
-| L | Focus the address bar |
-| T or Shift+P | Open a normal or private tab |
-| W or Shift+T | Close the current tab or review an eligible closed address |
-| D | Bookmark the page |
-| H | Open Library |
-| Shift+A | Find an open tab in Resources |
-| Shift+S | Open or close the split view |
-| F | Find text in an interactive or local project tab in the Linux preview |
-| 1 through 8 or 9 | Select a numbered tab or the last tab |
+| Shortcut with Command or Control | Action                                                                |
+| -------------------------------- | --------------------------------------------------------------------- |
+| L                                | Focus the address bar                                                 |
+| T or Shift+P                     | Open a normal or private tab                                          |
+| W or Shift+T                     | Close the current tab or review an eligible closed address            |
+| D                                | Bookmark the page                                                     |
+| H                                | Open Library                                                          |
+| Shift+A                          | Find an open tab in Resources                                         |
+| Shift+S                          | Open or close the split view                                          |
+| F                                | Find text in an interactive or local project tab in the Linux preview |
+| 1 through 8 or 9                 | Select a numbered tab or the last tab                                 |
 
 In **Find in page**, press Enter to search and again to move to the next match. Shift+Enter moves back. Escape closes Find and clears the search text.
 
