@@ -503,9 +503,6 @@ impl Session {
             }
         };
         let left = close.clone();
-        if live {
-            settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
-        }
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         let questions = Rc::new(Questions::default());
