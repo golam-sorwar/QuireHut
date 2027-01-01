@@ -10,9 +10,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  createReadStream,
+  createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openAsBlob,
   readdirSync,
   readFileSync,
   renameSync,
@@ -24,6 +27,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -287,13 +291,7 @@ if (import.meta.main) {
   bundleApp('bundle.json', bundle, requested.filter((format) => format !== 'dmg' || !quickImage).join(','));
   if (platform === 'win32' && requested.includes('nsis') && !trial) {
     // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
-    const nsisDir = join(built, 'bundle/nsis');
-    const fullStage = mkdtempSync(join(built, 'bundle/.nsis-full-'));
-    const standardDir = join(built, 'bundle/nsis-standard');
-    const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
-    if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
-    copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
-    try {
+    standardInstaller(join(built, 'bundle'), () => {
       const standardBundle = {
         ...bundle,
         windows: {
@@ -302,16 +300,7 @@ if (import.meta.main) {
         },
       };
       bundleApp('bundle-standard.json', standardBundle, 'nsis');
-      const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
-      if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
-      rmSync(standardDir, { recursive: true, force: true });
-      mkdirSync(standardDir, { recursive: true });
-      const stdName = stdFiles[0].replace(/-setup\.exe$/i, '-standard-setup.exe');
-      renameSync(join(nsisDir, stdFiles[0]), join(standardDir, stdName));
-      copyFileSync(join(fullStage, fullFiles[0]), join(nsisDir, fullFiles[0]));
-    } finally {
-      rmSync(fullStage, { recursive: true, force: true });
-    }
+    });
   }
   if (localMac && requested.includes('app')) {
     const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
@@ -336,6 +325,31 @@ if (import.meta.main) {
     if (requested.includes('appimage')) await repackAppImage();
   }
   if (trial) console.log(`A trial, only for this computer: ${join(built, 'bundle')}`);
+}
+
+// Both installer builds write the same file. Move the first one aside on this disk and restore it even if the second fails.
+export function standardInstaller(dir, build) {
+  const nsis = join(dir, 'nsis');
+  const standard = join(dir, 'nsis-standard');
+  const installer = (kind) => {
+    const files = readdirSync(nsis).filter((f) => f.endsWith('.exe'));
+    if (files.length !== 1) throw new Error(`Expected one ${kind} Windows installer, found: ${files.join(', ')}`);
+    return files[0];
+  };
+  const full = installer('full offline');
+  const stage = mkdtempSync(join(dir, '.nsis-full-'));
+  renameSync(join(nsis, full), join(stage, full));
+  try {
+    build();
+    const name = installer('standard');
+    rmSync(standard, { recursive: true, force: true });
+    mkdirSync(standard);
+    renameSync(join(nsis, name), join(standard, name.replace(/-setup\.exe$/i, '-standard-setup.exe')));
+  } finally {
+    mkdirSync(nsis, { recursive: true });
+    renameSync(join(stage, full), join(nsis, full));
+    rmSync(stage, { recursive: true });
+  }
 }
 
 // The script that Tauri writes for a disk image cuts its own path at a space. It gets a link to the same folder instead.
@@ -435,6 +449,23 @@ function repackDeb() {
   }
 }
 
+// Read the magic bytes at the runtime's offset. The runtime itself can contain the same bytes.
+export async function appImageRuntime(appImage, offset) {
+  const raw = await openAsBlob(appImage);
+  if (!Number.isSafeInteger(offset) || offset <= 0 || (await raw.slice(offset, offset + 4).text()) !== 'hsqs')
+    throw new Error('Cannot locate the AppImage filesystem.');
+  return async (sqfs, repacked) => {
+    if (offset + statSync(sqfs).size >= raw.size) return false;
+    // Neither filesystem needs to fit in memory.
+    async function* content() {
+      yield* createReadStream(appImage, { end: offset - 1 });
+      yield* createReadStream(sqfs, { highWaterMark: 1024 * 1024 });
+    }
+    await pipeline(content(), createWriteStream(repacked, { mode: 0o755, flags: 'wx' }));
+    return true;
+  };
+}
+
 // Re-packs the Linux AppImage with stronger zstd compression and checks byte-for-byte equality.
 // Its own runtime reads only zlib and zstd. With xz the application would not start.
 async function repackAppImage() {
@@ -442,11 +473,8 @@ async function repackAppImage() {
   const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
   if (files.length !== 1) return;
   const appImage = join(dir, files[0]);
-  // The runtime itself can contain the magic bytes of the appended filesystem.
   const offset = Number(execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf8' }).trim());
-  const raw = readFileSync(appImage);
-  if (!Number.isSafeInteger(offset) || offset <= 0 || raw.toString('ascii', offset, offset + 4) !== 'hsqs')
-    throw new Error('Cannot locate the AppImage filesystem.');
+  const assemble = await appImageRuntime(appImage, offset);
   const work = mkdtempSync(join(dir, '.appimage-repack-'));
   const before = join(work, 'before');
   const after = join(work, 'after');
@@ -459,10 +487,7 @@ async function repackAppImage() {
     const copies = await duplicateLibraries(before);
     if (copies.length) console.warn('Repeated AppImage libraries', copies);
     run('mksquashfs', [before, sqfs, '-comp', 'zstd', '-Xcompression-level', '22', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
-    const runtime = raw.subarray(0, offset);
-    const body = readFileSync(sqfs);
-    if (runtime.length + body.length >= raw.length) return;
-    writeFileSync(repacked, Buffer.concat([runtime, body]), { mode: 0o755 });
+    if (!(await assemble(sqfs, repacked))) return;
     // The file unpacks itself, as it does on a computer without FUSE. That proves its runtime can read it.
     execFileSync(repacked, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'] });
     renameSync(join(work, 'squashfs-root'), after);
