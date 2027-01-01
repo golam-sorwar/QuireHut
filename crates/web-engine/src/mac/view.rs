@@ -108,19 +108,21 @@ impl SiteView {
     }
 }
 
-/// Parts of WebKit that connect by themselves: WebTransport takes no notice of the proxy, and a server's early hint
-/// takes none of the rule list. Says whether all that exist are off. `support` made sure of that once.
+/// Parts of WebKit that connect by themselves: WebRTC and WebTransport take no notice of the proxy, and a server's early
+/// hint takes none of the rule list. Says whether all that exist are off. `support` made sure of that once.
 pub(super) fn close_gaps(preferences: &WKPreferences) -> bool {
     let class = WKPreferences::class();
     if !class.metaclass().responds_to(sel!(_features))
         || !class.responds_to(sel!(_setEnabled:forFeature:))
         || !class.responds_to(sel!(_isEnabledForFeature:))
+        || !class.responds_to(sel!(_setPeerConnectionEnabled:))
     {
         return false;
     }
     // SAFETY: The methods exist, as was just asked, with the types of WKPreferencesPrivate.h: a list of objects that
     // each have a text as their key, and a truth value for one of them.
     unsafe {
+        let () = msg_send![preferences, _setPeerConnectionEnabled: false];
         let all: Retained<NSArray<NSObject>> = msg_send![class, _features];
         all.iter()
             .filter(|feature| {
@@ -143,6 +145,7 @@ pub(super) fn configuration(shared: &Shared, store: &Store) -> Retained<WKWebVie
     // setting on the Mac.
     unsafe {
         let config = WKWebViewConfiguration::new(shared.mtm);
+        let () = msg_send![&config, setProcessPool: &*shared.pool];
         config.setWebsiteDataStore(&store.data);
         config.setApplicationNameForUserAgent(Some(&shared.agent));
         let preferences = config.preferences();
@@ -150,8 +153,6 @@ pub(super) fn configuration(shared: &Shared, store: &Store) -> Retained<WKWebVie
         // The application decides about windows that open without a click, and can say that one was blocked.
         preferences.setJavaScriptCanOpenWindowsAutomatically(true);
         preferences.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Throttle);
-        // WebRTC would reach this computer past the guard and past the rule list.
-        let () = msg_send![&preferences, _setPeerConnectionEnabled: false];
         // No page gets camera, microphone or screen, so none sees that they exist. The delegate refuses them too,
         // on systems without these settings.
         if preferences.respondsToSelector(sel!(_setMediaDevicesEnabled:)) {
