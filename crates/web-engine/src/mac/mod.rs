@@ -205,6 +205,7 @@ fn support(mtm: MainThreadMarker) -> Support {
 }
 
 /// Many websites send an old page to a browser without a version of Safari. WebKit writes the part before this.
+/// The name of the Browser is left out, because some refuse a name that they do not know.
 fn agent() -> String {
     let places = [
         ns_string!("/Applications/Safari.app"),
@@ -227,10 +228,7 @@ fn agent() -> String {
         };
         format!("{major}.0")
     });
-    format!(
-        "Version/{safari} Safari/605.1.15 QuireHut/{}",
-        env!("CARGO_PKG_VERSION")
-    )
+    format!("Version/{safari} Safari/605.1.15")
 }
 
 fn address(url: Option<Retained<NSURL>>) -> Option<Url> {
