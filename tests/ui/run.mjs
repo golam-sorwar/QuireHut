@@ -4350,7 +4350,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** A Markdown document is opened, read, written, undone and saved, and both sides show the same place. */
-  async write({ page, answer, home, view, shot, told, crash }) {
+  async write({ page, answer, home, view, shot, told, crash, drop }) {
     const file = join(home, 'Größe.md'),
       first = readFileSync(join(root, 'crates/convert/tests/made/mixed.markdown'), 'utf8').replaceAll('\n', '\r\n');
     writeFileSync(
@@ -4481,6 +4481,44 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('button', { name: /^Close Größe/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
     await until(() => readFileSync(file, 'utf8').includes('Ünï 👩‍👩‍👧\r\n'), 'saved with its line ends');
+
+    // A wide text drawing keeps its columns, including spaces and literal markup.
+    await page.setViewportSize({ width: 1024, height: 640 });
+    const sketch = join(home, 'layout.md'),
+      drawing = `┌${'─'.repeat(69)}┐\n│  <title>  ${' '.repeat(58)}│`;
+    const layouts = [
+      '  ┌──────────────┐\n  │ [2]   Rotate │\n  └──────────────┘',
+      'folder\n├── one\n└── two',
+      'Name       Count\nApples     12\nPears       3',
+      'Read\n  ↓\nEdit',
+    ];
+    writeFileSync(sketch, `~~~text\n${drawing}\n~~~\n\n${layouts.join('\n\n')}\n\nFirst line\nsecond line\n`);
+    await drop(sketch);
+    await live.locator('pre').filter({ hasText: 'Rotate' }).waitFor();
+    assert.deepEqual((await live.locator('pre').allTextContents()).slice(1), layouts);
+    assert.equal(await live.locator('p').filter({ hasText: 'First line' }).textContent(), 'First line second line');
+    const expand = live.getByRole('button', { name: 'Expand code block' });
+    await expand.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Code block' });
+    assert.equal((await dialog.locator('pre').textContent()).trimEnd(), drawing);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await mode('Read');
+    await expand.waitFor({ state: 'hidden' });
+    await mode('Source and preview');
+    await expand.waitFor();
+    const plain = join(home, 'columns.md'),
+      words = '  First\r\n\r\n   Second   item\r\n';
+    writeFileSync(plain, words);
+    await drop(plain);
+    await live.getByText('First', { exact: true }).waitFor();
+    await text.selectText();
+    await view().getByRole('button', { name: 'Insert', exact: true }).click();
+    await view().getByRole('option', { name: 'Keep text layout' }).click();
+    await live.locator('pre').filter({ hasText: 'Second' }).waitFor();
+    assert.equal(await text.inputValue(), '```text\n  First\n\n   Second   item\n```\n');
+    await page.keyboard.press('ControlOrMeta+z');
+    await until(async () => (await text.inputValue()) === words.replaceAll('\r\n', '\n'), 'undo restores the original lines');
   },
 
   /** A file that another program changes, renames and deletes, and one that is saved to another folder. */

@@ -408,6 +408,10 @@ Under **Other formats**, choose **Markdown with its files** and check the ZIP en
 
 Choose **Markdown Studio** on **Home** or under **All tools**, then a new document, a template or **Open…**. Four buttons switch between reading, the source, both side by side, and the printed pages. Press **Alt+Shift+V** (**⌥⇧V** on Mac) to move to the next view.
 
+The preview recognises many text drawings, folder trees and aligned columns. If a drawing or code block is wider than the preview, choose **Expand** above it. Press **Esc** to return to the same place.
+
+To keep exact spacing and line breaks in other Markdown readers too, select complete lines in the source and choose **Insert → Keep text layout**. This puts a code block around the selection. Use **Undo** to remove it.
+
 If Studio can’t confirm your latest text, it won’t save an older copy. Keep the tab open and try **Save** again. If the problem continues, copy the source into another document and save it before closing the tab.
 
 - **Write:** colours, lists that go on with Enter, Tab to indent, and `/` in an empty line for tables, code, boxes and more. `Ctrl K` finds every command. Shortcuts can be changed in Settings.
