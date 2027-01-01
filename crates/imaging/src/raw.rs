@@ -106,6 +106,43 @@ fn decode_raster_jpeg(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     Ok(())
 }
 
+fn tiff_longs(bytes: &[u8], directory: u32, tag: u16) -> Vec<u32> {
+    let le = bytes.starts_with(b"II");
+    let num = |i: usize, n: usize| -> Option<u64> {
+        let v = bytes.get(i..i.checked_add(n)?)?;
+        Some(if le {
+            v.iter().rev().fold(0u64, |a, b| a << 8 | *b as u64)
+        } else {
+            v.iter().fold(0u64, |a, b| a << 8 | *b as u64)
+        })
+    };
+    let at = directory as usize;
+    let Some((ty, count, data)) = (0..num(at, 2).unwrap_or(0) as usize)
+        .map(|i| at + 2 + i * 12)
+        .find(|e| num(*e, 2) == Some(tag as u64))
+        .and_then(|e| {
+            let ty = num(e + 2, 2)? as u16;
+            let count = num(e + 4, 4)? as usize;
+            let size = match ty {
+                3 => count.checked_mul(2)?,
+                4 => count.checked_mul(4)?,
+                _ => count,
+            };
+            let data = if size <= 4 { e + 8 } else { num(e + 8, 4)? as usize };
+            Some((ty, count, data))
+        })
+    else {
+        return vec![];
+    };
+    (0..count)
+        .filter_map(|i| match ty {
+            3 => num(data + i * 2, 2).map(|v| v as u32),
+            4 => num(data + i * 4, 4).map(|v| v as u32),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Finds the largest JPEG preview inside a TIFF-based camera file.
 fn embedded_jpeg(bytes: &[u8]) -> Result<&[u8]> {
     const MAX_DIRS: usize = 256;
@@ -132,7 +169,7 @@ fn embedded_jpeg(bytes: &[u8]) -> Result<&[u8]> {
     while i < dirs.len() && dirs.len() < MAX_DIRS {
         let d = dirs[i];
         i += 1;
-        if let Some(sub) = metadata::tiff_entry(bytes, d, 330) {
+        for sub in tiff_longs(bytes, d, 330) {
             push(sub, &mut dirs, &mut seen);
         }
     }
@@ -311,5 +348,50 @@ mod tests {
         }
         b.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0x00]);
         assert!(embedded_jpeg(&b).is_err());
+    }
+
+    #[test]
+    fn subifd_array_finds_jpeg() {
+        let jpeg = tiny_jpeg();
+        let mut b = Vec::new();
+        b.extend_from_slice(b"II*\0");
+        b.extend_from_slice(&8u32.to_le_bytes()); // IFD0
+        b.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        b.extend_from_slice(&330u16.to_le_bytes()); // SubIFDs
+        b.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        b.extend_from_slice(&2u32.to_le_bytes()); // count 2
+        let array_pos_slot = b.len();
+        b.extend_from_slice(&0u32.to_le_bytes()); // array offset
+        b.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+        while b.len() % 2 != 0 {
+            b.push(0);
+        }
+        let sub1 = b.len() as u32;
+        b.extend_from_slice(&0u16.to_le_bytes()); // subifd1: no entries
+        b.extend_from_slice(&0u32.to_le_bytes());
+        let sub2 = b.len() as u32;
+        b.extend_from_slice(&2u16.to_le_bytes()); // subifd2: 2 entries
+        b.extend_from_slice(&513u16.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        let jpeg_off_pos = b.len();
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&514u16.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        while b.len() % 2 != 0 {
+            b.push(0);
+        }
+        let jpeg_off = b.len() as u32;
+        b[jpeg_off_pos..jpeg_off_pos + 4].copy_from_slice(&jpeg_off.to_le_bytes());
+        b.extend_from_slice(&jpeg);
+        let array_pos = b.len() as u32;
+        b[array_pos_slot..array_pos_slot + 4].copy_from_slice(&array_pos.to_le_bytes());
+        b.extend_from_slice(&sub1.to_le_bytes());
+        b.extend_from_slice(&sub2.to_le_bytes());
+        let found = embedded_jpeg(&b).unwrap();
+        assert_eq!(found, jpeg.as_slice());
     }
 }
