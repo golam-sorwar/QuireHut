@@ -1,0 +1,251 @@
+//! What the Browser asks of a system engine, and what an engine tells the Browser.
+//! A website view has no way into the application: no message handler, no own protocol.
+//! Everything here belongs to the main thread, except `Event`, which is plain data.
+pub mod site_policy;
+
+#[cfg(all(target_os = "macos", feature = "mac-live"))]
+pub mod mac;
+#[cfg(all(target_os = "windows", feature = "win-live"))]
+pub mod win;
+
+use std::{fmt, path::PathBuf, rc::Rc};
+use tao::window::Window;
+pub use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Profile {
+    /// Kept on disk under this identifier.
+    Kept([u8; 16]),
+    /// Lives in memory. Tabs with the same number share it.
+    Private(u64),
+}
+
+/// The proxy of a profile on this computer. Every byte of a website goes through it.
+#[derive(Clone)]
+pub struct Guard {
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+}
+
+/// Logical pixels, measured from the top left of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub struct OpenSpec {
+    pub view: ViewId,
+    pub profile: Profile,
+    pub guard: Guard,
+    pub url: Url,
+    pub bounds: Bounds,
+    /// Folder for the data of kept profiles, for engines that do not choose one themselves.
+    pub data: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Live,
+    /// Why websites cannot open here, as a sentence for the person.
+    Unavailable(&'static str),
+}
+
+#[derive(Debug)]
+pub struct EngineError(pub String);
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+pub type Events = Rc<dyn Fn(Event)>;
+
+pub trait Engine {
+    fn support(&self) -> Support;
+    /// Shows nothing and loads nothing until every protection of the view is in place.
+    fn open(&self, window: &Window, spec: OpenSpec, events: Events) -> Result<Box<dyn EngineView>, EngineError>;
+    /// Removes cookies, storage and cache of a profile, then says whether that worked.
+    fn erase(&self, profile: Profile, done: Box<dyn FnOnce(bool)>);
+    /// Takes over a view that the engine made for a pop-up. The engine closes it when nobody does within 5 seconds.
+    fn adopt(&self, view: ViewId) -> Option<Box<dyn EngineView>>;
+}
+
+/// Dropping a view stops its page and removes it from the window.
+pub trait EngineView {
+    fn load(&self, url: &Url);
+    fn act(&self, action: PageAction);
+    fn state(&self) -> PageState;
+    fn set_bounds(&self, bounds: Bounds);
+    fn show(&self, visible: bool);
+    fn zoom(&self, factor: f64);
+    fn find(&self, text: &str);
+    /// False when this engine cannot do it.
+    fn mute(&self, muted: bool) -> bool;
+    fn save_pdf(&self, to: PathBuf);
+    fn answer(&self, question: u64, answer: Answer);
+    /// Answers `DownloadState::Named`. Without a path the download ends.
+    fn save_download(&self, id: u64, to: Option<PathBuf>);
+    fn cancel_download(&self, id: u64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAction {
+    Back,
+    Forward,
+    Reload,
+    /// Without the cache.
+    ReloadFresh,
+    Stop,
+    Print,
+    Focus,
+    FindNext,
+    FindPrevious,
+    FindClose,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageState {
+    /// The address of the document that is shown, never one that is still loading.
+    pub url: Option<Url>,
+    pub title: String,
+    pub loading: bool,
+    /// From 0 to 1.
+    pub progress: f64,
+    pub back: bool,
+    pub forward: bool,
+    pub secure: bool,
+    pub muted: bool,
+    pub playing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// Ask for `state` again. At most ten times a second while a page loads.
+    Changed(ViewId),
+    /// The engine made this view while the page waited. Take it with `adopt`.
+    Popup {
+        opener: ViewId,
+        view: ViewId,
+        by_click: bool,
+        background: bool,
+    },
+    Question {
+        view: ViewId,
+        id: u64,
+        /// The site that asks, which can be a frame of another site.
+        site: String,
+        ask: Question,
+    },
+    Download {
+        view: ViewId,
+        id: u64,
+        state: DownloadState,
+    },
+    Failed {
+        view: ViewId,
+        reason: Failure,
+    },
+    /// The process of the page ended.
+    Stopped(ViewId),
+    Found {
+        view: ViewId,
+        count: Option<u32>,
+    },
+    /// An address for another program, such as `mailto:`.
+    Outside {
+        view: ViewId,
+        url: Url,
+    },
+    /// A shortcut of the Browser that was pressed inside the page.
+    Key {
+        view: ViewId,
+        key: Shortcut,
+    },
+    /// The page closed itself. Only a page that another page opened can do that.
+    Close(ViewId),
+    PdfSaved {
+        view: ViewId,
+        saved: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    Alert(String),
+    Confirm(String),
+    Prompt { message: String, default: String },
+    LeavePage,
+    Password { realm: String },
+    Files { several: bool, folders: bool },
+    Permission(Permission),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Permission {
+    Camera,
+    Microphone,
+    CameraAndMicrophone,
+    Location,
+    Notifications,
+}
+
+/// `No` is right for every question, and is what a view that closes gives.
+#[derive(Clone)]
+pub enum Answer {
+    No,
+    Yes,
+    Text(String),
+    Password { user: String, password: String },
+    Files(Vec<PathBuf>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    /// Waits for `save_download`. The name comes from the website and is not safe as it is.
+    Named {
+        name: String,
+        url: Url,
+        total: Option<u64>,
+    },
+    Running {
+        received: u64,
+        total: Option<u64>,
+    },
+    Finished,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Offline,
+    NotFound,
+    Certificate,
+    /// An address on this computer or the local network.
+    OwnNetwork,
+    /// An address made of numbers instead of a name.
+    Numbers,
+    /// A kind of address that the Browser does not open.
+    Unsupported,
+    NoSecureConnection,
+    TooManyRedirects,
+    Other,
+}
+
+/// The key without Cmd or Ctrl, which is always held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: String,
+    pub shift: bool,
+    pub alt: bool,
+}
