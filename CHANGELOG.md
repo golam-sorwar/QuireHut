@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.0 · Review a cleanup and see what changed
+
 - Computer Care suggests only recognised caches that apps can rebuild. Check what will move and why, or leave everything in place.
 - See which locations were empty, locked, inaccessible or only partly checked. Recheck one group without losing your choices in other groups.
 - Open a matching review from Hidden Space. The folder total and the size of the files available to review are shown separately.
