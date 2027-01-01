@@ -40,6 +40,14 @@
   <symbol id="printer" viewBox="0 0 24 24"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7Z"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
   <symbol id="warning" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/></symbol>
+  <symbol id="command" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+  <symbol id="bars" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></symbol>
+  <symbol id="group" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></symbol>
+  <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6v18h12V7ZM14 3v4h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="camera" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="12.5" r="3.5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
   <symbol id="brand" viewBox="0 0 1024 1024">
   <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
   <g transform="translate(-35 -13) scale(.82)">
@@ -55,9 +63,10 @@
   </symbol>
 </svg>
 <header>
+<button id="line" hidden></button>
 <nav aria-label="Browser tabs">
   <div id="tabs" role="tablist" aria-label="Open tabs"></div>
-  <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg></button>
+  <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg><span>New tab</span></button>
   <button class="icon" id="resources" aria-expanded="false" aria-controls="allTabs" aria-label="All tabs and resources" title="Find tabs and manage resources"><svg aria-hidden="true"><use href="#down"/></svg></button>
   <div id="findBar" role="search" aria-label="Find in page" hidden>
     <label class="bar">
@@ -69,12 +78,15 @@
     <button class="icon" id="findNext" aria-label="Next match" title="Next match (Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
     <button class="icon" id="findClose" aria-label="Close find" title="Close find (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
   </div>
+  <div id="sideEdge" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="tabs" aria-label="Width of the tabs" title="Drag to change the width. Double-click for the usual width" hidden></div>
 </nav>
 <section aria-label="Navigation">
+  <div class="ends">
   <button class="icon" data-action="back" id="back" aria-label="Back" title="Back" disabled><svg aria-hidden="true"><use href="#arrow"/></svg></button>
   <button class="icon" data-action="forward" id="forward" aria-label="Forward" title="Forward" disabled><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
   <button class="icon" data-action="reload" id="reload" aria-label="Reload" title="Reload" disabled><svg aria-hidden="true"><use href="#refresh"/></svg></button>
   <button class="icon" data-action="cancel" id="stop" aria-label="Stop loading" title="Stop loading" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
   <div id="omnibox" class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
     <button class="icon" id="siteInfo" aria-expanded="false" aria-controls="sitePopup" hidden><svg aria-hidden="true"><use href="#lock"/></svg><span>Not secure</span></button>
     <span id="issueStatus" role="status"></span>
@@ -86,15 +98,26 @@
     <button class="icon" id="erase" title="Clear address" aria-label="Clear address" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
     <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   </div>
+  <div class="ends">
   <button class="icon" id="downloadButton" hidden aria-expanded="false" aria-controls="downloads" aria-label="Downloads" title="Downloads"><svg aria-hidden="true"><use href="#download"/></svg><span id="pdfStatus" role="status"></span><span class="meter" hidden><span></span></span></button>
   <button class="icon" id="pinWriter" title="Writing Assistant" aria-label="Writing Assistant" hidden><svg aria-hidden="true"><use href="#pen"/></svg></button>
-  <button class="icon" id="profileButton" hidden aria-expanded="false" aria-controls="profiles"><svg aria-hidden="true"><use href="#lock"/></svg><span class="avatar" aria-hidden="true"></span></button>
+  <button class="icon" id="profileButton" hidden aria-expanded="false" aria-controls="profiles"><svg aria-hidden="true"><use href="#lock"/></svg><span class="avatar" aria-hidden="true"></span><span class="word">Private</span></button>
   <button class="icon" id="moreTools" aria-expanded="false" aria-controls="extraTools" title="More" aria-label="More"><svg aria-hidden="true"><use href="#dots"/></svg></button>
+  </div>
 </section>
 <div id="bookmarkShelf" role="group" aria-label="Bookmarks bar" hidden></div>
 </header>
 <div id="matches" class="popup" role="listbox" aria-label="Local suggestions"><button id="complete" hidden><span dir="ltr"></span></button></div>
-<div id="sitePopup" class="popup" role="group" aria-label="Site information"></div>
+<div id="commandBar" class="popup" role="group" aria-label="Command bar">
+  <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="commandField" dir="auto" role="combobox" aria-controls="commandList" aria-expanded="false" aria-autocomplete="list" aria-label="Find a tab, page or command" placeholder="Find a tab, page or command" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></label>
+  <div id="commandList" role="listbox" aria-label="Results on this device"></div>
+  <p id="commandStatus" role="status"></p>
+</div>
+<div id="sitePopup" class="popup card" role="group" aria-labelledby="siteHeading">
+  <h2 id="siteHeading">Site information</h2>
+  <div id="siteFacts"></div>
+  <button class="icon shut" aria-label="Close site information" title="Close (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+</div>
 <div id="allTabs" class="popup" role="group" aria-label="All tabs">
   <div class="filter">
     <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="quickFilter" aria-label="Search tabs" placeholder="Search tabs" dir="auto" autocomplete="off" spellcheck="false"></label>
@@ -117,8 +140,15 @@
   </div>
   <button id="findButton" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg>Find in page<kbd></kbd></button>
   <button id="printButton" data-action="print" hidden><svg aria-hidden="true"><use href="#printer"/></svg>Print…<kbd></kbd></button>
-  <button id="splitButton" data-action="split-toggle" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>Split view</span><kbd></kbd></button>
-  <button id="darkenButton" data-action="toggle-darken" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>Darken page</button>
+  <button id="savePdf" data-action="save-pdf" hidden><svg aria-hidden="true"><use href="#file"/></svg>Save page as PDF</button>
+  <div id="capture" role="group" aria-label="Capture" hidden><svg aria-hidden="true"><use href="#camera"/></svg><span>Capture</span>
+    <button data-action="capture-view" aria-label="Capture what you see" title="Save a picture of the part you see">What you see</button>
+    <button data-action="capture-page" aria-label="Capture the whole page" title="Save a picture from the top of the page to its end">Whole page</button>
+  </div>
+  <button id="splitButton" data-action="split-toggle" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#split"/></svg><span>Split view</span><kbd></kbd></button>
+  <button id="darkenButton" data-action="toggle-darken" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#moon"/></svg>Darken page</button>
+  <button id="compactButton" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#bars"/></svg>Compact view<kbd></kbd></button>
+  <button id="commandButton"><svg aria-hidden="true"><use href="#command"/></svg>Command bar<kbd></kbd></button>
   <button id="external" title="Review in default browser…" hidden><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser…</button>
   <hr>
   <button id="sendStudio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Markdown Studio</span></button>
@@ -127,18 +157,21 @@
   <hr>
   <button id="openSettings"><svg aria-hidden="true"><use href="#adjust"/></svg>Browser settings</button>
 </div>
-<div id="downloads" class="popup" role="group" aria-labelledby="downloadHeading">
+<div id="downloads" class="popup card" role="group" aria-labelledby="downloadHeading">
   <h2 id="downloadHeading">Downloads</h2>
   <div id="transfers"></div>
-  <p id="noDownloads">No downloads yet. Files you download appear here.</p>
+  <p id="noDownloads">No downloads yet. Files you download and pages you save appear here.</p>
+  <button class="icon shut" aria-label="Close downloads" title="Close (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
 </div>
-<div id="profiles" class="popup" role="group" aria-label="Profiles">
-  <div class="who"><span class="avatar" aria-hidden="true"></span><svg aria-hidden="true"><use href="#lock"/></svg><div><h2 dir="auto"></h2><p></p></div></div>
+<div id="profiles" class="popup card" role="group" aria-labelledby="profileHeading">
+  <h2 id="profileHeading">Profiles</h2>
+  <div class="who"><span class="avatar" aria-hidden="true"></span><svg aria-hidden="true"><use href="#lock"/></svg><div><h3 dir="auto"></h3><p></p></div></div>
   <div id="profileList"></div>
   <hr>
   <button data-action="new-private"><svg aria-hidden="true"><use href="#lock"/></svg>New private tab</button>
   <button id="addProfile"><svg aria-hidden="true"><use href="#plus"/></svg>Add profile…</button>
   <p id="profileNotice" role="status"></p>
+  <button class="icon shut" aria-label="Close profiles" title="Close (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
 </div>
 <div id="notices">
 <div id="askBar" role="alertdialog" aria-labelledby="askTitle" aria-describedby="askText" hidden>
@@ -164,6 +197,7 @@
 </div>
 <p id="studioStatus" role="status" aria-live="polite" tabindex="0" hidden></p>
 </div>
+<div id="splitLine" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" aria-label="Width of the left page" title="Drag to share the window. Double-click for half" hidden></div>
 <main id="browserPanel" role="tabpanel">
 <p role="alert" id="message"></p>
 <div id="sessionRestore" role="region" aria-label="Previous session" hidden>
@@ -186,8 +220,10 @@
   </div>
   <div id="favoriteLinks" hidden><h2>Favorites</h2><div class="links"></div></div>
   <div id="recentLinks" hidden><h2>Recently visited</h2><div class="links"></div></div>
+  <div id="closedTabs" hidden><h2>Recently closed</h2><div class="links"></div></div>
   <div id="examples"></div>
 </div>
+<div id="keptGroups" hidden><h2>Kept groups</h2><div class="links"></div></div>
 <template id="fixtures">
   <div class="actions">
     <button data-action="Admin"><strong><svg aria-hidden="true"><use href="#shield"/></svg></strong>Open as Admin<small>Manage the sample campus</small></button>
@@ -277,7 +313,7 @@
   <span class="kicker"><svg aria-hidden="true"><use href="#gauge"/></svg>Tabs and resources</span>
   <h1 id="summary" aria-live="polite"></h1>
   <span id="memory" hidden></span>
-  <p id="unloadHelp">Put a tab to sleep to free memory. It wakes when you select it, without text you typed there. Pinned tabs stay at the front.</p>
+  <p id="unloadHelp">Put a tab to sleep to free memory. It wakes when you select it. Text you typed there can be lost. Pinned tabs stay at the front.</p>
   <p id="resourceNotice" role="status" hidden></p>
   <label class="bar" id="tabFilterBar"><svg aria-hidden="true"><use href="#search"/></svg>
     <input id="tabFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Find an open tab" aria-label="Find an open tab">
@@ -303,6 +339,10 @@
       <h2>Appearance</h2>
       <label>Theme<select id="browserTheme"><option value="app">Use QuireHut</option><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label>Bookmarks bar<input type="checkbox" id="bookmarksBar"></label>
+      <label>Tabs at the side<input type="checkbox" id="sideTabs"></label>
+      <label>Only symbols at the side<input type="checkbox" id="sideRail"></label>
+      <label>Compact view<input type="checkbox" id="compactView" aria-describedby="compactHelp"></label>
+      <p id="compactHelp">One line with the name of the site stays above the page. The bars come back when you point at it.</p>
       <label>Pin Writing Assistant on wide windows<input type="checkbox" id="pinWriting"></label>
     </div>
     <div class="group">
@@ -325,6 +365,9 @@
     </div>
     <div class="group">
       <h2>Tabs and memory</h2>
+      <label>Put hidden tabs to sleep<select id="sleepAfter" aria-describedby="sleepHelp"><option value="off">Off</option><option value="30">After 30 minutes</option><option value="120">After 2 hours</option></select></label>
+      <p id="sleepHelp">A tab sleeps only if you have not clicked or typed in it, and its page loads again when you select it.</p>
+      <div id="awakeSites" hidden><h3>Kept awake</h3><div></div></div>
       <button id="manageMemory">Manage tabs and memory</button>
     </div>
     <div class="group"><h2>About QuireHut Browser</h2><p>Websites open only when you enter an address or follow a link.<span id="returnHint"> Use More to return to QuireHut.</span></p></div>
@@ -355,7 +398,7 @@
   <label>Remove <select id="eraseKind"><option value="all">All site data</option><option value="cookies">Cookies only</option><option value="cache">Cache only</option></select></label>
   <label id="eraseRange">From <select id="eraseTime"><option value="hour">Last hour</option><option value="day">Last 24 hours</option><option value="always">All time</option></select></label>
   <p id="eraseSite"></p>
-  <p id="eraseText">Save your work first. All website tabs in this profile go to sleep and lose unsaved text. Removing cookies can sign you out. Bookmarks, history and downloads stay.</p>
+  <p id="eraseText">Save your work first. All website tabs in this profile go to sleep and lose unsaved text. Removing cookies can sign you out. Bookmarks, history and downloads stay. Erasing all site data for all time also removes kept groups and recently closed tabs.</p>
   <div class="buttons">
     <button id="keepData">Cancel</button>
     <button class="danger" id="eraseData">Erase</button>

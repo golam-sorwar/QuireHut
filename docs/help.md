@@ -938,7 +938,7 @@ Nobody has tried signing in to a Google account yet. Google may refuse it. Use y
 
 A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. The round button with a letter, beside **More**, shows the profile. To keep work apart, choose it, then **Add profile…**, and give the profile a name. Choose the button again to open a tab in another profile.
 
-To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains.
+To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains. On Linux, this can also sign you out of other sites in the same profile.
 
 Save your work first. All website tabs in that profile go to sleep and lose unsaved text. Bookmarks, history and downloaded files stay.
 
@@ -956,13 +956,17 @@ If a download stops, choose the link on the page again. Browser cannot continue 
 
 To give a website a file, use its own upload button. Your system’s file window opens. The site may receive the file as soon as you choose it.
 
-To save a page as a PDF, choose **More → Print…**. On a Mac choose **PDF → Save as PDF**. On Linux choose **Print to File** and **PDF** if your system offers them. The printed page can look different from the website.
+### Keep a page as a file
+
+Choose **More → Save page as PDF** to keep the page in your Downloads folder. The PDF has pages of paper and can look different from the website. For a picture, choose **What you see** or **Whole page** beside **Capture** in the same menu. A very long page may only fit in a PDF.
+
+When the file is ready, open the list of downloads and choose **Open in QuireHut** to work on it in the PDF or picture tools. The same button appears for every finished download that QuireHut can open. Browser never opens a file by itself.
 
 ### Tabs and bookmarks
 
 Choose **+** for a new tab. To open a link in another tab, right-click it, or hold Control (Command on a Mac) while you click. The new tab uses the same sign-in. Windows that a site opens for a sign-in also appear as tabs.
 
-Right-click a tab to duplicate, pin, mute or move it. A small sign shows which tab plays sound. Drag a tab to move it. Choose **Reopen closed tab** to bring one back.
+Right-click a tab to duplicate, pin, mute or move it. While a tab plays sound, the command bar also offers **Mute all tabs**. A small sign shows which tab plays sound. Drag a tab to move it. Choose **Reopen closed tab** to bring one back, or pick one of the last closed tabs on the new tab page.
 
 If a site warns about unsaved changes, Browser asks before it closes the tab or opens another page. **Stay** keeps the page open. Some sites never warn. Save your work on the site first.
 
@@ -980,13 +984,29 @@ To find your tabs again after closing Browser, open **Browser settings** and tur
 
 If Browser says the saved tabs changed elsewhere, copy any new addresses you need and reopen Browser. Restore or dismiss the previous list before saving a new one.
 
+### Put tabs at the side or in groups
+
+Right-click a tab and choose **Tabs at the side**, or use **Browser settings**. Drag the edge to change the width. A narrow strip shows only symbols. On Windows the tabs stay on top.
+
+To make a group, drop a tab on the middle of another one, or right-click a tab and choose **New group with this tab**. Give the group a name and a colour. Click its name to fold it, and drag it to move all its tabs. **Close and keep** closes the tabs and puts the group on the new tab page. One click there brings it back. Only the first tab loads, and the others load when you select them.
+
+A group holds tabs of one profile. Private tabs, pinned tabs and local projects cannot join. A kept group saves shortened addresses, like bookmarks. The menu says so before you close the group, and Browser leaves a tab open when its address can’t be kept. Kept groups stay when you clear history. They go when you erase all site data of their profile for all time.
+
+### Find anything from one field
+
+Press ⌘⇧K on a Mac or Ctrl+Shift+K to open the command bar. It finds open tabs, groups, bookmarks, the last 100 recorded visits, closed tabs and commands. It searches only on this computer. Use the arrow keys and Enter, or Escape to close it.
+
+### More room for the page
+
+Press ⌘⇧D on a Mac or Ctrl+Shift+D for the compact view. One line with the name of the site stays above the page, so you always see where you are. Point at it to bring the bars back, or press ⌘L or Ctrl+L.
+
 ### When a page doesn’t load
 
 A bar under the address says what went wrong, such as a typing mistake in the name, no connection or a certificate that is not valid. Browser never opens a page with a bad certificate. If nothing else was open in the tab, choose **Open in default browser…** there. Otherwise the page before stays in view, and **Open in default browser…** under **More** is for that page. Press Escape to close the bar.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. Drag the line between them to give one page more room, or double-click it for two halves. **Swap panes** changes their sides and **Close split** returns to one page. To open a link there at once, right-click it and choose **Open Link in Split View**. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
 
 ### Darken a page
 
@@ -1023,6 +1043,8 @@ Use Control on Linux and Windows, and Command on a Mac. They also work while a w
 | P | Print the page |
 | Shift+A | Find an open tab |
 | Shift+S | Open or close the split view |
+| Shift+K | Open the command bar |
+| Shift+D | Turn the compact view on or off |
 | 1 through 8 or 9 | Select a numbered tab or the last tab |
 
 On a Mac, press ⌘[ to go back or ⌘] to go forward. To use the trackpad, turn on **Swipe between pages** in **System Settings → Trackpad → More Gestures**.
@@ -1033,7 +1055,9 @@ In **Find in page**, press Enter for the next match and Shift+Enter for the one 
 
 Use the down arrow at the end of the tab strip to search open tabs by name or site. A check mark shows the current tab. Press Enter for the first match or Escape to cancel.
 
-Open **More → Tabs and resources** to see all tabs. Right-click a tab and choose **Put to sleep** to free its memory. It opens its page again when you select it, and text you typed there is lost. Browser never puts a tab to sleep by itself, so many open websites can use a lot of memory. A tab that plays sound, downloads a file or is pinned cannot sleep.
+Open **More → Tabs and resources** to see all tabs. Right-click a tab and choose **Put to sleep** to free its memory. It loads its page again when you select it, and text you typed there can be lost. A tab that plays sound, downloads a file or is pinned cannot sleep.
+
+Tabs do not go to sleep on a timer. Browser asks before putting a tab to sleep. Choose **Keep awake** if you still need to save your work. When you wake a tab, Browser tries to return to the same place on the page.
 
 ### Test a local project on Linux
 

@@ -31,10 +31,22 @@
       --go:#000; --on-go:#fff;
       --shadow:none; --backdrop:rgb(0 0 0 / 0.35);
     }
+    /* Private has a darker bar in every theme, and the word beside its lock. */
+    :root.private header {
+      color-scheme:dark; color:var(--ink);
+      --bg:#1d2433; --card:#2b3446; --ink:#f2f6fc; --sub:#bcc8dc; --line:#46536b;
+      --accent:#9ccbff; --on-accent:#121b2b; --soft:#3a4c69; --warn:#ffc978; --amber:#433a28; --focus:#9ccbff;
+    }
+    :root.private[data-theme="dark"] header {--bg:#060a12;--card:#101725}
+    @media(prefers-color-scheme:dark) { :root.private:is([data-theme="system"],:not([data-theme])) header {--bg:#060a12;--card:#101725} }
+    :root.private[data-theme="contrast"] header {--bg:#000;--card:#000;--ink:#fff;--sub:#fff;--line:#fff;--accent:#fff;--soft:#000;--warn:#fff;--amber:#000;--focus:#ffe14d}
+    /* The colours of groups. White words stay readable on each, and a name or a letter always stands with it. */
+    [data-tint=grey] {--tint:#5a6578} [data-tint=blue] {--tint:#2b65a8} [data-tint=red] {--tint:#b83232} [data-tint=orange] {--tint:#a84e1a}
+    [data-tint=green] {--tint:#2c7a50} [data-tint=purple] {--tint:#6b4bb8} [data-tint=pink] {--tint:#ad3279} [data-tint=cyan] {--tint:#0e7080}
     * { box-sizing:border-box }
     [hidden] { display:none !important }
     body,h1,h2,p {margin:0}
-    body {background:inherit;min-height:100vh}
+    body {background:inherit;min-height:100vh;padding-left:var(--side,0)}
     svg { width:19px; height:19px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
     .symbols { width:0; height:0; position:absolute }
     button,input,select { font:inherit; border:0; color:inherit; border-radius:9px; background:transparent; min-width:0 }
@@ -49,23 +61,31 @@
     @media(forced-colors:active) { .popup button:focus-visible {outline:2px solid CanvasText;outline-offset:-2px} }
     :focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
     header { background:var(--card); border-bottom:1px solid var(--line) }
-    nav,section,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
-    nav,section { padding:0 10px; height:44px; white-space:nowrap; gap:3px }
-    nav {height:37px;padding-top:4px;background:var(--bg)}
+    nav,section,.ends,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
+    /* 38 and 39 pixels and the line below them make 78. The address stands in the middle, whatever is beside it. */
+    nav,section { padding:0 8px; white-space:nowrap; gap:3px }
+    nav {height:38px;background:var(--bg)}
+    section {height:39px;display:grid;grid-template-columns:minmax(max-content,1fr) minmax(0,740px) minmax(max-content,1fr);gap:8px}
+    .ends {gap:3px;min-width:0}
+    .ends:last-child {justify-content:flex-end}
     header .icon {width:32px;height:32px;min-width:32px;padding:6px}
     header svg {width:18px;height:18px}
-    #tabs {display:flex;gap:2px;overflow-x:auto;min-width:72px;scrollbar-width:none}
+    nav>.icon>span,#profileButton .word {display:none}
+    #tabs {display:flex;align-items:center;gap:2px;overflow-x:auto;min-width:72px;scrollbar-width:none}
     #tabs::-webkit-scrollbar {display:none}
     #resources {margin-left:auto}
     .tab .label {flex:1;justify-content:start;gap:6px;overflow:hidden}
     .tab .label svg {width:16px;height:16px}
     .tab .label span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     .tab .badge {flex:none;font-size:11px;line-height:1.2;padding:1px 6px;border-radius:999px;color:var(--sub);border:1px solid var(--line);font-style:normal}
-    :root[data-theme="contrast"] .tab.active {border:2px solid var(--ink);border-bottom:0}
+    :root[data-theme="contrast"] .tab.active {border:2px solid var(--ink)}
     #zoom {display:flex;align-items:center;gap:4px;border-block:1px solid var(--line);margin:4px;padding:3px 0}
     #zoom span {margin:0 auto 0 6px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
+    #capture {display:flex;align-items:center;gap:4px;padding:0 0 0 9px;min-height:31px}
+    #capture span {margin:0 auto 0 6px;font-weight:500}
+    #capture button {font-size:12px;font-weight:500;padding:4px 6px;border:1px solid var(--line);border-radius:7px;white-space:nowrap}
     /* Downloads: a quiet bar under the symbol shows progress, a dot a failure. */
     #downloadButton {position:relative}
     #downloadButton:has(#pdfStatus:not(:empty)) {width:auto;padding:0 8px;gap:5px;white-space:nowrap}
@@ -75,10 +95,20 @@
     #downloadButton .meter.unknown>span {width:35%}
     #downloadButton.running svg {color:var(--accent)}
     #downloadButton.failed::after {content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--warn);border:1.5px solid var(--card)}
-    #downloads {width:min(360px,calc(100vw - 12px));padding:6px}
-    #downloads h2,#profiles h2 {font-size:13px;padding:6px 8px 4px}
-    #downloadHeading:focus {outline:none}
-    #noDownloads {padding:10px 8px 12px}
+    /* Downloads, profiles and site information are one kind of panel at the right. */
+    .popup.card {width:min(360px,calc(100vw - 12px));padding:6px}
+    .card>h2 {font-size:14px;line-height:20px;padding:6px 40px 6px 8px}
+    .card>h2:focus {outline:none}
+    .card h3 {margin:0;font-size:14px;overflow-wrap:anywhere}
+    .card p {padding:4px 8px;font-size:12.5px}
+    .card hr {margin:6px 8px}
+    #siteFacts>:is(h3,button) {padding:6px 8px}
+    #siteFacts>button {width:100%;justify-content:flex-start;gap:10px;font-weight:500}
+    .popup>.shut {position:absolute;top:6px;right:6px;width:30px;min-width:30px;min-height:30px;padding:7px;justify-content:center}
+    .choice {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px;border-radius:7px;cursor:pointer}
+    .choice input {width:17px;height:17px;flex:none;accent-color:var(--accent)}
+    .choice input:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+    #noDownloads {padding:6px 8px 10px}
     .transfer {display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:8px;border-radius:9px;overflow-wrap:anywhere}
     .transfer+.transfer {border-top:1px solid var(--line);border-radius:0}
     .popup .transfer strong {font-weight:600;unicode-bidi:isolate;font-size:13px}
@@ -86,7 +116,7 @@
     .transfer small span:first-child {unicode-bidi:isolate}
     .transfer progress {width:100%;height:4px;margin:3px 0 1px;accent-color:var(--accent)}
     .popup .transfer p {padding:0;font-size:12px;color:var(--warn)}
-    .transfer .tools {display:flex;gap:6px;margin-top:4px}
+    .transfer .tools {display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
     .transfer .tools button {font-size:12px;padding:3px 9px;border:1px solid var(--line);font-weight:500;border-radius:7px}
     /* Profiles: a round tile with the first letter in the profile's colour. */
     .avatar {display:inline-grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;color:#fff;font:600 12px/1 system-ui;background:var(--profile,#5a6578)}
@@ -96,13 +126,13 @@
     #profileButton svg {display:none}
     #profileButton.private svg {display:block;color:var(--warn)}
     #profileButton.private .avatar {display:none}
-    #profiles {width:min(300px,calc(100vw - 12px))}
+    #profileButton.private {width:auto;padding:0 9px;gap:5px}
+    #profileButton.private .word {display:inline;font-size:12.5px;font-weight:650}
     #profiles .who {display:flex;align-items:center;gap:10px;padding:8px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
     #profiles .who .avatar {width:32px;height:32px;font-size:15px}
     #profiles .who svg {display:none;width:22px;height:22px;color:var(--warn)}
     #profiles .who.private svg {display:block}
     #profiles .who.private .avatar {display:none}
-    #profiles .who h2 {padding:0;font-size:14px}
     #profiles .who p {padding:0;font-size:12px}
     .profileRow {display:flex;align-items:center;gap:2px}
     .profileRow>button:first-child {flex:1;justify-content:flex-start;gap:10px;padding:5px 9px;font-weight:500;min-height:34px;border-radius:7px}
@@ -125,22 +155,23 @@
     :root[data-theme="dark"] .tile {color:hsl(var(--hue,210) 70% 86%);background:hsl(var(--hue,210) 28% 30%)}
     @media(prefers-color-scheme:dark) { :root[data-theme="system"] .tile,:root:not([data-theme]) .tile {color:hsl(var(--hue,210) 70% 86%);background:hsl(var(--hue,210) 28% 30%)} }
     :root[data-theme="contrast"] .tile {color:#000;background:#fff;box-shadow:inset 0 0 0 1px #000}
-    .lettered:not(.loading) .label>.tile,#allTabs button>.tile {display:grid}
+    .lettered:not(.loading) .label>.tile,button[data-action]:not(.label)>.tile {display:grid}
     .lettered:not(.loading) .label>svg {display:none}
     /* Over a page only the header and the open menu or dialog are drawn. */
-    html.over,html.over body {background:transparent}
+    html.over {background:var(--card)}
+    html.over body,html.over.mac {background:transparent}
     html.over main {display:none}
-    nav.finding>button {display:none}
+    nav:has(>#findBar:not([hidden]))>button {display:none}
     #findBar {display:flex;align-items:center;margin-left:auto;gap:2px;flex:0 0 min(68%,415px);min-width:220px}
-    #findBar .bar {background:var(--card);height:36px;margin:0 4px;min-width:95px}
+    #findBar .bar {background:var(--card);height:32px;margin:0 4px;min-width:95px}
+    .ends>#findBar {flex:none;width:clamp(200px,34vw,330px);min-width:0}
     #findBar .icon {padding:6px;min-width:30px}
     #findBar svg {width:17px}
     #findCount {font-size:12px;color:var(--sub)}
     #findPrev svg {transform:rotate(90deg)}
     #findNext svg {transform:rotate(-90deg)}
     @media(max-width:600px) {
-      nav.finding #tabs {min-width:70px}
-      #findBar {flex-basis:355px}
+      nav>#findBar {flex-basis:355px}
     }
     #localMode {margin:8px 0}
     #localMode code {font-weight:600;color:var(--ink);overflow-wrap:anywhere}
@@ -166,19 +197,87 @@
     .row .tools button {font-size:13px;padding:7px}
     .row .tools svg {width:16px;height:16px}
     .reverse svg {transform:rotate(180deg)}
-    /* Tabs shrink before the strip scrolls. The active one joins the address row. */
-    .tab { width:224px; flex:0 1 auto; min-width:96px; height:33px; gap:0; border-radius:10px 10px 0 0; color:var(--sub); font-size:12px; container-type:inline-size }
-    .tab.active {color:var(--ink);background:var(--card);min-width:150px}
+    /* Tabs shrink before the strip scrolls. Only the one in front has a box. */
+    .tab { width:224px; flex:0 1 auto; min-width:96px; height:32px; gap:0; border-radius:9px; color:var(--sub); font-size:12.5px; container-type:inline-size; position:relative }
+    .tab.active {color:var(--ink);background:var(--card);min-width:150px;box-shadow:0 1px 3px rgb(0 0 0 / .14)}
     .tab.active .label {font-weight:650}
     .tab:not(.active):hover {background:color-mix(in srgb,var(--card) 60%,transparent)}
-    @container (max-width:140px) { .tab:not(.active,:hover,:focus-within) .close {display:none} }
+    .tab button:hover:not(:disabled):not([aria-pressed=true]) {background:transparent}
+    .tab :is(.close,.sound):hover:not(:disabled):not([aria-pressed=true]) {background:color-mix(in srgb,var(--ink) 12%,transparent)}
+    /* Close waits for the pointer or the keyboard. Without a pointer to wait for, the tab in front shows it. */
+    .tab:not(:hover,:focus-within) .close {display:none}
+    @media(hover:none) { .tab.active .close {display:inline-flex !important} }
+    /* In a narrow tab, slanted words and a faint tile say that it sleeps. Its name says it in words. */
+    @container (max-width:150px) { .tab.asleep .badge {display:none} }
+    .tab.asleep :is(.tile,.label svg) {opacity:.55}
+    .tab[data-tint]::after {content:"";position:absolute;pointer-events:none;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--mark)}
+    .tabGroup {flex:none;height:24px;max-width:150px;margin:0 3px 0 5px;padding:0 9px;border-radius:7px;font-size:12px;gap:6px;color:#fff;background:var(--tint)}
+    .tabGroup span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .tabGroup small {color:inherit;font-weight:500;opacity:.9}
+    header .tabGroup:hover:not(:disabled):not([aria-pressed=true]) {background:color-mix(in srgb,var(--tint) 85%,#000);color:#fff}
+    .tabGroup:focus-visible {outline:2px solid var(--focus);outline-offset:1px}
+    .groupName {flex:none;width:150px;height:26px;margin:0 3px;padding:0 8px;border-radius:7px;border:1px solid var(--focus);background:var(--card);color:var(--ink);font-size:12.5px}
+    [data-tint] {--mark:var(--tint)}
+    :root[data-theme="dark"] [data-tint],:root.private header [data-tint] {--mark:color-mix(in srgb,var(--tint) 60%,#fff)}
+    @media(prefers-color-scheme:dark) { :root:is([data-theme="system"],:not([data-theme])) [data-tint] {--mark:color-mix(in srgb,var(--tint) 60%,#fff)} }
+    :root[data-theme="contrast"] .tabGroup {background:var(--card);color:var(--ink);border:2px solid var(--ink)}
+    :root[data-theme="contrast"] .tab[data-tint]::after {background:var(--ink)}
     .tab.open .label svg {color:var(--accent)}
     .dragging {opacity:.65}
     .drop-target {outline:2px solid var(--accent);outline-offset:-2px}
+    .drop-before {box-shadow:-2px 0 0 var(--accent)}
+    .drop-after {box-shadow:2px 0 0 var(--accent)}
+    .side .drop-before {box-shadow:0 -2px 0 var(--accent)}
+    .side .drop-after {box-shadow:0 2px 0 var(--accent)}
     .tab.private .label svg {color:var(--warn)}
     .tab.pinned {width:144px;flex:none}
+    /* Tabs at the side: a strip of the whole height, and one bar of 44 pixels beside it. */
+    .side section {height:43px}
+    .side nav {position:fixed;z-index:1;top:0;bottom:0;left:0;width:var(--side);height:auto;padding:6px;flex-direction:column;align-items:stretch;gap:2px;border-right:1px solid var(--line)}
+    .side #tabs {flex-direction:column;align-items:stretch;flex:0 1 auto;overflow:hidden auto;min-width:0;min-height:0}
+    .side .tab,.side .tab.pinned {width:auto;min-width:0;flex:none}
+    .side nav>.icon {flex:none;width:auto;justify-content:flex-start;padding:0 10px;font-size:12.5px;font-weight:500;color:var(--sub)}
+    .side nav>.icon>span {display:inline}
+    .side nav>.icon svg {width:16px;height:16px}
+    .side #resources {margin:auto 0 0}
+    .side #resources::after {content:"All tabs"}
+    .side .tabGroup {justify-content:flex-start;max-width:none;height:26px;margin:4px 0 1px}
+    .side .tabGroup small {margin-left:auto}
+    :root.side:not(.rail):not([data-theme="contrast"]) header .tabGroup {color:var(--ink);background:color-mix(in srgb,var(--tint) 22%,var(--card))}
+    .side .groupName {width:auto;margin:4px 0 1px}
+    .side .tab[data-tint]::after {left:0;right:auto;top:6px;bottom:6px;width:3px;height:auto}
+    #sideEdge {position:absolute;z-index:2;top:0;bottom:0;right:-1px;width:7px;cursor:col-resize;touch-action:none}
+    /* The pointer already has its own shape here. A page beside the line can hide that the pointer left it. */
+    :is(#sideEdge,#splitLine):is(:focus-visible,:active) {outline:none;background:var(--accent)}
+    /* Only symbols. A group shows its first letter, or how many tabs it has. */
+    .rail .tab .label>span:not(.tile),.rail .tab .close,.rail nav>.icon>span,.rail .tabGroup>*,.rail #resources::after {display:none}
+    .rail .tab.active .close {display:none !important}
+    .rail .tab .label {padding:0;justify-content:center}
+    .rail nav>.icon {justify-content:center;padding:0}
+    .rail .tabGroup {justify-content:center;padding:0}
+    .rail .tabGroup::after {content:attr(data-letter)}
+    .rail .tab .sound {position:absolute;right:0;bottom:0;margin:0;padding:1px;width:16px;height:16px;background:var(--bg)}
+    .rail .tab .sound svg {width:12px;height:12px}
+    /* Compact view: one line that always names the site. */
+    [data-bars=line] :is(nav,section,#bookmarkShelf,#splitBar),.side[data-bars=top] nav {display:none}
+    #line {display:flex;position:relative;width:100%;height:27px;padding:0 10px;gap:10px;border-radius:0;background:var(--bg);color:var(--sub);font-size:12px;font-weight:400}
+    #line b {padding:0 8px;border-radius:5px;background:var(--ink);color:var(--card);font-weight:650}
+    #line .pane {display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;padding:0 8px}
+    #line .pane+.pane {flex-grow:calc(100 - var(--ratio));border-left:1px solid var(--line)}
+    /* Each name stands above its own page. */
+    #line .pane:has(+.pane) {flex-grow:var(--ratio)}
+    #line svg {width:14px;height:14px}
+    /* A long name loses its start, because the end says whose site it is. */
+    .host {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;direction:rtl}
+    #line .host {flex:none;max-width:calc(100% - 20px)}
+    #line .front>.host {color:var(--ink);font-weight:650}
+    /* The name of the site stays when there is no room for both. The symbol says the same as these words. */
+    #line small {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}
+    #line.loading::after {content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--accent)}
+    /* The line between the two pages of a split view lies in the room between them. */
+    #splitLine {position:fixed;z-index:1;bottom:0;width:6px;background:var(--line);cursor:col-resize;touch-action:none}
     .tab.loading .label svg {border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;stroke:none}
-    .tab:has(.badge) {min-width:155px}
+    :root:not(.side) .tab:has(.badge):not(.asleep) {min-width:155px}
     #allTabs {scroll-padding-top:44px;padding-top:0}
     #allTabs .filter {position:sticky;top:0;z-index:1;padding:5px 0;background:var(--card)}
     #allTabs .bar {height:34px;margin:0}
@@ -191,7 +290,6 @@
     .tab :is(.close,.sound) {flex:none;padding:7px;margin-right:2px}
     .close svg {width:14px;height:14px}
     .icon { padding:8px; min-width:34px }
-    section {gap:4px}
     .bar { flex:1; min-width:110px; height:39px; border:1px solid var(--line); border-radius:12px; background:var(--bg); padding:0 11px; margin:0 5px }
     .bar:focus-within { border-color:var(--focus); outline:1px solid var(--focus); background:var(--card) }
     .bar svg { color:var(--sub); width:17px }
@@ -220,9 +318,10 @@
     .startTools {display:flex;justify-content:center;gap:4px;margin-top:12px;flex-wrap:wrap}
     .startTools button {font-size:13px;color:var(--sub)}
     .startTools svg {width:16px;height:16px}
-    .links {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+    .links {display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px}
     .links button {justify-content:start;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:500;max-width:290px}
-    #home h2 {margin:24px 0 8px;font-size:13px;font-weight:600;color:var(--sub)}
+    #keptGroups {max-width:570px;margin:auto}
+    :is(#home,#keptGroups) h2 {margin:24px 0 8px;font-size:13px;font-weight:600;color:var(--sub)}
     #panel .kicker {text-transform:none;letter-spacing:normal;font-size:15px}
     #summary {font-size:25px;display:inline-block;margin:10px 16px 10px 0}
     #unloadHelp {margin-top:8px;font-size:13px}
@@ -252,8 +351,8 @@
     #reviewHeading {flex-wrap:nowrap;justify-content:space-between;gap:10px;margin:0}
     #question:focus {outline:none}
     #cancelReview {flex:none}
-    #omnibox {height:34px;border-radius:18px;padding:0 4px;gap:4px;min-width:0;position:relative}
-    #omnibox .icon {width:29px;min-width:29px;height:29px;border-radius:50%}
+    #omnibox {height:32px;border-radius:16px;padding:0 3px;margin:0;gap:4px;min-width:0;position:relative}
+    #omnibox .icon {width:26px;min-width:26px;height:26px;padding:4px;border-radius:50%}
     #omnibox .icon svg {color:inherit;display:block}
     #addressIcon {margin:0 5px}
     #siteInfo.unsafe {width:auto;border-radius:15px;padding:0 8px 0 6px;gap:4px;font-size:12px;color:var(--warn);background:var(--amber)}
@@ -264,7 +363,8 @@
     #address {flex:1;min-width:0;font-size:14px}
     #address:not(:focus).committed {color:transparent}
     #address:focus + #domain {display:none}
-    #domain {position:absolute;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub);direction:ltr;unicode-bidi:isolate}
+    #domain {display:flex;position:absolute;pointer-events:none;white-space:nowrap;overflow:hidden;color:var(--sub);direction:ltr;unicode-bidi:isolate}
+    #domain span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
     #domain strong {color:var(--ink);font-weight:600}
     #bookmarkShelf {height:31px;padding:0 10px;display:flex;align-items:center;gap:3px;overflow-x:auto;scrollbar-width:thin}
     #bookmarkShelf button {font-size:12px;padding:4px 9px;flex:none;max-width:190px}
@@ -275,12 +375,43 @@
     .popup>button {width:100%;justify-content:flex-start;gap:10px;padding:6px 9px;font-weight:500;min-height:31px;border-radius:7px}
     .popup svg {height:16px;width:16px;color:var(--sub)}
     .popup kbd {margin-left:auto;font:12px system-ui;color:var(--sub)}
+    .popup.wide {columns:2;column-gap:10px;width:min(560px,calc(100vw - 12px))}
+    .popup.wide>* {break-inside:avoid}
+    .popup.wide>button {min-height:28px;padding-block:4px}
     .popup hr {margin:4px 6px;border:0;border-top:1px solid var(--line)}
+    .popup.wide hr {margin-block:2px}
     .popup p {padding:6px 9px;overflow-wrap:anywhere}
     .popup h2 {font-size:14px;overflow-wrap:anywhere;padding:5px 9px}
     #matches {max-height:236px}
-    #matches button[aria-selected=true] {background:var(--soft);color:var(--accent)}
-    #matches small {display:block;font-size:11px;font-weight:600;padding:5px 9px 2px}
+    :is(#matches,#commandList)>button {width:100%;justify-content:flex-start;gap:10px;padding:6px 9px;font-weight:500;min-height:31px;border-radius:7px}
+    :is(#matches,#commandList)>button[aria-selected=true] {background:var(--soft);color:var(--accent)}
+    :root[data-theme="contrast"] :is(#matches,#commandList)>button[aria-selected=true] {outline:2px solid var(--focus);outline-offset:-2px}
+    :is(#matches,#commandList)>small {display:block;font-size:11px;font-weight:600;padding:5px 9px 2px}
+    #commandBar {width:min(600px,calc(100vw - 12px));flex-direction:column}
+    #commandBar.open {display:flex}
+    #commandBar .bar {flex:none;height:38px;margin:2px 2px 4px}
+    #commandBar input {font-size:15px}
+    #commandList {overflow:auto;min-height:0}
+    #commandStatus:empty {display:none}
+    .popup button>small {margin-left:auto;flex:0 1 auto;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .popup button[data-tint] svg {color:var(--mark)}
+    .tints {display:flex;justify-content:space-between;padding:6px 8px}
+    .tints button {width:22px;height:22px;padding:0;border-radius:50%;background:var(--tint);color:#fff}
+    .popup .tints button:is(:hover,:focus-visible):not(:disabled):not([aria-pressed=true]) {background:var(--tint)}
+    .tints button[aria-checked=true] {outline:2px solid var(--ink);outline-offset:2px}
+    .tints button[aria-checked=true]::after {content:"";width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+    .popup .tints button:focus-visible {outline:3px solid var(--focus);outline-offset:2px}
+    .upright svg {transform:rotate(90deg)}
+    .reverse.upright svg {transform:rotate(270deg)}
+    .keptPlace {display:flex;align-items:center;min-width:0}
+    .links .kept {position:relative;flex:1;min-width:0;max-width:none;flex-direction:column;align-items:flex-start;gap:0;padding-left:20px}
+    .kept::before {content:"";position:absolute;left:8px;top:8px;bottom:8px;width:4px;border-radius:3px;background:var(--mark)}
+    .kept :is(span,small) {max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .kept span {font-weight:650}
+    .links .keptPlace .icon {background:transparent;border:0;padding:6px}
+    #awakeSites h3 {font-size:13px;margin:10px 0 0}
+    #awakeSites .row {padding:6px 12px;background:var(--card);overflow-wrap:anywhere;flex-wrap:nowrap}
+    #awakeSites .row button {font-size:13px;padding:5px 9px}
     #settings {margin:0;padding:0;border:none;width:100vw;max-width:none;height:100vh;max-height:none;overflow:auto;scroll-padding-top:62px;background:var(--bg);color:var(--ink)}
     #settings>div {max-width:720px;margin:auto;padding:14px 22px 32px}
     #settings .heading {display:flex;align-items:center;gap:10px;position:sticky;top:0;background:var(--bg);padding:6px 0 10px;z-index:1}
@@ -288,14 +419,14 @@
     #settings .bar {height:34px;background:var(--card);margin-left:auto;flex:0 1 240px}
     #settings h2 {font-size:14px;margin:20px 0 6px;color:var(--accent)}
     #settings label:not(.bar) {display:flex;justify-content:space-between;gap:10px;align-items:center;background:var(--card);padding:7px 12px;border-bottom:1px solid var(--line);min-height:40px;cursor:pointer}
-    #settings select {padding:4px 6px;background:var(--bg);min-width:10em}
+    #settings select {padding:4px 6px;background:var(--bg);min-width:10em;max-width:none}
     #settings input[type=checkbox] {width:17px;height:17px;order:1;accent-color:var(--accent)}
     #settings input[type=checkbox]:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
     #settings p {font-size:13px;margin:6px 0}
     #shortcutEditor {background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(440px,94vw);box-shadow:var(--shadow)}
     #shortcutEditor .bar {margin:12px 0}
     #shortcutEditor::backdrop {background:var(--backdrop)}
-    /* Leave 200px for the page below the 82px header and optional 31px shelf. */
+    /* Leave 200px for the page below the 78px header and optional 31px shelf. */
     #notices {max-height:87px;overflow:auto;overflow-wrap:anywhere}
     /* The name of the site must stay in view beside its words. */
     #notices:has(#askBar:not([hidden])) {max-height:none}
@@ -316,12 +447,12 @@
     #askBar .buttons {margin:0}
     #splitBar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
     #splitStatus {margin:0;flex:1 1 200px;display:flex;gap:4px;min-width:0;white-space:nowrap}
-    #splitStatus span {flex:1;max-width:max-content;overflow:hidden;text-overflow:ellipsis}
+    #splitStatus .host {flex:1;max-width:max-content}
     #splitBar button {border:1px solid var(--line);background:var(--bg);padding:5px 10px;border-radius:8px;font-size:13px}
     #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0}
     #sessionRestore p {margin:0;font-weight:500}
     #sessionRestore .buttons {margin-top:10px}
-    .tab.split:not(.active) {border-bottom:2px dashed var(--sub)}
+    .tab.split:not(.active) {outline:1px dashed var(--sub);outline-offset:-1px}
     #sitePrefsSection {margin-top:20px}
     #sitePrefsList .badges {display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
     #sitePrefsList .prefBadge {font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--accent)}
@@ -367,7 +498,7 @@
       #splitBar button {padding:2px 8px}
       #studioStatus {margin:0;padding:1px 8px;border-radius:0}
     }
-    @media(max-width:767px) { nav,section {padding-inline:6px;gap:1px} .tab button {padding:6px} select {max-width:120px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
+    @media(max-width:767px) { nav,section {padding-inline:6px} nav,.ends {gap:1px} section {gap:4px} .tab button {padding:6px} select {max-width:120px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
     @media(max-width:600px) {
       nav,section {min-width:0}
       #resources {padding:7px}
@@ -383,7 +514,7 @@
       #panel .tools {gap:4px}
     }
     @media(max-width:450px) {
-      nav,section {padding:0 3px;gap:1px}
+      nav,section {padding:0 3px}
       #tabs {min-width:70px}
       #tabs .tab.active {max-width:100%}
       #notices:not(:has(#askBar:not([hidden]))) {max-height:56px}
@@ -401,17 +532,23 @@
     }
     /* Keep the selection distinct when the system replaces colours. */
     @media(forced-colors:active) {
-      button[aria-pressed=true],.tab.active,#list .switch[aria-current=true] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}
-      :is(button[aria-pressed=true],.tab.active,#list .switch[aria-current=true]) :is(span,.badge,button) {background:transparent;color:inherit}
+      button[aria-pressed=true],.tab.active,#list .switch[aria-current=true],:is(#matches,#commandList)>button[aria-selected=true] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}
+      :is(button[aria-pressed=true],.tab.active,#list .switch[aria-current=true],:is(#matches,#commandList)>button[aria-selected=true]) :is(span,small,svg,.badge,button) {background:transparent;color:inherit}
       button[aria-pressed=true]:focus-visible,.tab.active button:focus-visible,#list .switch[aria-current=true]:focus-visible {outline-color:HighlightText}
       .tab.split {border-style:dashed}
+      .tabGroup {border:1px solid ButtonText}
+      .tints button,.tab[data-tint]::after,.kept::before {forced-color-adjust:none}
+      .drop-before,.drop-after {outline:2px dashed Highlight}
+      #splitLine {forced-color-adjust:none;background:CanvasText}
+      #line {border-bottom:1px solid CanvasText}
     }
     @media(prefers-reduced-motion:no-preference) {
-      :root:not([data-motion="reduced"]) :is(button,.bar) {transition:background .15s, color .15s, border-color .15s}
+      :root:not([data-motion="reduced"]) .popup.open {animation:open .14s ease-out}
+      @keyframes open {from{opacity:0;transform:translateY(-5px)}}
       :root:not([data-motion="reduced"]) :is(#loading:not([hidden]) .kicker svg,.tab.loading .label svg) {animation:spin 1.4s linear infinite}
       @keyframes spin {to{transform:rotate(360deg)}}
-      :root:not([data-motion="reduced"]) #downloadButton.fresh {animation:arrive .5s ease-out 2}
-      @keyframes arrive {40%{transform:scale(1.25);background:var(--soft)}}
+      :root:not([data-motion="reduced"]) #downloadButton.fresh {animation:arrive .16s ease-out 3}
+      @keyframes arrive {50%{transform:translateY(3px)}}
       :root:not([data-motion="reduced"]) #omnibox.loading::after {background:linear-gradient(90deg,transparent,var(--accent),transparent) 0 0/40% 100% no-repeat;animation:progress 1.2s ease-in-out infinite}
       @keyframes progress {from{background-position:-70% 0} to{background-position:170% 0}}
     }

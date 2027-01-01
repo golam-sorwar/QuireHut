@@ -485,6 +485,12 @@
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
     discard.textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
     discard.disabled = exiting && !draft.value && !!pendingVersion;
+    if (mode === 'sleep') {
+      get('closeDraftTitle').textContent = 'Put this tab to sleep?';
+      get('closeDraftMessage').textContent = session + ' will reload when you select it. You may lose unsaved work.';
+      get('keepDraft').textContent = 'Keep awake';
+      discard.textContent = 'Put to sleep';
+    }
     if (mode === 'reset-session') {
       get('closeDraftTitle').textContent = 'Reset this session?';
       get('closeDraftMessage').textContent = session + ' will return to a blank tab. This ends sign-ins and clears cookies, site data and unsaved changes for every site in this tab. Other tabs and saved files stay intact.';
@@ -521,6 +527,7 @@
     sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting && transfer !== 'pending' && transfer !== 'closed') finishClose('send'); };
     discard.onclick = () => finishClose('discard');
     closeDraft.showModal();
+    if (mode === 'sleep') get('keepDraft').focus();
     if (watch) {
       const asking = () => {
         if (activePrompt === prompt && closeDraft.open) emit('asking-draft:' + prompt);

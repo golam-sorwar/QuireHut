@@ -2,11 +2,17 @@
 //! to a private folder beside it, and a file gets its name when it is complete and was read again.
 use super::{
     download_file::Staging,
-    download_item::{folder, room, source, suggested, Phase, Status, INCOMPLETE, NO_FOLDER, WRITE_ERROR},
+    download_item::{folder, room, source, suggested, Phase, Status, INCOMPLETE, NOT_MADE, NO_FOLDER, WRITE_ERROR},
     Action,
+};
+use gtk::cairo::{Format, ImageSurface};
+use image::{
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+    ExtendedColorType, ImageEncoder,
 };
 use std::{
     cell::{Cell, RefCell},
+    io::{BufWriter, Write},
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,12 +21,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
-use web_engine::{Event, ViewId};
+use tauri::Url;
+use web_engine::{Event, Export, ViewId};
 use webkit2gtk::{
-    glib::{clone::Downgrade, MainContext, WeakRef},
-    Download, DownloadExt, PolicyDecisionExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt,
-    WebContext, WebContextExt, WebView, WebViewExt,
+    glib::{self, clone::Downgrade, MainContext, WeakRef},
+    Download, DownloadExt, PolicyDecisionExt, PrintError, PrintOperation, PrintOperationExt, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt, SnapshotOptions, SnapshotRegion, URIResponseExt, WebContext, WebContextExt, WebView,
+    WebViewExt,
 };
+
+/// A picture of more would fill the memory of a small computer.
+const MOST_PIXELS: usize = 40_000_000;
+const LONGEST_SIDE: usize = 30_000;
 
 struct Work {
     status: Status,
@@ -28,6 +40,8 @@ struct Work {
     file: Option<Staging>,
     stop: Arc<AtomicBool>,
     last: Instant,
+    /// What to say when it does not work out.
+    broken: &'static str,
 }
 
 pub(super) struct Downloads {
@@ -39,6 +53,31 @@ pub(super) struct Downloads {
     pending: Cell<bool>,
     /// The page that opened this one, until this one shows something itself.
     opener: RefCell<Weak<Downloads>>,
+}
+
+/// The colours of a picture that is small enough to keep, row by row.
+fn pixels(picture: &ImageSurface) -> Option<(u32, u32, Vec<u8>)> {
+    let side = |length: i32| {
+        usize::try_from(length)
+            .ok()
+            .filter(|side| (1..=LONGEST_SIDE).contains(side))
+    };
+    let (width, height) = (side(picture.width())?, side(picture.height())?);
+    if width * height > MOST_PIXELS || !matches!(picture.format(), Format::ARgb32 | Format::Rgb24) {
+        return None;
+    }
+    let row = usize::try_from(picture.stride()).ok()?;
+    let mut colours = Vec::with_capacity(width * height * 3);
+    let read = picture.with_data(|data| {
+        for line in data.chunks(row) {
+            for pixel in line.as_chunks::<4>().0.iter().take(width) {
+                let [_, red, green, blue] = u32::from_ne_bytes(*pixel).to_be_bytes();
+                colours.extend([red, green, blue]);
+            }
+        }
+    });
+    read.ok()?;
+    Some((width as u32, height as u32, colours))
 }
 
 fn attachment(value: &str) -> bool {
@@ -88,6 +127,22 @@ impl Downloads {
     /// The view shows a page of its own, so its files are its own too.
     pub fn settle(&self) {
         self.opener.take();
+        self.turn();
+    }
+
+    /// Another page is in the view. A file of the last one that is not drawn yet could show this one under the old name.
+    pub fn turn(&self) {
+        let late = |work: &&Work| work.transfer.is_none() && work.status.phase == Phase::Receiving;
+        let late: Vec<u64> = self
+            .work
+            .borrow()
+            .iter()
+            .filter(late)
+            .map(|work| work.status.id)
+            .collect();
+        for id in late {
+            self.end(id, Phase::Failed, NOT_MADE);
+        }
     }
 
     /// Turns an answer that is meant to be kept, or that the engine cannot show, into a download.
@@ -147,41 +202,12 @@ impl Downloads {
                 .is_none_or(|v| v.eq_ignore_ascii_case("identity"));
             headers.one("Content-Length").filter(|_| plain)?.parse().ok()
         });
-        let name = suggested(raw);
-        let staged = (response.status_code() != 206)
-            .then(folder)
-            .ok_or(INCOMPLETE)
-            .and_then(|folder| {
-                let folder = folder.ok_or(NO_FOLDER)?;
-                let mut file = Staging::new(&folder.join(&name)).map_err(|_| WRITE_ERROR)?;
-                let uri = file.uri().map_err(|_| WRITE_ERROR)?;
-                Ok((file, uri))
-            });
-        let id = self.last.get() + 1;
-        self.last.set(id);
-        let problem = staged.as_ref().err().copied();
-        let (file, uri) = staged.ok().unzip();
-        self.work.borrow_mut().push(Work {
-            status: Status {
-                id,
-                phase: problem.map_or(Phase::Receiving, |_| Phase::Failed),
-                name,
-                pdf: response
-                    .mime_type()
-                    .is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf")),
-                origin,
-                total,
-                bytes: 0,
-                message: problem.unwrap_or_default(),
-                path: None,
-            },
-            transfer: uri.is_some().then(|| download.clone()),
-            file,
-            stop: Arc::default(),
-            last: Instant::now(),
-        });
-        self.notify();
-        let uri = uri?;
+        let pdf = response
+            .mime_type()
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf"));
+        let refused = (response.status_code() == 206).then_some(INCOMPLETE);
+        let (id, uri) = self.list(suggested(raw), pdf, origin, total, INCOMPLETE, refused)?;
+        self.with(id, |work| work.transfer = Some(download.clone()));
         let weak = Rc::downgrade(self);
         download.connect_received_data(move |item, _| {
             let Some(owner) = weak.upgrade() else { return };
@@ -214,39 +240,164 @@ impl Downloads {
         Some(())
     }
 
+    /// Puts a file in the list and names a private place to write it, if there is one.
+    fn list(
+        &self,
+        name: String,
+        pdf: bool,
+        origin: String,
+        total: Option<u64>,
+        broken: &'static str,
+        refused: Option<&'static str>,
+    ) -> Option<(u64, String)> {
+        let staged = refused.map_or(Ok(()), Err).and_then(|()| {
+            let folder = folder().ok_or(NO_FOLDER)?;
+            let mut file = Staging::new(&folder.join(&name)).map_err(|_| WRITE_ERROR)?;
+            let uri = file.uri().map_err(|_| WRITE_ERROR)?;
+            Ok((file, uri))
+        });
+        let id = self.last.get() + 1;
+        self.last.set(id);
+        let problem = staged.as_ref().err().copied();
+        let (file, uri) = staged.ok().unzip();
+        self.work.borrow_mut().push(Work {
+            status: Status {
+                id,
+                phase: problem.map_or(Phase::Receiving, |_| Phase::Failed),
+                name,
+                pdf,
+                origin,
+                total,
+                bytes: 0,
+                message: problem.unwrap_or_default(),
+                path: None,
+            },
+            transfer: None,
+            file,
+            stop: Arc::default(),
+            last: Instant::now(),
+            broken,
+        });
+        self.notify();
+        Some((id, uri?))
+    }
+
+    /// Saves the page as a file. Only the person starts this, and no script of the page knows of it.
+    pub fn export(self: &Rc<Self>, what: Export, title: &str, url: &Url) {
+        let Some(view) = self.view.upgrade() else { return };
+        let Some(origin) = source(url.as_str(), "") else { return };
+        if !room(self.work.borrow().iter().map(|work| &work.status)) {
+            return;
+        }
+        let name = suggested(&what.name(title, url));
+        let Some((id, uri)) = self.list(name, what == Export::Pdf, origin, None, NOT_MADE, None) else {
+            return;
+        };
+        let region = match what {
+            Export::Pdf => return self.paper(id, &view, &uri),
+            Export::View => SnapshotRegion::Visible,
+            Export::Page => SnapshotRegion::FullDocument,
+        };
+        let weak = Rc::downgrade(self);
+        let cancel = None::<&gtk::gio::Cancellable>;
+        view.snapshot(region, SnapshotOptions::NONE, cancel, move |picture| {
+            let Some(owner) = weak.upgrade().filter(|owner| owner.receives(id)) else {
+                return;
+            };
+            // WebKit makes no picture of more than 32,767 pixels on a side. Its size is known only now.
+            let picture = picture.ok().and_then(|picture| ImageSurface::try_from(picture).ok());
+            match picture.as_ref().and_then(pixels) {
+                Some((width, height, colours)) => owner.publish(id, move |file| {
+                    let mut out = BufWriter::new(file.create()?);
+                    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
+                        .write_image(&colours, width, height, ExtendedColorType::Rgb8)
+                        .map_err(std::io::Error::other)?;
+                    out.flush()?;
+                    file.written()
+                }),
+                None => owner.end(id, Phase::Failed, NOT_MADE),
+            }
+        });
+    }
+
+    /// Prints into the file, on the paper that is usual where the person lives.
+    fn paper(self: &Rc<Self>, id: u64, view: &WebView, uri: &str) {
+        let settings = gtk::PrintSettings::new();
+        // GTK finds this printer by its name in the language of the person.
+        settings.set_printer(&glib::dgettext(Some("gtk30"), "Print to File"));
+        settings.set(gtk::PRINT_SETTINGS_OUTPUT_URI, Some(uri));
+        settings.set(gtk::PRINT_SETTINGS_OUTPUT_FILE_FORMAT, Some("pdf"));
+        let print = PrintOperation::new(view);
+        print.set_print_settings(&settings);
+        print.set_page_setup(&gtk::PageSetup::new());
+        let weak = Rc::downgrade(self);
+        print.connect_failed(move |_, error| {
+            if let Some(owner) = weak.upgrade().filter(|owner| owner.receives(id)) {
+                // The other errors are about the page or the printer. This one comes from writing the file.
+                let disk = error.matches(PrintError::General);
+                owner.end(id, Phase::Failed, if disk { WRITE_ERROR } else { NOT_MADE });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        // This comes after a failure too.
+        print.connect_finished(move |_| {
+            if let Some(owner) = weak.upgrade().filter(|owner| owner.receives(id)) {
+                owner.publish(id, |file| file.written());
+            }
+        });
+        print.print();
+    }
+
+    fn receives(&self, id: u64) -> bool {
+        self.with(id, |work| work.status.phase == Phase::Receiving) == Some(true)
+    }
+
     fn verify(self: &Rc<Self>, id: u64, item: &Download) {
         let received = item.received_data_length();
+        self.with(id, |work| work.status.bytes = received);
+        self.publish(id, move |_| Ok(received));
+    }
+
+    /// Reads the file again and gives it its name. `finish` writes what is still missing and says how much there has to
+    /// be. It runs beside the window.
+    fn publish(self: &Rc<Self>, id: u64, finish: impl FnOnce(&Staging) -> std::io::Result<u64> + Send + 'static) {
         let taken = self.with(id, |work| {
             work.transfer.take();
             work.status.phase = Phase::Verifying;
-            work.status.bytes = received;
             let (expected, origin) = (work.status.total, work.status.origin.clone());
-            Some((work.file.take()?, expected, origin, work.stop.clone()))
+            Some((work.file.take()?, expected, origin, work.stop.clone(), work.broken))
         });
-        let Some((stage, expected, origin, stop)) = taken.flatten() else {
+        let Some((stage, expected, origin, stop, broken)) = taken.flatten() else {
             return self.end(id, Phase::Failed, INCOMPLETE);
         };
         self.notify();
         let owner = Rc::downgrade(self);
         MainContext::ref_thread_default().spawn_local(async move {
             let flag = stop.clone();
-            let result =
-                tauri::async_runtime::spawn_blocking(move || stage.verify(received, expected, &origin, &flag)).await;
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                let size = finish(&stage).map_err(|_| WRITE_ERROR)?;
+                let checked = stage.verify(size, expected, &origin, &flag);
+                checked.map(|file| (file, size)).map_err(|_| broken)
+            })
+            .await;
             let Some(owner) = owner.upgrade().filter(|_| !stop.load(Ordering::Acquire)) else {
                 return;
             };
-            match result.map(|checked| checked.map(|file| file.publish())) {
-                Ok(Ok(Ok(path))) => {
+            let saved = result
+                .unwrap_or(Err(broken))
+                .and_then(|(file, size)| Ok((file.publish().map_err(|_| WRITE_ERROR)?, size)));
+            match saved {
+                Ok((path, size)) => {
                     owner.with(id, |work| {
                         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
                             name.clone_into(&mut work.status.name);
                         }
+                        work.status.bytes = size;
                         work.status.path = Some(path);
                     });
                     owner.end(id, Phase::Done, "");
                 }
-                Ok(Ok(Err(_))) => owner.end(id, Phase::Failed, WRITE_ERROR),
-                _ => owner.end(id, Phase::Failed, INCOMPLETE),
+                Err(why) => owner.end(id, Phase::Failed, why),
             }
         });
     }
@@ -303,6 +454,11 @@ impl Downloads {
         self.notify();
     }
 
+    pub fn open(&self, id: u64) {
+        self.with(id, |work| work.status.open());
+        self.notify();
+    }
+
     pub fn reveal(&self, id: u64) {
         self.with(id, |work| work.status.reveal());
         self.notify();
@@ -351,6 +507,19 @@ mod tests {
             assert!(source(uri, page).is_none(), "{uri}");
         }
         assert!(source("blob:null/0b1c", "file:///tmp/page").is_none());
+    }
+
+    #[test]
+    fn a_picture_of_a_page_keeps_its_colours_and_has_a_limit() {
+        let blank = |width, height| ImageSurface::create(Format::ARgb32, width, height).unwrap();
+        let picture = blank(3, 2);
+        let paper = gtk::cairo::Context::new(&picture).unwrap();
+        paper.set_source_rgb(1.0, 0.2, 0.0);
+        paper.paint().unwrap();
+        assert_eq!(pixels(&picture), Some((3, 2, [255, 51, 0].repeat(6))));
+        assert!(pixels(&blank(30_000, 1)).is_some());
+        assert!(pixels(&blank(30_001, 1)).is_none());
+        assert!(pixels(&blank(8_000, 5_001)).is_none());
     }
 
     #[test]

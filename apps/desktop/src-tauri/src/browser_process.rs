@@ -3,10 +3,11 @@
 use crate::features::{Registry, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
@@ -114,6 +115,47 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
         ..parsed
     })
 }
+
+const FILE_PREFIX: &str = "open-file:";
+const MAX_FILE_LINE: usize = 8 * 1024;
+
+/// Whether QuireHut opens this kind of file. The list is the one that the system gets, so there is no second one.
+pub(crate) fn opens(path: &Path) -> bool {
+    static ENDINGS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or_default();
+        let kinds = config["bundle"]["fileAssociations"].as_array().into_iter().flatten();
+        let endings = kinds.filter_map(|kind| kind["ext"].as_array()).flatten();
+        endings
+            .filter_map(|ending| ending.as_str().map(str::to_owned))
+            .collect()
+    });
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| ENDINGS.iter().any(|known| known.eq_ignore_ascii_case(ending)))
+}
+
+/// The line that gives a downloaded file to the app.
+#[cfg(any(test, feature = "project-preview"))]
+pub(crate) fn encode_file(path: &Path) -> Option<String> {
+    let line = format!("{FILE_PREFIX}{}\n", serde_json::to_string(path.to_str()?).ok()?);
+    (line.len() <= MAX_FILE_LINE).then_some(line)
+}
+
+/// Websites run beside the program that sends this, so its word counts no more than that of a stranger.
+/// It can only name a file that lies in `downloads`, where the Browser saves.
+fn parse_file(line: &str, downloads: &Path) -> Option<PathBuf> {
+    if line.len() > MAX_FILE_LINE {
+        return None;
+    }
+    let json = line.strip_suffix('\n')?.strip_prefix(FILE_PREFIX)?;
+    let path = PathBuf::from(serde_json::from_str::<String>(json).ok()?);
+    let folder = path.parent().filter(|_| path.is_absolute())?;
+    let file = folder.join(path.file_name()?);
+    // No part of the way may be a link, and the file itself is an ordinary one.
+    let real = folder.canonicalize().ok()? == folder && file.symlink_metadata().ok()?.is_file();
+    let ours = downloads.canonicalize().ok()? == folder;
+    (real && ours && opens(&file)).then_some(file)
+}
+
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
 const STOP_ERROR: &str = "Browser is not responding. Wait and try again. Forcing it to close may lose unsaved writing.";
 const STAY: &str = "Browser stayed open. Nothing was closed.";
@@ -290,6 +332,8 @@ impl Session {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "XDG_DATA_DIRS",
+            // Names the Downloads folder. Both programs have to mean the same one.
+            "XDG_CONFIG_HOME",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
@@ -350,6 +394,13 @@ impl Session {
                     } else if line == "return-to-app\n" {
                         if let Some(handle) = &app {
                             crate::tray::show(handle);
+                        }
+                    } else if line.starts_with(FILE_PREFIX) {
+                        let folder = crate::browser::downloads_folder();
+                        let file = folder.and_then(|folder| parse_file(line, &folder));
+                        if let (Some(handle), Some(file)) = (&app, file) {
+                            crate::tray::show(handle);
+                            crate::hand_over(handle, vec![file]);
                         }
                     } else if line.starts_with("close:") && line.len() < 64 {
                         // Only heartbeats can be dropped while the native dialog is open.
@@ -1249,6 +1300,61 @@ mod tests {
         #[cfg(unix)]
         assert!(child.wait().unwrap().success());
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn only_an_ordinary_file_that_quirehut_opens_is_taken_from_the_browser() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap().join("Downloads");
+        std::fs::create_dir_all(folder.join("folder.pdf")).unwrap();
+        for name in ["ফাইল 1.PDF", "tool.sh", "tool.pdf.exe", "no ending"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        let take = |path: &Path| parse_file(&encode_file(path).unwrap(), &folder);
+        let good = folder.join("ফাইল 1.PDF");
+        assert_eq!(take(&good), Some(good.clone()));
+        for bad in [
+            "tool.sh",
+            "tool.pdf.exe",
+            "no ending",
+            "folder.pdf",
+            "gone.pdf",
+            "../Downloads/ফাইল 1.PDF",
+            "..",
+        ] {
+            assert_eq!(take(&folder.join(bad)), None, "{bad}");
+        }
+        assert_eq!(take(Path::new("Downloads/file.pdf")), None);
+        // Files that the Browser did not save there, beside the folder and below it.
+        std::fs::create_dir(folder.join("more")).unwrap();
+        for elsewhere in ["../letter.pdf", "more/letter.pdf"] {
+            std::fs::write(folder.join(elsewhere), "x").unwrap();
+            let path = folder.join(elsewhere).canonicalize().unwrap();
+            assert_eq!(take(&path), None, "{elsewhere}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&good, folder.join("link.pdf")).unwrap();
+            symlink(&folder, home.path().join("way")).unwrap();
+            assert_eq!(take(&folder.join("link.pdf")), None);
+            let way = home.path().canonicalize().unwrap().join("way");
+            assert_eq!(take(&way.join("ফাইল 1.PDF")), None);
+            // The folder itself may be a link to another disk. The Browser names the real place then.
+            assert_eq!(parse_file(&encode_file(&good).unwrap(), &way), Some(good.clone()));
+        }
+        assert_eq!(encode_file(&folder.join("a".repeat(MAX_FILE_LINE))), None);
+        let line = encode_file(&good).unwrap();
+        // Too long, cut off, and not a text.
+        let long = line.replace('\n', &format!("{}\n", " ".repeat(MAX_FILE_LINE)));
+        for bad in [
+            long.as_str(),
+            line.trim_end(),
+            "open-file:[\"/a.pdf\"]\n",
+            "open-file:\n",
+        ] {
+            assert_eq!(parse_file(bad, &folder), None);
+        }
     }
 
     #[test]

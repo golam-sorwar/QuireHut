@@ -4,14 +4,14 @@ let lastFind = '';
 function openFind() {
   if (byId('findButton').hidden) return;
   findBar.hidden = false;
-  findBar.parentElement.classList.add('finding');
+  // The compact line makes room first, or the field could not take the keyboard.
+  if (state.view?.compact) reportChrome();
   findText.focus();
   findText.select();
 }
 function closeFind(explicit = false) {
   if (findBar.hidden) return;
   findBar.hidden = true;
-  findBar.parentElement.classList.remove('finding');
   findText.value = lastFind = byId('findCount').textContent = '';
   findText.setCustomValidity('');
   if (explicit) {
@@ -65,6 +65,41 @@ for (const kbd of extraTools.querySelectorAll('kbd')) {
   const hint = item.dataset.action === 'resources' ? byId('resources').title : item.title || document.querySelector('[data-action="' + item.dataset.action + '"]')?.title;
   kbd.textContent = hint?.match(/\(([^)]+)\)$/)?.[1] ?? '';
 }
+// Every action of the bar and of More that works right now, by its own button, so that nothing is listed twice.
+function commands(others) {
+  const list = [];
+  const add = (text, run, icon, note = '', verb = '') => list.push({text, find:text + ' ' + (verb ? '' : 'command'), run, icon, note, verb});
+  const buttons = [...extraTools.querySelectorAll('button'), ...['back','forward','reload','stop','bookmark'].map(byId)];
+  for (const button of buttons) {
+    if (button.disabled || button.closest('[hidden]') || button.id === 'commandButton') continue;
+    // These shortcuts pick from the whole window. Search lists the specific tabs in this profile instead.
+    if (button.id === 'reopen' || (button.id === 'splitButton' && button.getAttribute('aria-pressed') !== 'true')) continue;
+    const text = button.getAttribute('aria-label') ?? Array.from(button.childNodes).filter(node => node.nodeName !== 'KBD').map(node => node.textContent).join('').trim();
+    add(text, () => button.click(), button.querySelector('use')?.getAttribute('href').slice(1) ?? (button.closest('#capture') ? 'camera' : 'command'),
+      button.querySelector('kbd')?.textContent || button.title.match(/\(([^)]+)\)$/)?.[1]);
+  }
+  const readers = state.readers ?? [];
+  const current = readers.find(reader => reader.current);
+  if (state.groups && readers.some(reader => reader.audible && !reader.muted)) add('Mute all tabs', () => send('mute-all'), 'silent');
+  if (canStandAside()) add(state.view.side ? 'Tabs at the top' : 'Tabs at the side', () => setView('side', !state.view.side), 'side');
+  const site = awakeSite(current);
+  if (site) {
+    const on = state.awake.sites.includes(site);
+    add(on ? 'Let this site sleep' : 'Keep this site awake', () => send((on ? 'awake-off:' : 'awake-on:') + site), 'moon');
+  }
+  if (current && canGroup(current)) add('New group with this tab', () => newGroup(current.id), 'group');
+  for (const reader of others) {
+    const name = tabText(reader);
+    if (!byId('splitButton').hidden && reader.loaded && state.active === 'Web') add('Split with ' + name, () => send('split-tab:' + reader.id), 'side', '', 'split');
+    if (canSleep(reader)) add('Put to sleep: ' + name, () => send('suspend-tab:' + reader.id), 'moon', '', 'put to sleep');
+  }
+  return list;
+}
+byId('commandButton').onclick = event => {
+  event.stopPropagation();
+  toggleCommandBar();
+};
+byId('compactButton').onclick = () => setView('compact', !state.view.compact);
 moreTools.onclick = () => popup === extraTools ? closePopup(true) : openPopup(extraTools, moreTools);
 byId('pinWriter').onclick = () => byId('writingButton').click();
 const settings = byId('settings');

@@ -69,6 +69,16 @@ fn reason(error: &NSError) -> Option<Failure> {
     })
 }
 
+/// Whether a person may open this link as a page of its own.
+pub(super) fn may_open(url: &Url) -> bool {
+    let visit = Visit {
+        main: true,
+        popup: false,
+        click: true,
+    };
+    matches!(url.scheme(), "https" | "http") && matches!(decide(url, visit), Verdict::Open | Verdict::Secure(_))
+}
+
 impl Page {
     /// An address from the application. WebKit asks about it once more in `judge`.
     pub(super) fn go(&self, url: &Url) {
@@ -121,6 +131,7 @@ impl Page {
         let this = self.ivars();
         if let Some(reason) = reason(error) {
             this.missed.set(true);
+            this.returns.take();
             let upgraded = this.upgrades.replace(0) > 0;
             let reason = if upgraded { Failure::NoSecureConnection } else { reason };
             self.send(Event::Failed {
@@ -136,9 +147,10 @@ impl Page {
     pub(super) fn judge(&self, action: &WKNavigationAction) -> WKNavigationActionPolicy {
         let this = self.ivars();
         // SAFETY: Plain values of objects that are alive.
-        let (url, frame, download, kind) = unsafe {
+        let (url, method, frame, download, kind) = unsafe {
             (
                 address(action.request().URL()),
+                action.request().HTTPMethod(),
                 action.targetFrame().map(|frame| frame.isMainFrame()),
                 action.shouldPerformDownload(),
                 action.navigationType(),
@@ -190,13 +202,31 @@ impl Page {
         );
         if let (true, Some(background), Verdict::Open | Verdict::Secure(_)) = (link, new_tab(action), &verdict) {
             if matches!(url.scheme(), "https" | "http") {
-                self.open_tab(&url, click, background);
+                self.open_tab(&url, click, background, false);
                 return WKNavigationActionPolicy::Cancel;
             }
         }
+        // A page that slept goes back to the address that was checked for it, and nowhere else.
+        let returns = this.returns.borrow().clone().filter(|_| main);
+        if returns.as_ref().is_some_and(|wanted| *wanted != url) && kind == WKNavigationType::BackForward {
+            this.returns.take();
+            let page = Weak::new(self);
+            later(0.0, move || {
+                if let (Some(page), Some(wanted)) = (page.load().filter(|page| !page.closed()), &returns) {
+                    page.go(wanted);
+                }
+            });
+            return WKNavigationActionPolicy::Cancel;
+        }
         match verdict {
             Verdict::Open => {
+                let sends = method.is_none_or(|method| method.to_string() != "GET");
+                this.sent.set(this.sent.get() || sends);
                 if main {
+                    let again = matches!(kind, WKNavigationType::BackForward | WKNavigationType::FormResubmitted);
+                    this.carried
+                        .set(sends || again && (returns.is_none() || this.worked.get()));
+                    this.view.ivars().since.set(false);
                     // A new start, and not the address that `upgrade` loads or a redirect after it.
                     if kind != WKNavigationType::Other {
                         this.upgrades.set(0);
@@ -289,18 +319,25 @@ impl Page {
             return None;
         }
         let view = Retained::into_super(page.ivars().view.clone());
-        self.hand_over(page, click, new_tab(action).unwrap_or(false), empty);
+        self.hand_over(page, click, new_tab(action).unwrap_or(false), false, empty);
         Some(view)
     }
 
-    fn open_tab(&self, url: &Url, by_click: bool, background: bool) {
+    /// A link of the menu, beside this page.
+    pub(super) fn open_beside(&self, url: &Url) {
+        if may_open(url) {
+            self.open_tab(url, true, false, true);
+        }
+    }
+
+    fn open_tab(&self, url: &Url, by_click: bool, background: bool, split: bool) {
         let this = self.ivars();
         let config = view::configuration(&this.shared, &this.store);
         if let Some(page) = self.sibling(&config, false) {
             // A pop-up shares the sheet of this page through its controller; a new tab has a controller of its own.
             page.darken(&self.darkened());
             page.load(url);
-            self.hand_over(page, by_click, background, false);
+            self.hand_over(page, by_click, background, split, false);
         }
     }
 
@@ -322,7 +359,7 @@ impl Page {
         Some(Page::new(&this.shared, config, seat))
     }
 
-    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool, empty: bool) {
+    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool, split: bool, empty: bool) {
         let view = page.id();
         self.ivars().shared.wait_for_adoption(page);
         self.send(Event::Popup {
@@ -330,6 +367,7 @@ impl Page {
             view,
             by_click,
             background,
+            split,
             empty,
         });
     }

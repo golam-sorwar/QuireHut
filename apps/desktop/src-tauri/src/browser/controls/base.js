@@ -1,5 +1,7 @@
 const byId = id => document.getElementById(id);
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+// Only there is the page seen through the toolbar. Linux cuts the toolbar to the shape of its menus.
+document.documentElement.classList.toggle('mac', mac);
 // Match the native menu. macOS keeps Command-Tab for switching apps.
 const shortcutModifier = key => mac && key !== 'Tab' ? 'metaKey' : 'ctrlKey';
 const modKey = mac ? '⌘' : 'Ctrl+';
@@ -21,6 +23,8 @@ for (const [selector, hint, key] of [
   ['#libraryButton', 'Bookmarks and history (' + modKey + historyKey + ')', 'Control+' + historyKey],
   ['#splitButton', 'Split view (' + shiftMod + 'S)', 'Control+Shift+S'],
   ['#resources', 'Find tabs and manage resources (' + shiftMod + 'A)', 'Control+Shift+A'],
+  ['#commandButton', 'Command bar (' + shiftMod + 'K)', 'Control+Shift+K'],
+  ['#compactButton', 'Compact view (' + shiftMod + 'D)', 'Control+Shift+D'],
 ]) {
   const node = document.querySelector(selector);
   if (node) {
@@ -73,7 +77,6 @@ function reportPanel() {
 }
 let watchedPanel = null;
 const panelSize = window.ResizeObserver && new ResizeObserver(() => reportPanel());
-window.addEventListener('resize', () => overlaid && reportPanel());
 function closePopup(restore = false) {
   if (!popup) return;
   const anchor = popupAnchor;
@@ -82,12 +85,8 @@ function closePopup(restore = false) {
     byId('quickFilter').value = '';
     for (const button of popup.querySelectorAll('button')) button.remove();
   }
-  if (popup === matches) {
-    complete.hidden = true;
-    complete.querySelector('span').textContent = '';
-    matches.replaceChildren(complete);
-    anchor.removeAttribute('aria-activedescendant');
-  }
+  if (popup === matches) suggestions.clear();
+  if (popup === commandBar) results.clear();
   if (anchor.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded','false');
   popup = popupAnchor = null;
   if (restore && anchor.isConnected) anchor.focus({preventScroll:true});
@@ -99,12 +98,27 @@ function positionPopup() {
   if (popup === matches) popup.style.width = box.width + 'px';
   // Over a page the window grows to its full size only after this popup opens.
   const limit = Math.max(window.innerHeight, document.querySelector('main').hidden ? 398 : 0) - 6;
-  const top = Math.max(4,Math.min(box.bottom + 4, limit - 120));
-  popup.style.top = top + 'px';
-  popup.style.maxHeight = Math.min(limit - top, popup === matches ? 236 : 640) + 'px';
+  const card = popup.classList.contains('card');
+  const beside = vertical() && !!popupAnchor.closest('#tabs');
+  const menu = popup === extraTools || popup === tabMenu;
+  const below = (card || popup === commandBar ? document.querySelector('header').getBoundingClientRect().bottom :
+    beside ? rect.top - 8 : box.bottom) + 4;
+  // A menu low in the window moves up instead of becoming a slit.
+  const room = limit - below >= 240 ? limit - below : popup === matches ? Math.max(120, limit - below) : limit - 4;
+  popup.style.maxHeight = Math.min(room, popup === matches ? 236 : card || menu ? limit : 640) + 'px';
+  popup.classList.remove('wide');
+  // What does not fit below each other stands in two columns. Very large text scrolls instead.
+  if (menu && popup.scrollHeight > popup.clientHeight) {
+    popup.classList.add('wide');
+    if (popup.scrollWidth > popup.clientWidth) popup.classList.remove('wide');
+  }
+  popup.style.top = Math.max(4, Math.min(below, limit - (popup === matches ? 120 : popup.offsetHeight))) + 'px';
+  const width = popup.offsetWidth;
+  const end = window.innerWidth - width - 6;
   // Menus of controls at the right end open towards the left.
   const right = popup !== matches && rect.left > window.innerWidth / 2;
-  popup.style.left = Math.max(5, Math.min(right ? box.right - popup.offsetWidth : box.left, window.innerWidth - popup.offsetWidth - 6)) + 'px';
+  popup.style.left = Math.max(5, Math.min(end, card ? end : popup === commandBar ? (window.innerWidth - width) / 2 :
+    beside ? rect.right + 8 : right ? box.right - width : box.left)) + 'px';
 }
 function openPopup(node, anchor) {
   if (popup && popup !== node) closePopup();
@@ -116,8 +130,10 @@ function openPopup(node, anchor) {
   positionPopup();
   if (node !== matches) {
     node.scrollTop = 0;
-    const first = node === allTabs ? quickFilter : node.querySelector('button:not([hidden]):not(:disabled)');
-    first?.focus({preventScroll:true});
+    const title = node.querySelector('h2');
+    if (title) title.tabIndex = -1;
+    (node.querySelector('input:not([type=checkbox]),button:not([hidden]):not(:disabled):not(.shut):not(.erases)') ?? title)
+?.focus({preventScroll:true});
   }
   syncOverlay();
 }
@@ -129,13 +145,14 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     event.preventDefault();
     closePopup(true);
-  } else if (['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+  } else if (['ArrowUp','ArrowDown','Home','End'].includes(event.key) ||
+      (['ArrowLeft','ArrowRight'].includes(event.key) && event.target.closest('.tints'))) {
     if (event.target === quickFilter && quickFilter.value && (event.key === 'Home' || event.key === 'End')) return;
     event.preventDefault();
     const items = Array.from(popup.querySelectorAll('button:not(:disabled)')).filter(node => !node.closest('[hidden]'));
     const index = items.indexOf(document.activeElement);
     const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
-      event.key === 'ArrowUp' ? Math.max(0, index) - 1 : index + 1;
+      ['ArrowUp','ArrowLeft'].includes(event.key) ? Math.max(0, index) - 1 : index + 1;
     items[(target + items.length) % items.length]?.focus();
   }
 });

@@ -24,6 +24,8 @@ pub(super) struct Links {
     events: EventLoopProxy<Action>,
     revision: Cell<u64>,
     press: Cell<Option<(u32, Instant)>>,
+    /// Opens a page beside this one.
+    beside: Box<dyn Fn(&Url)>,
 }
 
 fn new_tab(button: u32, mods: u32) -> bool {
@@ -31,12 +33,18 @@ fn new_tab(button: u32, mods: u32) -> bool {
 }
 
 impl Links {
-    pub fn install(view: &WebView, tab: u64, events: EventLoopProxy<Action>) -> Rc<Self> {
+    pub fn install(
+        view: &WebView,
+        tab: u64,
+        events: EventLoopProxy<Action>,
+        beside: impl Fn(&Url) + 'static,
+    ) -> Rc<Self> {
         let links = Rc::new(Self {
             tab,
             events,
             revision: Cell::new(0),
             press: Cell::new(None),
+            beside: Box::new(beside),
         });
         let source = links.clone();
         view.connect_button_press_event(move |_, event| {
@@ -78,15 +86,22 @@ impl Links {
         let Some(url) = hit.link_uri().and_then(|uri| link::destination(&uri)) else {
             return false;
         };
-        let item = gio::SimpleAction::new("open-link-tab", None);
-        let source = self.clone();
         let revision = self.revision.get();
-        item.connect_activate(move |_, _| {
-            if source.current(revision) {
-                source.propose(revision, url.clone());
-            }
-        });
-        menu.append(&ContextMenuItem::from_gaction(&item, "Open link in new tab", None));
+        let add = |name, label, open: Box<dyn Fn(&Self)>| {
+            let item = gio::SimpleAction::new(name, None);
+            let source = self.clone();
+            item.connect_activate(move |_, _| {
+                if source.current(revision) {
+                    open(&source);
+                }
+            });
+            menu.append(&ContextMenuItem::from_gaction(&item, label, None));
+        };
+        let other = url.clone();
+        let tab = Box::new(move |links: &Self| links.propose(revision, url.clone()));
+        add("open-link-tab", "Open link in new tab", tab);
+        let split = Box::new(move |links: &Self| (links.beside)(&other));
+        add("open-link-split", "Open link in split view", split);
         true
     }
 

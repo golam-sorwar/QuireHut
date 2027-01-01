@@ -33,6 +33,8 @@ const VIEW: &[Item] = &[
     ("Downloads", "j", false),
     ("Tabs and Resources", "a", true),
     ("Split View", "s", true),
+    ("Command Bar", "k", true),
+    ("Compact View", "d", true),
     ("Zoom In", "+", false),
     ("Zoom Out", "-", false),
     ("Actual Size", "0", false),

@@ -3,6 +3,7 @@
 //! WebRTC, switched off.
 mod content;
 mod downloads;
+mod export;
 mod leave;
 mod navigation;
 mod page;
@@ -17,7 +18,7 @@ use objc2::{
     class, msg_send,
     rc::{Retained, Weak},
     runtime::NSObject,
-    sel, ClassType, MainThreadMarker,
+    sel, ClassType, DefinedClass, MainThreadMarker,
 };
 use objc2_app_kit::NSView;
 use objc2_foundation::{
@@ -123,6 +124,7 @@ impl Engine for MacEngine {
             opened_by_page: false,
         };
         let page = Page::new(shared, &config, seat);
+        page.ivars().place.replace(spec.place);
         page.load(&spec.url);
         Ok(Box::new(MacView { page }))
     }
@@ -185,7 +187,8 @@ impl Shared {
     }
 }
 
-/// Runs something once, on the main thread, also while a menu or a print sheet is open.
+/// Runs something once, on the main thread, also while a menu or a print sheet is open. From another thread, give it
+/// only what may go to the main one.
 fn later(seconds: f64, run: impl FnOnce() + 'static) {
     let run = Cell::new(Some(run));
     let block = RcBlock::new(move |_: NonNull<NSTimer>| {
@@ -193,8 +196,8 @@ fn later(seconds: f64, run: impl FnOnce() + 'static) {
             run();
         }
     });
-    // SAFETY: The block never leaves the main thread, because the timer is on the run loop of the main thread. The
-    // name of the modes is a constant of the system.
+    // SAFETY: The block runs only on the main thread, because the timer is on the run loop of the main thread. Run
+    // loops take timers from any thread. The name of the modes is a constant of the system.
     unsafe {
         let timer = NSTimer::timerWithTimeInterval_repeats_block(seconds, false, &block);
         NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);

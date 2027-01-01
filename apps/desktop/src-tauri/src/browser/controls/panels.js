@@ -71,11 +71,16 @@ sessionName.onkeydown = event => {
     byId('saveSession').click();
   }
 };
+// The program refuses the same names.
+function unfitName(text) {
+  const name = text.trim();
+  return name.length > 80 || Array.from(name).length > 40 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u206f\ufeff]/.test(text);
+}
 byId('saveSession').onclick = () => {
   const reader = editableSession(sessionEditor.dataset.id);
   if (!reader) return;
   const label = sessionName.value.trim();
-  if (label.length > 80 || Array.from(label).length > 40 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u206f\ufeff]/.test(sessionName.value)) {
+  if (unfitName(sessionName.value)) {
     byId('sessionError').textContent = 'Use up to 40 characters without hidden controls.';
     sessionName.focus();
     return;
@@ -86,6 +91,10 @@ byId('saveSession').onclick = () => {
 const downloadButton = byId('downloadButton');
 const downloadPanel = byId('downloads');
 const downloadLabels = {receiving:'Downloading', verifying:'Checking', done:'Done', failed:'Failed', cancelled:'Cancelled'};
+// A file that has not begun, or a page that is being saved, has no size yet.
+const phaseWords = ({phase, bytes}) => phase === 'receiving' && !bytes ? 'Preparing' : downloadLabels[phase];
+// These words are also for a saved page, which has no link to choose again.
+const noLink = /^(This page|This file|Your Downloads folder) /;
 const downloadRows = new Map();
 // Downloads seen since this window opened. A new one opens the panel once.
 const seenDownloads = new Set();
@@ -132,10 +141,11 @@ function newDownloadRow(key) {
   const message = element('p');
   const tools = element('div',null,'tools');
   const action = element('button');
+  const open = element('button', 'Open in QuireHut');
   const dismiss = element('button', 'Dismiss');
-  tools.append(action, dismiss);
+  tools.append(open, action, dismiss);
   row.append(name,detail,progress,message,tools);
-  const parts = {row,name,origin,phase,size,progress,message,action,dismiss};
+  const parts = {row,name,origin,phase,size,progress,message,open,action,dismiss};
   downloadRows.set(key,parts);
   return parts;
 }
@@ -152,8 +162,8 @@ function renderDownloadButton(list) {
   downloadButton.hidden = !list.length;
   const current = state?.readers?.find(reader => reader.current);
   const latest = current?.downloads?.at(-1);
-  byId('pdfStatus').textContent = latest?.pdf && list.some(item => item.download === latest)
-    ? (latest.phase === 'done' ? 'PDF saved' : 'PDF · ' + downloadLabels[latest.phase]) : '';
+  byId('pdfStatus').textContent = (latest?.pdf || /\.pdf$/i.test(latest?.name)) && list.some(item => item.download === latest)
+    ? (latest.phase === 'done' ? 'PDF saved' : 'PDF · ' + phaseWords(latest)) : '';
   downloadButton.classList.toggle('running', active.length > 0);
   downloadButton.classList.toggle('failed', failed && !active.length);
   const meter = downloadButton.querySelector('.meter');
@@ -180,8 +190,9 @@ function renderDownloads() {
     const name = downloadName(download);
     ui.name.textContent = name;
     ui.origin.textContent = plain(download.origin).replace(/^https:\/\//, '') || 'Unknown site';
-    if (ui.phase.textContent !== downloadLabels[phase]) ui.phase.textContent = downloadLabels[phase];
-    ui.size.textContent = phase === 'cancelled' || phase === 'failed' ? '' :
+    const words = phaseWords(download);
+    if (ui.phase.textContent !== words) ui.phase.textContent = words;
+    ui.size.textContent = phase === 'cancelled' || phase === 'failed' || words === 'Preparing' ? '' :
       ' · ' + downloadSize(Number(bytes) || 0) + (phase === 'receiving' && total > 0 ? ' of ' + downloadSize(total) : '');
     ui.progress.hidden = phase !== 'receiving';
     ui.progress.setAttribute('aria-label','Download progress · ' + name);
@@ -189,15 +200,19 @@ function renderDownloads() {
       ui.progress.max = total;
       ui.progress.value = bytes;
     } else ui.progress.removeAttribute('value');
-    ui.message.textContent = [plain(download.message), phase === 'failed' ? 'Try the link on the page again.' : ''].filter(Boolean).join(' ');
+    ui.message.textContent = [plain(download.message), phase === 'failed' && !noLink.test(download.message) ? 'Try the link on the page again.' : ''].filter(Boolean).join(' ');
     ui.message.hidden = !ui.message.textContent;
     const done = phase === 'done';
+    ui.open.hidden = !done || !download.opens || !!ownerNotice;
+    ui.open.setAttribute('aria-label', 'Open in QuireHut · ' + name);
     ui.action.hidden = !running(download) && !done;
     ui.action.textContent = done ? 'Show in folder' : 'Cancel';
     ui.action.setAttribute('aria-label', ui.action.textContent + ' · ' + name);
     ui.dismiss.hidden = running(download);
     ui.dismiss.setAttribute('aria-label','Dismiss · ' + name);
     // A hidden control carries no command.
+    if (ui.open.hidden) delete ui.open.dataset.action;
+    else ui.open.dataset.action = 'open-download:' + key;
     if (ui.action.hidden) delete ui.action.dataset.action;
     else ui.action.dataset.action = (done ? 'show-download:' : 'cancel-download:') + key;
     if (ui.dismiss.hidden) delete ui.dismiss.dataset.action;
@@ -227,11 +242,6 @@ function renderDownloads() {
 function toggleDownloads() {
   if (popup === downloadPanel) return closePopup(true);
   openPopup(downloadPanel, downloadButton.hidden ? moreTools : downloadButton);
-  if (!downloadPanel.contains(document.activeElement)) {
-    const heading = byId('downloadHeading');
-    heading.tabIndex = -1;
-    heading.focus({preventScroll:true});
-  }
 }
 downloadButton.onclick = toggleDownloads;
 window.downloadChanged = ({id, downloads}) => {
@@ -254,8 +264,10 @@ window.updateResources = next => {
   if (!state || next.resources !== state.resources || next.active !== state.active) return;
   // A resource tick cannot move to a different page revision.
   if (state.studioSource && next.studioSource && state.studioSource !== next.studioSource) return;
-  const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
+  const list = ({readers, groups}) => JSON.stringify([readers, groups]);
+  const changed = list(next) !== list(state);
   state.readers = next.readers;
+  state.groups = next.groups;
   if (changed) {
     renderTabs(state);
     renderDownloads();
@@ -285,11 +297,12 @@ function renderSplit() {
   byId('splitBar').hidden = !visible;
   const names = visible ? [hostOf(current?.title) || 'Current tab', hostOf(other.title) || 'Other tab'] : [];
   if (state.splitLeft === state.split) names.reverse();
+  placeSplitLine(visible);
   const text = visible ? 'Split view: ' + names.join(' and ') : '';
   const status = byId('splitStatus');
   if (status.textContent === text) return;
   status.title = text;
-  if (visible) status.replaceChildren('Split view: ', element('span', names[0]), ' and ', element('span', names[1]));
+  if (visible) status.replaceChildren('Split view: ', hostName('span', names[0]), ' and ', hostName('span', names[1]));
   else status.replaceChildren();
 }
 function renderSiteTools(privateTab) {
@@ -333,6 +346,7 @@ window.ownerDisconnected = () => {
   byId('returnHint').textContent = '';
   if (settings.open) settingsSearch.oninput();
   if (state) renderArticle();
+  if (state) renderDownloads();
   window.writingDisconnected?.(ownerNotice);
   if (state) renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
   reportChrome();
@@ -606,7 +620,7 @@ function renderProfiles() {
   const who = profilePanel.querySelector('.who');
   who.classList.toggle('private', privateTab);
   showAvatar(who.querySelector('.avatar'), shown);
-  who.querySelector('h2').textContent = privateTab ? 'Private tab' : profileLabel(shown);
+  who.querySelector('h3').textContent = privateTab ? 'Private tab' : profileLabel(shown);
   who.querySelector('p').textContent = privateTab ? 'Cookies and site data go when you close your private tabs. Files you download stay.' :
     'Sign-ins and site data of this profile stay on this computer until you erase them.';
   // Rebuild only when the list changes, so the keyboard stays where it is.
@@ -697,7 +711,8 @@ function eraseRange() {
   const timed = !erasing.site && (mac || byId('eraseKind').value === 'cache');
   byId('eraseRange').hidden = !timed;
   if (!timed) byId('eraseTime').value = 'always';
-  byId('eraseSite').textContent = erasing.site ? 'All cookies, cache and storage for ' + erasing.site + ', including its subdomains, for all time.' :
+  const warning = mac ? '' : ' This can also sign you out of other sites in this profile.';
+  byId('eraseSite').textContent = erasing.site ? 'All cookies, cache and storage for ' + erasing.site + ', including its subdomains, for all time.' + warning :
     timed ? 'All websites in this profile.' : 'All time for all websites in this profile.';
 }
 byId('eraseKind').onchange = eraseRange;
@@ -738,6 +753,8 @@ byId('eraseData').onclick = () => {
   const {id, site} = erasing;
   const scope = [id, byId('eraseKind').value, byId('eraseTime').value, site ?? '*'];
   eraseDialog.close();
+  profileMessage = 'Erasing site data. Wait for this to finish before closing Browser.';
+  renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
   send('erase-profile:' + scope.join(':'));
 };
 window.eraseResult = ({id, worked, busy}) => {
@@ -745,7 +762,7 @@ window.eraseResult = ({id, worked, busy}) => {
   const name = entry ? profileLabel(entry) : 'this profile';
   profileMessage = worked ? 'Removed the selected data from ' + name + '.' :
     busy ? 'A download in ' + name + ' is still running. Stop it or let it finish, then erase the site data.' :
-    'Site data of ' + name + ' could not be erased. Try again.';
+    'Not everything in ' + name + ' could be erased. Try again.';
   renderProfiles();
   renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
   reportChrome();

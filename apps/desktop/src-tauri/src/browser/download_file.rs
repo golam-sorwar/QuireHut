@@ -182,6 +182,21 @@ impl Staging {
         self.cleanup = Cleanup::Receiving;
         Ok(uri.into())
     }
+    /// The file behind `uri`, for bytes that this program writes itself.
+    pub(super) fn create(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(fd_path(&self.directory).join(BODY))
+    }
+    /// How much is in it. A page that left nothing did not work out.
+    pub(super) fn written(&self) -> io::Result<u64> {
+        match fs::symlink_metadata(fd_path(&self.directory).join(BODY))?.len() {
+            0 => Err(ErrorKind::UnexpectedEof.into()),
+            size => Ok(size),
+        }
+    }
 
     pub(super) fn verify(
         mut self,

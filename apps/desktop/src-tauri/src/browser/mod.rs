@@ -6,6 +6,7 @@ mod article;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod attachments;
 mod backend;
+mod choices;
 pub(crate) use backend::available;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod download_file;
@@ -15,6 +16,7 @@ mod download_item;
 mod downloads;
 mod draft;
 mod editor;
+mod groups;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod keys_gtk;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
@@ -48,6 +50,8 @@ mod tabs;
 mod window;
 use actions::{listen, Action};
 use navigation::{Navigation, Request};
+#[cfg(feature = "project-preview")]
+use profiles::DataRequest;
 use tabs::{Page, Tabs};
 use tao::{
     dpi::LogicalSize,
@@ -99,6 +103,14 @@ fn close_reply(id: u64, state: &str) {
     let _ = writeln!(std::io::stdout().lock(), "close:{id}:{state}");
 }
 
+/// Where the files of websites go. A build that opens no websites has no such place.
+pub(crate) fn downloads_folder() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "project-preview")]
+    return download_item::folder();
+    #[cfg(not(feature = "project-preview"))]
+    None
+}
+
 /// Each connection of a website takes two open files in the guard. Some systems start a program with only 256.
 #[cfg(all(unix, feature = "project-preview"))]
 fn allow_open_files() {
@@ -110,6 +122,36 @@ fn allow_open_files() {
             limit.rlim_cur = WANTED.min(limit.rlim_max);
             libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
         }
+    }
+}
+
+/// The event loop of GTK sleeps until something happens and does not look at the clock. This wakes it once, at the
+/// time it waits for.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Alarm(Option<(std::time::Instant, gtk::glib::Source)>);
+
+#[cfg(target_os = "linux")]
+impl Alarm {
+    fn set(&mut self, flow: ControlFlow) {
+        let next = match flow {
+            ControlFlow::WaitUntil(at) => Some(at),
+            _ => None,
+        };
+        if self.0.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        if let Some((_, old)) = self.0.take() {
+            old.destroy();
+        }
+        self.0 = next.map(|at| {
+            // GTK counts whole milliseconds. Waking too early would leave nobody to wake it again.
+            let left = at.saturating_duration_since(std::time::Instant::now()) + std::time::Duration::from_millis(1);
+            let priority = gtk::glib::Priority::DEFAULT;
+            let timer = gtk::glib::timeout_source_new(left, None, priority, || gtk::glib::ControlFlow::Break);
+            timer.attach(None);
+            (at, timer)
+        });
     }
 }
 
@@ -135,6 +177,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut _quit = None;
     let mut tabs = Tabs::default();
     tabs.load_resources(root.as_deref());
+    tabs.choices = choices::Choices::new(root.clone());
+    let mut kept = groups::Kept::new(root.clone());
     let mut site_prefs = site_prefs::SitePrefs::new(root.clone());
     let mut session_store = session::SessionStore::new(root.clone(), tabs.reopens());
     let mut studio_notice: Option<&'static str> = None;
@@ -146,12 +190,18 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut prepared_revision = None;
     let mut prompt = 0_u64;
     let mut appearance = (ff_broker::Theme::System, ff_broker::Motion::System);
+    #[cfg(feature = "project-preview")]
+    {
+        tabs.readers.first = host.profile_id(None);
+    }
     host.layout(&toolbar, &tabs)?;
     listen(events.create_proxy())?;
     let mut started = false;
     let mut pending: Option<Action> = None;
     #[cfg(feature = "project-preview")]
     let mut quitting: Option<quit::Round> = None;
+    #[cfg(feature = "project-preview")]
+    let mut exit_after_erase = false;
     // The last question of a page whether it may be left, by tab and number.
     #[cfg(feature = "project-preview")]
     let mut parting: Option<(u64, u64)> = None;
@@ -164,9 +214,28 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     #[cfg(feature = "project-preview")]
     let mut profile_notice = None;
     let mut editor = editor::Editor::default();
+    #[cfg(target_os = "linux")]
+    let mut alarm = Alarm::default();
+    #[cfg(feature = "project-preview")]
+    let site_found = |id, name: String, site: Option<String>| {
+        let result = serde_json::json!({"id":profile_id::spell(id),"name":name,"site":site});
+        let _ = toolbar.evaluate_script(&format!("window.siteFound?.({result})"));
+    };
+    #[cfg(feature = "project-preview")]
+    let erase_result = |id, worked: bool, busy: bool| {
+        let result = serde_json::json!({"id":profile_id::spell(id),"worked":worked,"busy":busy});
+        let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
+    };
     // Return so that the views are dropped before the host and its profile directory.
     events.run_return(|event, _, flow| {
+        if matches!(event, Event::UserEvent(_)) {
+            tabs.settle(std::time::Instant::now());
+        }
         *flow = tabs.wait_flow();
+        #[cfg(target_os = "linux")]
+        if matches!(event, Event::RedrawEventsCleared) {
+            alarm.set(*flow);
+        }
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
         let pane_click = matches!(&event, Event::UserEvent(Action::Pane(_)));
         // The owner must commit the same close request after saving settings.
@@ -229,7 +298,32 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if !started { *flow = ControlFlow::Exit; return; }
                 if pending.is_some() { return; }
                 tabs.dialog = false;
+                #[cfg(feature = "project-preview")]
+                if host.erasing() {
+                    exit_after_erase = true;
+                    return;
+                }
                 Action::Exit
+            }
+            // A prepared close can still be cancelled. Release the profile even while edits are frozen.
+            #[cfg(feature = "project-preview")]
+            Event::UserEvent(Action::Erased(ticket, worked)) => {
+                if let Some(id) = host.finish_data(ticket, DataRequest::Erase) {
+                    erase_result(id, worked, false);
+                    if !worked { exit_after_erase = false; }
+                    if exit_after_erase && !host.erasing() {
+                        exit_after_erase = false;
+                        let _ = proxy.send_event(Action::Exit);
+                    }
+                }
+                return;
+            }
+            #[cfg(feature = "project-preview")]
+            Event::UserEvent(Action::SiteFound(ticket, name, site)) => {
+                if let Some(id) = host.finish_data(ticket, DataRequest::Find) {
+                    site_found(id, name, site);
+                }
+                return;
             }
             _ if prepared_revision.is_some() => return,
             Event::UserEvent(Action::RecoveryOff(id)) => {
@@ -296,9 +390,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             #[cfg(feature = "project-preview")]
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if quitting.is_some() => Action::Exit,
-            Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
+            Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => match tabs.next_to_close(std::time::Instant::now()) {
+                Some(id) => Action::Reader(readers::Command::Tab("close-tab", id)),
+                None => Action::ResourceTick,
+            },
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
             Event::UserEvent(Action::Parting(id, asked)) => {
+                if !asked { tabs.stop_closing(); }
                 if let Some(round) = quitting.as_mut().filter(|round| round.asks(id)) {
                     if asked {
                         round.shown(id);
@@ -460,6 +558,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Answer(id, question, answer)) => {
                 let stays = matches!(answer, web_engine::Answer::No) && parting == Some((id, question));
+                if stays { tabs.stop_closing(); }
                 if stays && quitting.as_ref().is_some_and(|round| round.asks(id)) {
                     quitting = None;
                     stay(&mut tabs, &mut owner_close);
@@ -521,13 +620,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || tabs.resources
                 {
                     if visible {
-                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing,"failed":status.failure.is_some()});
+                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing,"failed":status.failure.is_some(),"groups":tabs.readers.describe_groups()});
                         let _ = toolbar.evaluate_script(&format!("window.updateTab?.({update})"));
                     }
                     return;
                 }
                 host.window.set_title(&tabs.title(false));
-                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"failed":status.failure.is_some(),"nav":nav.snapshot(&tabs),"zoom":tabs.readers.active().zoom,"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
+                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"failed":status.failure.is_some(),"nav":nav.snapshot(&tabs),"zoom":tabs.readers.active().zoom,"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private()),"awake":tabs.choices.awake_sites(status.url.as_ref(), tabs.private()),"groups":tabs.readers.describe_groups()});
                 if connected {
                     tabs.studio_snapshot(&mut update);
                 }
@@ -584,6 +683,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let _ = host.layout(&toolbar, &tabs);
                 return;
             }
+            Event::UserEvent(Action::ChromeSide(width)) => {
+                host.side.set(width);
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
+            Event::UserEvent(Action::SplitRatio(part)) => {
+                host.ratio.set(part);
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
             Event::UserEvent(Action::Edited(role, dirty)) => {
                 if tabs.view(role).is_some() {
                     tabs.dirty[role as usize] = dirty;
@@ -600,6 +709,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if let Some(id) = owner_close.take() { close_reply(id, "stay"); }
                 pending = None;
                 tabs.dialog = false;
+                tabs.stop_closing();
                 // A page that already agreed to close is asked again the next time.
                 #[cfg(feature = "project-preview")]
                 tabs.stay();
@@ -655,8 +765,17 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             {
                 return;
             }
+            if matches!(action, Action::Exit) {
+                tabs.stop_closing();
+            }
             #[cfg(feature = "project-preview")]
             if matches!(action, Action::Exit) {
+                // WebKit may still be finding the records. Exiting now would cancel their removal.
+                if host.erasing() {
+                    quitting = None;
+                    stay(&mut tabs, &mut owner_close);
+                    return;
+                }
                 let now = std::time::Instant::now();
                 match quitting.get_or_insert_with(|| quit::Round::new(&tabs)).step(&tabs, now) {
                     quit::Quit::Waits => {
@@ -687,13 +806,20 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             if let Some(mode) = mode {
                 #[cfg(feature = "project-preview")]
                 {
+                    // A tab question must not take over the window's pending close prompt.
+                    if quitting.is_some() && !matches!(action, Action::Exit) { return; }
                     given_up = mode == "site";
                 }
                 let session = match &action {
-                    Action::Reader(readers::Command::Tab("reset-tab", id)) => {
+                    Action::Reader(readers::Command::Tab("suspend-tab" | "reset-tab", id)) => {
                         let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == *id) else { return };
                         let Some(project) = &tab.project else { return };
-                        format!("Session {id} · {}", project.origin())
+                        if mode == "sleep" {
+                            if !tab.can_sleep(tabs.readers.active().id, tabs.readers.split) { return; }
+                            project.origin()
+                        } else {
+                            format!("Session {id} · {}", project.origin())
+                        }
                     }
                     _ => String::new(),
                 };
@@ -706,7 +832,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                         .evaluate_script(&format!(
                             "window.checkDraft('{mode}', {}, '{prompt}', {})",
                             serde_json::json!(session),
-                            owner_close.is_some()
+                            owner_close.is_some() && matches!(action, Action::Exit)
                         ))
                         .is_err()
                 {
@@ -755,13 +881,24 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         if reset_editor {
             editor.reset(&toolbar);
         }
+        // The tabs of a kept group close one by one. What was said about them stays until the person goes on.
+        let closes = matches!(action, Action::Reader(readers::Command::Tab("close-tab", _)));
+        if matches!(action, Action::Navigate(_) | Action::Reader(_)) && !closes {
+            kept.note = None;
+        }
         let interrupts = match &action {
             Action::Reader(readers::Command::Tab(op, id)) => {
                 matches!(*op, "select-tab" | "wake-tab" | "duplicate-tab")
                     || (matches!(*op, "close-tab" | "reset-tab") && tabs.in_reader() && tabs.readers.active().id == *id)
             }
             Action::Close(p) => tabs.selected == Some(*p),
-            Action::Reader(readers::Command::Resources(_) | readers::Command::Label(..)) => false,
+            Action::Reader(readers::Command::Group(command)) => matches!(command, groups::Command::Open(_)),
+            Action::Reader(
+                readers::Command::Resources(_)
+                | readers::Command::Label(..)
+                | readers::Command::Choice(_)
+                | readers::Command::MuteAll,
+            ) => false,
             Action::Reader(_) | Action::Open(_) | Action::Resources | Action::Reload => true,
             _ => false,
         };
@@ -772,8 +909,14 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             nav.cancel();
         }
         match action {
-            Action::ResourceTick => studio_notice = tabs.expire(std::time::Instant::now()),
+            Action::ResourceTick => {
+                let now = std::time::Instant::now();
+                studio_notice = tabs.expire(now);
+                tabs.rest(now);
+            }
             Action::Memory(value) => tabs.accept_memory(value),
+            #[cfg(feature = "project-preview")]
+            Action::Move(project::Movement::Export(_)) if !tabs.can_export() => return,
             Action::Move(step) => {
                 if tabs.selected == Some(Page::Web) {
                     if let Some(project) = &tabs.readers.active().project {
@@ -809,42 +952,48 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     return;
                 }
                 let Some(name) = tab.url().and_then(|url| url.domain().map(str::to_owned)) else { return };
+                let Ok((ticket, session)) = host.begin_data(id, DataRequest::Find) else {
+                    site_found(id, name, None);
+                    return;
+                };
                 let channel = proxy.clone();
-                host.site_data(id, name.clone(), Box::new(move |site| {
-                    let _ = channel.send_event(Action::SiteFound(id, name, site));
+                backend::active().site_data(session, &host.data, name.clone(), Box::new(move |site| {
+                    let _ = channel.send_event(Action::SiteFound(ticket, name, site));
                 }));
             }
             #[cfg(feature = "project-preview")]
-            Action::SiteFound(id, name, site) => {
-                let result = serde_json::json!({"id":profile_id::spell(id),"name":name,"site":site});
-                let _ = toolbar.evaluate_script(&format!("window.siteFound?.({result})"));
-            }
+            Action::SiteFound(..) | Action::Erased(..) => return,
             #[cfg(feature = "project-preview")]
             Action::EraseProfile(id, _) if tabs.downloads_into(id, host.first_profile(id)) => {
-                let result = serde_json::json!({"id":profile_id::spell(id),"worked":false,"busy":true});
-                let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
+                erase_result(id, false, true);
             }
             #[cfg(feature = "project-preview")]
             Action::EraseProfile(id, scope) => {
+                let Ok((ticket, session)) = host.begin_data(id, DataRequest::Erase) else {
+                    erase_result(id, false, false);
+                    return;
+                };
                 tabs.sleep_profile(id, host.first_profile(id));
+                // Everything that the profile keeps goes, and so do its closed tabs.
+                let mut complete = true;
+                if scope.whole_profile() {
+                    tabs.readers.forget_profile(id);
+                    // Why groups stay is still there when the result comes.
+                    kept.note = kept.erase(id).err().map(String::from);
+                    complete = kept.note.is_none();
+                }
                 let channel = proxy.clone();
-                host.erase_profile(id, scope, Box::new(move |worked| {
-                    let _ = channel.send_event(Action::Erased(id, worked));
+                backend::active().erase(session, &host.data, scope, Box::new(move |worked| {
+                    let _ = channel.send_event(Action::Erased(ticket, worked && complete));
                 }));
             }
             #[cfg(feature = "project-preview")]
-            Action::Erased(id, worked) => {
-                let result = serde_json::json!({"id":profile_id::spell(id),"worked":worked});
-                let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
-                // Reopening a page here could immediately put its cookies back.
-            }
-            #[cfg(feature = "project-preview")]
-            Action::Engine(web_engine::Event::Popup { opener, view, background, .. }) => {
+            Action::Engine(web_engine::Event::Popup { opener, view, background, split, .. }) => {
                 nav.cancel();
-                if !tabs.adopt(opener.0, view.0, background) {
+                if !tabs.adopt(opener.0, view.0, background, split) {
                     return;
                 }
-                to_page = !background;
+                to_page = !background && !split;
             }
             #[cfg(feature = "project-preview")]
             Action::Engine(_) | Action::Answer(..) => return,
@@ -890,6 +1039,20 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::Reader(readers::Command::DismissSession) => {
                 if !tabs.private() {
                     session_store.dismiss();
+                }
+            }
+            Action::Reader(readers::Command::Group(command)) => {
+                // The file names the profile, so the list of profiles has to be there first.
+                #[cfg(feature = "project-preview")]
+                if matches!(command, groups::Command::Keep(_)) && !tabs.private() {
+                    library_notice = host.keep_profiles().err();
+                }
+                if library_notice.is_none() {
+                    match tabs.group(command, &mut kept) {
+                        Ok(Some(url)) => nav.revisit(url, &mut tabs),
+                        Ok(None) => {}
+                        Err(why) => library_notice = Some(why),
+                    }
                 }
             }
             Action::Reader(cmd) => {
@@ -1000,6 +1163,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::ResetSitePrefs(host) => {
+                tabs.choose(&choices::Choice::Awake(host.clone(), false));
                 if !tabs.private() && site_prefs.clear_host(&host).is_ok() {
                     #[cfg(feature = "project-preview")]
                     for tab in tabs.readers.slots.iter_mut().filter(|t| t.zooms_with(&host)) {
@@ -1008,6 +1172,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::ClearSitePrefs => {
+                tabs.choose(&choices::Choice::ForgetAwake);
                 if !tabs.private() && site_prefs.clear_all().is_ok() {
                     #[cfg(feature = "project-preview")]
                     for tab in &mut tabs.readers.slots {
@@ -1076,7 +1241,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            Action::ChromeHeight(_) | Action::Overlay(_) | Action::Panel(_) | Action::ReturnToApp | Action::Edited(..) | Action::Ready | Action::Exit
+            Action::ChromeHeight(_) | Action::ChromeSide(_) | Action::SplitRatio(_) | Action::Overlay(_) | Action::Panel(_) | Action::ReturnToApp | Action::Edited(..) | Action::Ready | Action::Exit
             | Action::KeepDraft(_) | Action::DiscardDraft(..) | Action::AskingDraft(_)
             | Action::RecoveryOn | Action::RecoveryOff(_) | Action::Prepare(_) | Action::ReviewClose(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
@@ -1094,6 +1259,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             project.enable_writing(editor.enabled && !tabs.private() && editor.target.is_none() && !tabs.dialog);
         }
         tabs.update_resources(&proxy);
+        tabs.settle(std::time::Instant::now());
         *flow = tabs.wait_flow();
         if !resource_update && host.layout(&toolbar, &tabs).is_err() {
             *flow = ControlFlow::Exit;
@@ -1126,6 +1292,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             session_store.save(&tabs);
         }
         snapshot["sitePrefs"] = site_prefs.snapshot_for(active_web_url.as_ref(), tabs.private());
+        tabs.choices.describe(active_web_url.as_ref(), tabs.private(), &mut snapshot);
+        snapshot["canSleep"] = (choices::CAN_SLEEP && live_problem.is_none()).into();
+        snapshot["splitRatio"] = host.ratio.get().into();
+        snapshot["keptGroups"] = kept.describe(&tabs);
         snapshot["session"] = session_store.snapshot(tabs.private());
         snapshot["split"] = tabs.readers.split_tab().map(|t| t.id.to_string()).into();
         snapshot["splitLeft"] = tabs.readers.panes().map(|(left, _)| left.id.to_string()).into();
@@ -1145,10 +1315,11 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
         }
-        if let Some(note) = session_store.take_notice() {
+        // The drawing that follows the first one would clear it.
+        if let Some(note) = started.then(|| session_store.take_notice()).flatten() {
             snapshot["sessionNotice"] = note.into();
         }
-        if let Some(note) = library_notice {
+        if let Some(note) = library_notice.map(String::from).or_else(|| kept.note.clone()) {
             snapshot["libraryNotice"] = note.into();
         }
         if resource_update {
@@ -1173,7 +1344,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             let profile = host.profile_id(active.profile);
             #[cfg(not(feature = "project-preview"))]
             let profile = active.profile;
-            library.select(profile);
+            // A long history takes a moment to read. The window can be typed in before that.
+            if started {
+                library.select(profile);
+            }
             let mut view = library.snapshot(active.url().filter(|_| tabs.selected == Some(Page::Web)).as_ref());
             if tabs.library_open {
                 view["history"] = library.full_history();
@@ -1209,6 +1383,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 _quit = Some(menu::catch_quit(proxy.clone()));
             }
             println!("ready");
+            // Draws once more, now with the history.
+            let _ = proxy.send_event(Action::Ready);
             if let Some(id) = owner_close {
                 let _ = proxy.send_event(Action::ReviewClose(id));
             }

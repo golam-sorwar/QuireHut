@@ -26,6 +26,7 @@ const DUPLICATE: &str = "There is already a profile with this name.";
 const FULL: &str = "You have reached the limit of 8 profiles.";
 const CLOSED: &str = "This profile is no longer open. Open a new tab.";
 const NO_GUARD: &str = "The protected connection for this profile could not start. Try again.";
+const ERASING: &str = "Site data is being erased from this profile. Try again when it finishes.";
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -71,7 +72,25 @@ mod hex {
 /// What the tabs of one profile share. The guard ends with the last tab that holds this.
 pub(super) struct Session {
     pub(super) profile: Profile,
+    /// Cookies without an end date live in here and go with it, so it has to outlast a page that sleeps.
+    #[cfg(target_os = "linux")]
+    pub(super) context: std::cell::RefCell<Option<webkit2gtk::WebContext>>,
+    /// WebKit can reuse an HTTP password even after it has removed the site's cookies and storage.
+    #[cfg(target_os = "linux")]
+    pub(super) http_auth: std::cell::RefCell<Option<std::collections::HashSet<String>>>,
     pub(super) proxy: PublicProxy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DataRequest {
+    Find,
+    Erase,
+}
+
+struct Pending {
+    profile: Id,
+    request: DataRequest,
+    ticket: Id,
 }
 
 pub(super) struct Profiles {
@@ -79,7 +98,12 @@ pub(super) struct Profiles {
     /// The file as it was read or written last.
     saved: Option<Vec<u8>>,
     list: Vec<Entry>,
+    /// At most one request per profile. A late answer names the request, not just the profile.
+    pending: Vec<Pending>,
+    serial: u128,
     open: Vec<Weak<Session>>,
+    /// The kept profiles that a tab still has, even when all its tabs sleep.
+    held: Vec<Rc<Session>>,
     private: u64,
 }
 
@@ -102,7 +126,10 @@ impl Profiles {
             root,
             saved,
             list,
+            pending: Vec::new(),
+            serial: 0,
             open: Vec::new(),
+            held: Vec::new(),
             private: 0,
         }
     }
@@ -145,8 +172,41 @@ impl Profiles {
         Ok(())
     }
 
+    /// A new request replaces an earlier lookup, but nothing can interrupt an erasure.
+    pub(super) fn begin_data(&mut self, profile: Id, request: DataRequest) -> Result<(Id, Rc<Session>)> {
+        let session = self.enter(Profile::Kept(profile))?;
+        self.pending.retain(|p| p.profile != profile);
+        self.serial += 1;
+        let ticket = self.serial.to_be_bytes();
+        self.pending.push(Pending {
+            profile,
+            request,
+            ticket,
+        });
+        Ok((ticket, session))
+    }
+
+    pub(super) fn finish_data(&mut self, ticket: Id, request: DataRequest) -> Option<Id> {
+        let at = self
+            .pending
+            .iter()
+            .position(|p| p.ticket == ticket && p.request == request)?;
+        Some(self.pending.swap_remove(at).profile)
+    }
+
+    pub(super) fn erasing(&self) -> bool {
+        self.pending.iter().any(|p| p.request == DataRequest::Erase)
+    }
+
     /// For a new tab of this profile. Keep the answer as long as the tab exists.
     pub(super) fn enter(&mut self, profile: Profile) -> Result<Rc<Session>> {
+        if self
+            .pending
+            .iter()
+            .any(|p| p.request == DataRequest::Erase && profile == Profile::Kept(p.profile))
+        {
+            return Err(ERASING);
+        }
         if let Some(session) = self
             .open
             .iter()
@@ -172,9 +232,21 @@ impl Profiles {
         self.start(Profile::Private(self.private))
     }
 
+    /// Keeps the open profiles that a tab needs, and lets go of the others. Private ends with its last page.
+    pub(super) fn hold(&mut self, needed: impl Fn(Id) -> bool) {
+        let open = self.open.iter().filter_map(Weak::upgrade);
+        self.held = open
+            .filter(|session| matches!(session.profile, Profile::Kept(id) if needed(id)))
+            .collect();
+    }
+
     fn start(&mut self, profile: Profile) -> Result<Rc<Session>> {
         let session = Rc::new(Session {
             profile,
+            #[cfg(target_os = "linux")]
+            context: Default::default(),
+            #[cfg(target_os = "linux")]
+            http_auth: std::cell::RefCell::new(Some(Default::default())),
             proxy: PublicProxy::start().map_err(|_| NO_GUARD)?,
         });
         self.open.retain(|s| s.strong_count() > 0);
@@ -236,4 +308,58 @@ fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         return Err(UNAVAILABLE);
     }
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erasing_a_profile_blocks_only_its_own_sessions_until_the_matching_reply() {
+        use DataRequest::{Erase, Find};
+
+        let home = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::new(Some(home.path().canonicalize().unwrap().join("browser")));
+        let personal = profiles.list()[0].id;
+        let work = profiles.add("Work", Colour::Green).unwrap();
+        let (lookup, page) = profiles.begin_data(work, Find).unwrap();
+        assert!(!profiles.erasing());
+        let (first, store) = profiles.begin_data(work, Erase).unwrap();
+        assert!(Rc::ptr_eq(&page, &store));
+        assert_eq!(profiles.enter(Profile::Kept(work)).err(), Some(ERASING));
+        assert_eq!(profiles.begin_data(work, Erase).err(), Some(ERASING));
+        assert_eq!(profiles.begin_data(work, Find).err(), Some(ERASING));
+        assert_eq!(profiles.finish_data(lookup, Find), None);
+        assert!(profiles.enter(Profile::Kept(personal)).is_ok());
+        assert!(profiles.enter_private().is_ok());
+
+        assert_eq!(profiles.finish_data(first, Erase), Some(work));
+        let (second, _) = profiles.begin_data(work, Erase).unwrap();
+        drop((page, store));
+        assert_eq!(profiles.finish_data(first, Erase), None);
+        assert!(profiles.erasing());
+        assert_eq!(profiles.enter(Profile::Kept(work)).err(), Some(ERASING));
+        assert_eq!(profiles.finish_data(second, Erase), Some(work));
+        assert!(!profiles.erasing());
+        assert!(profiles.enter(Profile::Kept(work)).is_ok());
+    }
+
+    #[test]
+    fn a_kept_profile_stays_open_as_long_as_a_tab_has_it_and_private_does_not() {
+        let home = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::new(Some(home.path().canonicalize().unwrap().join("browser")));
+        let id = profiles.list()[0].id;
+        let page = profiles.enter(Profile::Kept(id)).unwrap();
+        let private = profiles.enter_private().unwrap();
+        let (kept, secret) = (Rc::downgrade(&page), Rc::downgrade(&private));
+        profiles.hold(|needed| needed == id);
+        drop((page, private));
+        assert!(secret.upgrade().is_none());
+        // The page sleeps and wakes in the same session.
+        let woken = profiles.enter(Profile::Kept(id)).unwrap();
+        assert!(Rc::ptr_eq(&woken, &kept.upgrade().unwrap()));
+        drop(woken);
+        profiles.hold(|_| false);
+        assert!(kept.upgrade().is_none(), "the last tab is closed");
+    }
 }

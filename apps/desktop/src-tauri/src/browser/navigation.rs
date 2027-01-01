@@ -184,7 +184,15 @@ impl Navigation {
                 tabs.label(id, name);
                 None
             }
-            Command::Reopen => tabs.reopen(),
+            Command::Reopen(number) => tabs.reopen(number),
+            Command::MuteAll => {
+                tabs.readers.mute_all();
+                None
+            }
+            Command::Choice(choice) => {
+                tabs.choose(&choice);
+                None
+            }
             Command::Tab("duplicate-tab", id) => {
                 let route = tabs.tab("duplicate-tab", id);
                 if route.is_none() {
@@ -227,7 +235,7 @@ impl Navigation {
                 tabs.readers.close_split();
                 None
             }
-            Command::RestoreSession | Command::DismissSession => None,
+            Command::RestoreSession | Command::DismissSession | Command::Group(_) => None,
             _ if tabs.readers.active().private || tabs.readers.active().local_project() => return Ok(()),
             Command::Library => {
                 tabs.resources = false;
@@ -563,13 +571,19 @@ impl Navigation {
 
 /// Opens an address in the current tab, which has no page yet.
 fn open(tabs: &mut Tabs<WebView>, host: &super::Host, url: &Url, proxy: &EventLoopProxy<Action>) -> super::Result<()> {
-    let id = tabs.readers.active().id;
-    let project = Project::open(host, url, proxy.clone(), id, tabs.membership())?;
+    let tab = tabs.readers.active();
+    let (id, place) = (tab.id, tab.place_of(url));
+    let project = Project::open(host, url, proxy.clone(), id, tabs.membership(), place)?;
     let tab = tabs.readers.active_mut();
     if tab.zoom != 100 {
         project.zoom(f64::from(tab.zoom) / 100.);
     }
+    if tab.muted {
+        project.mute(true);
+    }
     tab.show(project);
+    // A local project is never in a group.
+    tabs.readers.tidy();
     Ok(())
 }
 

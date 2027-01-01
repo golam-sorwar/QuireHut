@@ -54,15 +54,59 @@ function startLinks(id, visible, kind, entries) {
   section.hidden = !visible || !entries?.length;
   if (section.hidden) return;
   // A short shelf, with the full collection always in Library. No favicon fetches.
-  for (const {id, url} of entries.slice(0, section === links ? 12 : 4)) {
+  for (const {id, url} of entries.slice(0, section === links ? 12 : kind === 'bookmark' ? 8 : 4)) {
     const label = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
     const visit = control('visit-' + kind + ':' + id, 'Open ' + url, kind === 'bookmark' ? 'star' : 'restore', label);
+    const tile = kind === 'bookmark' && siteTile(hostOf(url));
+    if (tile) {
+      const letter = element('span', null, 'tile');
+      letter.setAttribute('aria-hidden', 'true');
+      showTile(letter, tile);
+      visit.querySelector('svg').replaceWith(letter);
+    }
     visit.dir = 'ltr';
     if (kind === 'bookmark') bookmarkActions(visit, {id,url});
     links.append(visit);
   }
 }
-function renderStart(next, visible) {
+// Kept groups come back asleep, and the last closed tabs one by one. Nothing here asks the internet for a picture.
+function startPlaces(id, entries) {
+  const section = byId(id);
+  const links = section.querySelector('.links');
+  const focused = Array.from(links.children).findIndex(entry => entry.contains(document.activeElement));
+  section.hidden = !entries.length;
+  links.replaceChildren(...entries);
+  if (focused < 0) return;
+  const near = entries[Math.min(focused, entries.length - 1)];
+  if (near) (near.querySelector('button') ?? near).focus({preventScroll:true});
+  else if (!pageInFront()) focusAddress();
+}
+function keptGroup(group) {
+  const label = groupLabel(group);
+  const card = control('group-open:' + group.id, 'Open group ' + label + ', ' + tabCount(group.count), null, label, 'kept');
+  card.dataset.tint = group.colour;
+  card.querySelector('span').dir = 'auto';
+  const sites = element('small', group.sites?.join(', ') || tabCount(group.count));
+  sites.dir = 'ltr';
+  card.append(sites);
+  // Forgetting takes two steps, because nothing brings the group back.
+  card.setAttribute('aria-haspopup', 'menu');
+  card.setAttribute('aria-keyshortcuts', 'Shift+F10');
+  const more = control(null, 'More for group ' + label, 'dots', null, 'icon');
+  more.onclick = event => {
+    event.stopPropagation();
+    byId('bookmarkMenu').replaceChildren(control('group-forget:' + group.id, 'Remove the kept group ' + label, 'trash', 'Remove group'));
+    openPopup(byId('bookmarkMenu'), more);
+  };
+  card.oncontextmenu = event => {
+    event.preventDefault();
+    more.click();
+  };
+  const place = element('div', null, 'keptPlace');
+  place.append(card, more);
+  return place;
+}
+function renderStart(next, visible, fresh) {
   const examples = byId('examples');
   examples.replaceChildren();
   if (visible && next.examples) examples.append(byId('fixtures').content.cloneNode(true));
@@ -72,6 +116,7 @@ function renderStart(next, visible) {
   byId('browserTheme').disabled = next.theme === 'contrast';
   byId('browserTheme').value = next.browserTheme ?? 'app';
   for (const id of ['blankStart','bookmarksBar','pinWriting']) byId(id).checked = !!next[id];
+  renderViewChoices(next);
   if (next.searchEngine && engine.value !== next.searchEngine) {
     engine.value = next.searchEngine;
     showEngine();
@@ -90,7 +135,45 @@ function renderStart(next, visible) {
   if (settings.open) settingsSearch.oninput();
   startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
   startLinks('recentLinks', visible && !privateTab && next.showRecent && next.library?.recording, 'history', next.library?.history);
+  // Also on a blank new tab, because nothing else shows or removes them.
+  startPlaces('keptGroups', fresh ? (next.keptGroups ?? []).map(keptGroup) : []);
+  startPlaces('closedTabs', visible && !privateTab ? (next.closed ?? []).map(({n, label}) => {
+    const link = control('reopen-closed:' + n, 'Open again: ' + plain(label), 'restore', plain(label));
+    link.querySelector('span').dir = 'auto';
+    return link;
+  }) : []);
 }
+// A choice that this computer or engine cannot keep is not offered.
+function renderViewChoices(next) {
+  const {side, rail, compact} = next.view ?? {};
+  for (const [id, on, shown] of [['sideTabs', side, canStandAside()], ['sideRail', rail, canStandAside() && side], ['compactView', compact, !!next.view]]) {
+    byId(id).checked = !!on;
+    byId(id).parentElement.hidden = !shown;
+  }
+  byId('compactHelp').hidden = !next.view;
+  byId('sleepAfter').value = next.sleepAfter ?? 'off';
+  byId('sleepAfter').parentElement.hidden = byId('sleepHelp').hidden = !next.canSleep;
+  const sites = next.awake?.sites ?? [];
+  const list = byId('awakeSites');
+  const held = list.contains(document.activeElement);
+  list.hidden = !sites.length;
+  list.firstElementChild.textContent = next.canSleep ? 'Kept awake' : 'Saved sleep exceptions';
+  list.lastElementChild.replaceChildren(...sites.map(host => {
+    const row = element('div', null, 'row');
+    const name = element('span', host);
+    name.dir = 'ltr';
+    const remove = element('button', 'Remove');
+    remove.setAttribute('aria-label', 'Remove sleep exception for ' + host);
+    remove.onclick = () => send('awake-off:' + host);
+    row.append(name, remove);
+    return row;
+  }));
+  if (held) (list.querySelector('button') ?? byId(next.canSleep ? 'sleepAfter' : 'compactView')).focus();
+}
+for (const [id, part] of [['sideTabs','side'], ['sideRail','rail'], ['compactView','compact']]) {
+  byId(id).onchange = () => send(viewCommands[part][byId(id).checked ? 0 : 1]);
+}
+byId('sleepAfter').onchange = () => send('sleep:' + byId('sleepAfter').value);
 for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent'], ['reopenTabs','reopen'], ['blankStart','blank'], ['bookmarksBar','shelf'], ['pinWriting','pin-writing']]) {
   byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));
 }

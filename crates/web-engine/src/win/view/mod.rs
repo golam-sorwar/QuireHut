@@ -454,6 +454,8 @@ impl EngineView for WinView {
                 PageAction::FindNext => core.find.as_ref().map_or(Ok(()), |find| find.FindNext()),
                 PageAction::FindPrevious => core.find.as_ref().map_or(Ok(()), |find| find.FindPrevious()),
                 PageAction::FindClose => core.find.as_ref().map_or(Ok(()), |find| find.Stop()),
+                // Not offered here.
+                PageAction::Export(_) => Ok(()),
             };
         }
     }

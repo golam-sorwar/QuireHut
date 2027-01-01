@@ -191,6 +191,8 @@ These limits apply to [Browser](help.md#browser-and-writing-assistant) on Linux 
 | Downloads in the list | The last 100 |
 | Tabs offered next time | 32 |
 | Closed tabs to reopen | 20, until Browser closes |
+| Kept tab groups | 32 in each profile, each with up to 64 tabs |
+| A picture of a whole page | About 40 million pixels. Save a longer page as a PDF |
 | History of this session | The last 100 addresses |
 | History kept on this device | Up to 20,000 addresses or 8 MB per profile |
 | A page sent to Markdown Studio | About 8 million characters of its source, and the same for the finished text |

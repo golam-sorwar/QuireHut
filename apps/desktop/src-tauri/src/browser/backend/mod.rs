@@ -184,6 +184,9 @@ pub struct SessionSpec {
     #[cfg(feature = "project-preview")]
     pub tab_id: u64,
     pub url: Url,
+    /// Where a page that was asleep goes back to.
+    #[cfg(feature = "project-preview")]
+    pub place: Option<web_engine::Place>,
     pub mode: SessionMode,
     /// The profile of a website. A local project has none, because it keeps nothing.
     #[cfg(feature = "project-preview")]
@@ -302,6 +305,16 @@ pub trait NativeSession {
     fn set_muted(&self, muted: bool);
     fn muted(&self) -> bool;
     fn set_writing_enabled(&self, enabled: bool);
+    /// The same as in `web_engine::EngineView`. Without an answer of the engine a page never sleeps by itself.
+    fn untouched(&self) -> bool {
+        false
+    }
+    fn occupied(&self) -> bool {
+        true
+    }
+    fn place(&self) -> Option<web_engine::Place> {
+        None
+    }
     /// The HTML of the page as it is now, once. Nothing when it is too long or cannot be read.
     fn source(&self, done: Box<dyn FnOnce(Option<String>)>);
     /// Refuses every question of this page until it loads another one.
@@ -420,6 +433,8 @@ mod tests {
             #[cfg(feature = "project-preview")]
             tab_id: 1,
             url: Url::parse("http://localhost:3000/app").unwrap(),
+            #[cfg(feature = "project-preview")]
+            place: None,
             mode: SessionMode::LocalProject,
             #[cfg(feature = "project-preview")]
             profile: None,
@@ -432,6 +447,8 @@ mod tests {
             #[cfg(feature = "project-preview")]
             tab_id: 2,
             url: Url::parse("https://example.org/docs").unwrap(),
+            #[cfg(feature = "project-preview")]
+            place: None,
             mode: SessionMode::PublicBrowse,
             #[cfg(feature = "project-preview")]
             profile: profile(SessionMode::PublicBrowse),
@@ -459,6 +476,8 @@ mod tests {
         assert!(SessionSpec {
             tab_id: 5,
             url: Url::parse("https://example.org/docs").unwrap(),
+            #[cfg(feature = "project-preview")]
+            place: None,
             mode: SessionMode::PublicBrowse,
             profile: None,
             data: Default::default(),
@@ -480,6 +499,8 @@ mod tests {
                 #[cfg(feature = "project-preview")]
                 tab_id: 3,
                 url: Url::parse(bad.0).unwrap(),
+                #[cfg(feature = "project-preview")]
+                place: None,
                 mode: bad.1,
                 #[cfg(feature = "project-preview")]
                 profile: profile(bad.1),
@@ -501,6 +522,8 @@ mod tests {
             #[cfg(feature = "project-preview")]
             tab_id: 1,
             url,
+            #[cfg(feature = "project-preview")]
+            place: None,
             mode: SessionMode::PublicBrowse,
             #[cfg(feature = "project-preview")]
             profile: profile(SessionMode::PublicBrowse),
@@ -514,6 +537,8 @@ mod tests {
             #[cfg(feature = "project-preview")]
             tab_id: 2,
             url: Url::parse("http://localhost:3000/").unwrap(),
+            #[cfg(feature = "project-preview")]
+            place: None,
             mode: SessionMode::PublicBrowse,
             #[cfg(feature = "project-preview")]
             profile: profile(SessionMode::PublicBrowse),

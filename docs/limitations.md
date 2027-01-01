@@ -192,7 +192,13 @@ On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your s
 
 **What Browser keeps is shortened for privacy.** A bookmark or a saved tab never holds the part after a question mark. Many pages, such as a video or a search, therefore come back as the start page of their site. A closed tab with such an address cannot be reopened.
 
-Browser never frees the memory of an open website by itself. Put a tab to sleep or close it when your computer gets slow. Text you typed on a page is lost when its tab sleeps.
+**Open pages use memory.** Tabs do not go to sleep on a timer. To free memory, close a tab or choose **Put to sleep**. Save your work first. You can lose text you typed on the page.
+
+A tab that wakes loads its page again. It usually returns to the same place, but a page that fills itself while you scroll can start at the top. Sleep needs a connection to end.
+
+**Tabs at the side** are not available on Windows. Browser shows a letter for each site instead of its icon.
+
+**A saved page is a print or a picture.** Parts that open only after a click can be missing. A very long page may not fit in one picture.
 
 Some sites never warn about unsaved changes, so Browser cannot ask. Save your work on the site first. If a page does not answer when you close Browser, it asks whether to close anyway.
 

@@ -53,6 +53,9 @@ pub(super) enum Movement {
     ReloadFresh,
     Stop,
     Print,
+    /// Saves the page as a file, which then stands in the list of downloads.
+    #[cfg(feature = "project-preview")]
+    Export(web_engine::Export),
 }
 
 pub(super) struct Project {
@@ -335,6 +338,26 @@ impl Project {
         self.session.live()
     }
 
+    /// Whether this page cannot hold anything that a person did.
+    pub fn untouched(&self) -> bool {
+        self.live() && self.session.untouched()
+    }
+
+    /// A page with a pending question or operation cannot be put to sleep even by hand.
+    pub fn occupied(&self) -> bool {
+        self.session.occupied()
+    }
+
+    /// Whether this is a website that is there as a whole.
+    pub fn complete(&self) -> bool {
+        let status = self.status();
+        self.live() && self.arrived() && !status.loading && status.failure.is_none()
+    }
+
+    pub fn place(&self) -> Option<web_engine::Place> {
+        self.session.place().filter(|_| self.live())
+    }
+
     pub fn status(&self) -> Status {
         self.session.status()
     }
@@ -421,9 +444,10 @@ impl Project {
         proxy: EventLoopProxy<Action>,
         id: u64,
         member: Membership,
+        place: Option<web_engine::Place>,
     ) -> super::Result<Self> {
         #[cfg(not(feature = "project-preview"))]
-        let _ = id;
+        let _ = (id, place);
         let mode = if url.scheme() == "https" {
             SessionMode::PublicBrowse
         } else {
@@ -440,6 +464,8 @@ impl Project {
             #[cfg(feature = "project-preview")]
             tab_id: id,
             url: url.clone(),
+            #[cfg(feature = "project-preview")]
+            place,
             mode,
             #[cfg(feature = "project-preview")]
             profile: profile.clone(),
@@ -460,9 +486,14 @@ impl Project {
     /// A page for tests, which goes wherever it is told and never connects.
     #[cfg(test)]
     pub fn made_up(url: Url) -> Self {
+        Self::pretend(url, fake::Pretend::default())
+    }
+
+    #[cfg(test)]
+    pub fn pretend(url: Url, state: fake::Pretend) -> Self {
         let project = Self {
             start: Some(url.clone()),
-            session: Box::new(fake::Page(std::cell::RefCell::new(url.clone()))),
+            session: Box::new(fake::Page(url.clone().into(), state)),
             last_site: Default::default(),
             asked: Default::default(),
             #[cfg(feature = "project-preview")]
@@ -498,10 +529,23 @@ impl Project {
 }
 
 #[cfg(test)]
-mod fake {
+pub(super) mod fake {
     use super::*;
 
-    pub(super) struct Page(pub std::cell::RefCell<Url>);
+    /// What a made-up page is doing.
+    #[derive(Clone, Default)]
+    pub struct Pretend {
+        pub touched: bool,
+        pub occupied: bool,
+        pub loading: bool,
+        pub failed: bool,
+        pub playing: bool,
+        pub downloading: bool,
+        /// A finished file is in its list.
+        pub listed: bool,
+    }
+
+    pub(super) struct Page(pub std::cell::RefCell<Url>, pub Pretend);
 
     impl NativeSession for Page {
         fn mode(&self) -> SessionMode {
@@ -513,6 +557,10 @@ mod fake {
         fn status(&self) -> Status {
             Status {
                 url: Some(self.0.borrow().clone()).filter(Url::has_host),
+                title: "A page".into(),
+                loading: self.1.loading,
+                failure: self.1.failed.then_some(Failure::Other),
+                playing: self.1.playing,
                 ..Status::default()
             }
         }
@@ -524,10 +572,20 @@ mod fake {
             true
         }
         fn downloads(&self) -> serde_json::Value {
-            serde_json::json!([])
+            let files: &[&str] = if self.1.listed { &["a file"] } else { &[] };
+            serde_json::json!(files)
         }
         fn downloading(&self) -> bool {
-            false
+            self.1.downloading
+        }
+        fn untouched(&self) -> bool {
+            !self.1.touched
+        }
+        fn occupied(&self) -> bool {
+            self.1.occupied
+        }
+        fn place(&self) -> Option<web_engine::Place> {
+            Some(std::rc::Rc::new(self.0.borrow().clone()))
         }
         fn muted(&self) -> bool {
             false

@@ -51,6 +51,7 @@ function setup(writingEnabled = true, local = true) {
         | 'reload-site'
         | 'download'
         | 'downloads'
+        | 'sleep'
         | 'reset-session',
       session?: string,
       prompt?: string,
@@ -929,6 +930,20 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft:1:0']);
+  });
+
+  it('keeps a page awake until the person accepts losing its unsaved work', async () => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft('sleep', 'https://example.org');
+    expect(el('closeDraftMessage').textContent).toMatch(/example.org.*unsaved/);
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    expect(sent).toEqual(['ready']);
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    dom.checkDraft('sleep', 'https://example.org');
+    expect(el('discardDraft').textContent).toBe('Put to sleep');
+    click('discardDraft');
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
   });
 
   it('explains the scope of a session reset and defaults to keeping the tab', async () => {

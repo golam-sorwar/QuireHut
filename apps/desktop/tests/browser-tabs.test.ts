@@ -3,6 +3,7 @@ import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement
 import { describe, expect, it, onTestFinished } from 'vitest';
 import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
+import downloadItem from '../src-tauri/src/browser/download_item.rs?raw';
 
 function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
   const block = (): never => {
@@ -758,6 +759,33 @@ describe('Native Browser downloads', () => {
     dom.downloadChanged({ id: '47', downloads: [download] });
     expect(el('#downloadButton').hidden).toBe(true);
     expect(el('#downloads').textContent).not.toContain('report');
+  });
+
+  it('offers to open a finished file in QuireHut only while it can, and never sends a saved page back to a link', () => {
+    const { dom, reader, render, el, click, sent, action } = setup();
+    const show = (download: object) =>
+      render({ readers: [{ ...reader, live: true, downloads: [{ ...transfer, id: '3', ...download }] }] });
+    const open = () => dom.document.querySelector(action('open-download:47:3'));
+    // Nothing has arrived, as with a page that is being saved.
+    show({ bytes: 0, total: null });
+    expect(el('#downloads').textContent).toContain('Preparing');
+    expect(open()).toBeNull();
+    show({ phase: 'done', opens: false });
+    expect(open()).toBeNull();
+    show({ phase: 'done', opens: true });
+    expect(el('#pdfStatus').textContent).toBe('PDF saved');
+    expect(el('#transfers .tools').firstElementChild === open()).toBe(true);
+    click(action('open-download:47:3'));
+    expect(sent).toEqual(['open-download:47:3']);
+    dom.ownerDisconnected();
+    expect(open()).toBeNull();
+    expect(dom.document.querySelector(action('show-download:47:3'))).not.toBeNull();
+    for (const name of ['NOT_MADE', 'WRITE_ERROR', 'NO_FOLDER', 'INCOMPLETE']) {
+      const message = new RegExp(name + ': &str =\\s*"([^"]+)"').exec(downloadItem)![1]!;
+      show({ phase: 'failed', message });
+      expect(el('#downloads').textContent).toContain(message);
+      expect(el('#downloads').textContent!.includes('link on the page again')).toBe(name === 'INCOMPLETE');
+    }
   });
 
   it('never shows another private tab’s download or mixes public and private transfers', () => {
@@ -1713,6 +1741,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     const { dom, el, render, reader, action, sent } = setup();
     render({
       readers: [{ ...reader, id: '1', pinned: true }, ...['2', '3', '4'].map((id) => ({ ...reader, id, current: false }))],
+      groups: [],
     });
     const source = el('#tabs ' + action('select-tab:2'));
     const drag = (id: string) => {
@@ -1728,7 +1757,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     drag('1');
     expect(sent).toEqual([]);
     drag('4');
-    expect(sent).toEqual(['right-tab:2', 'right-tab:2']);
+    expect(sent).toEqual(['move-tab:2:end:none']);
     expect(el('#tabs .tab:nth-child(2) .label') === source).toBe(true);
   });
 

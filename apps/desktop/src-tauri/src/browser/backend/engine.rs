@@ -5,7 +5,8 @@ use super::{
 };
 use crate::browser::{
     download_item::{
-        folder, numbered, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NO_FOLDER, WRITE_ERROR,
+        folder, numbered, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NOT_MADE, NO_FOLDER,
+        WRITE_ERROR,
     },
     profiles,
     project::{Movement, Status},
@@ -102,6 +103,7 @@ impl NativeSessionBackend for EngineBackend {
             profile: profile.profile,
             guard: profile.proxy.guard(),
             url: spec.url.clone(),
+            place: spec.place,
             // The window gives the real place before it draws the page.
             bounds: Bounds::default(),
             data: spec.data,
@@ -209,6 +211,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             view,
             by_click,
             background,
+            split,
             empty,
         } => {
             let Some(page) = page(opener) else { return };
@@ -223,6 +226,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 view,
                 by_click,
                 background,
+                split,
                 empty,
             }));
         }
@@ -444,6 +448,10 @@ impl Page {
                     save.item.phase = Phase::Failed;
                     save.item.message = INCOMPLETE;
                 }
+                DownloadState::NotMade => {
+                    save.item.phase = Phase::Failed;
+                    save.item.message = NOT_MADE;
+                }
                 DownloadState::Named { .. } => {}
             }
             if !save.item.phase.busy() {
@@ -633,6 +641,7 @@ impl NativeSession for Session {
             Movement::ReloadFresh => PageAction::ReloadFresh,
             Movement::Print => PageAction::Print,
             Movement::Stop => PageAction::Stop,
+            Movement::Export(what) => PageAction::Export(what),
         });
     }
     fn show(&self, visible: bool) {
@@ -668,6 +677,16 @@ impl NativeSession for Session {
         self.0.view.state().muted
     }
     fn set_writing_enabled(&self, _enabled: bool) {}
+    fn untouched(&self) -> bool {
+        self.0.view.untouched()
+    }
+    fn occupied(&self) -> bool {
+        // A page that did not open, or that WebKit gave up, still has its message to show.
+        self.0.view.occupied() || self.0.failed.get().is_some() || self.0.opener.borrow().strong_count() > 0
+    }
+    fn place(&self) -> Option<web_engine::Place> {
+        self.0.view.place()
+    }
     fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
         self.0.view.source(done);
     }
@@ -695,6 +714,12 @@ impl NativeSession for Session {
                 let mut saves = self.0.saves.borrow_mut();
                 if let Some(save) = saves.iter_mut().find(|save| save.item.id == id) {
                     save.item.reveal();
+                }
+            }
+            Step::Open => {
+                let mut saves = self.0.saves.borrow_mut();
+                if let Some(save) = saves.iter_mut().find(|save| save.item.id == id) {
+                    save.item.open();
                 }
             }
         }

@@ -1,5 +1,4 @@
-//! What the person chose for the Browser, and how much memory it uses. Pages are never put to sleep by themselves,
-//! because what was typed into them would be lost.
+//! What the person chose for the Browser, and how much memory it uses.
 use super::{library, Action, Tabs};
 use ff_broker::Theme;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
@@ -119,7 +118,8 @@ impl Default for Preferences {
 
 const FILE: &str = "resources-v1.json";
 const MAX_BYTES: u64 = 256;
-const TEMPORARY: &str = "These preferences apply only until Browser closes. Check the Browser data folder.";
+pub(super) const UNREADABLE: &str = "Browser preferences could not be read. Defaults are in use.";
+pub(super) const TEMPORARY: &str = "These preferences apply only until Browser closes. Check the Browser data folder.";
 
 fn read(dir: &Path) -> Result<Option<Preferences>, ()> {
     if !library::directory(dir, false).map_err(|_| ())? {
@@ -218,7 +218,7 @@ impl<V> Tabs<V> {
                 s.store.saved = saved;
                 s.prefs = saved.unwrap_or_default();
             } else {
-                s.store.notice = "Browser preferences could not be read. Defaults are in use.";
+                s.store.notice = UNREADABLE;
             }
         }
     }

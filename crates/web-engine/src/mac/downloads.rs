@@ -1,5 +1,5 @@
 //! Downloads. WebKit writes straight to the path that the application chose, and nothing here ever opens a file.
-use super::{address, later, page::Page, questions::Pending, request};
+use super::{address, later, navigation::may_open, page::Page, questions::Pending, request};
 use crate::{
     site_policy::{decide, Verdict, Visit},
     Answer, DownloadState, Event,
@@ -9,7 +9,7 @@ use objc2::{
     msg_send,
     rc::{Retained, Weak},
     runtime::{AnyObject, ProtocolObject},
-    sel, DefinedClass,
+    sel, DefinedClass, MainThreadOnly,
 };
 use objc2_app_kit::{NSMenu, NSMenuItem, NSUserInterfaceItemIdentification};
 use objc2_foundation::{
@@ -73,6 +73,10 @@ impl Page {
     pub(super) fn download_items(&self, menu: &NSMenu, hit: &NSObject) {
         for item in menu.itemArray().to_vec() {
             let Some(name) = item.identifier() else { continue };
+            if name.to_string() == "WKMenuItemIdentifierOpenLinkInNewWindow" {
+                self.beside_item(menu, &item, hit);
+                continue;
+            }
             // SAFETY: Both checked selectors return an NSURL or nil on the hit-test result for this menu.
             let target: Option<Retained<NSURL>> = unsafe {
                 match name.to_string().as_str() {
@@ -97,6 +101,34 @@ impl Page {
         }
     }
 
+    /// Puts "Open Link in Split View" below "Open Link in New Tab".
+    fn beside_item(&self, menu: &NSMenu, above: &NSMenuItem, hit: &NSObject) {
+        if !hit.respondsToSelector(sel!(absoluteLinkURL)) {
+            return;
+        }
+        // SAFETY: The checked selector returns an NSURL or nil on the hit-test result for this menu.
+        let link: Option<Retained<NSURL>> = unsafe { msg_send![hit, absoluteLinkURL] };
+        let Some(link) = link.filter(|link| address(Some(link.clone())).is_some_and(|url| may_open(&url))) else {
+            return;
+        };
+        let item = NSMenuItem::new(self.mtm());
+        item.setTitle(ns_string!("Open Link in Split View"));
+        // SAFETY: AppKit holds the URL with this one item and sends that item to the page's action.
+        unsafe {
+            item.setRepresentedObject(Some(&link));
+            item.setTarget(Some(self));
+            item.setAction(Some(sel!(openBeside:)));
+        }
+        menu.insertItem_atIndex(&item, menu.indexOfItem(above) + 1);
+    }
+
+    pub(super) fn beside(&self, item: &NSMenuItem) {
+        let link = item.representedObject().and_then(|o| o.downcast::<NSURL>().ok());
+        if let Some(url) = address(link) {
+            self.open_beside(&url);
+        }
+    }
+
     pub(super) fn download_item(&self, item: &NSMenuItem) {
         let target = item.representedObject().and_then(|o| o.downcast::<NSURL>().ok());
         if let Some(url) = address(target) {
@@ -111,7 +143,7 @@ impl Page {
         self.report(self.ivars().shared.number(), DownloadState::Failed);
     }
 
-    fn report(&self, id: u64, state: DownloadState) {
+    pub(super) fn report(&self, id: u64, state: DownloadState) {
         self.send(Event::Download {
             view: self.id(),
             id,
@@ -263,6 +295,9 @@ impl Page {
     }
 
     pub(super) fn save_download(&self, id: u64, to: Option<PathBuf>) {
+        if self.save_export(id, to.as_ref()) {
+            return;
+        }
         let place = {
             let mut downloads = self.ivars().downloads.borrow_mut();
             downloads.iter_mut().find(|d| d.id == id).and_then(|d| d.place.take())
@@ -291,6 +326,9 @@ impl Page {
     }
 
     pub(super) fn cancel_download(&self, id: u64) {
+        if self.cancel_export(id) {
+            return;
+        }
         if let Some(download) = self.remove(|d| d.id == id) {
             download.stop();
             self.report(id, DownloadState::Cancelled);
@@ -298,6 +336,7 @@ impl Page {
     }
 
     pub(super) fn end_downloads(&self) {
+        self.end_exports();
         while let Some(download) = self.remove(|_| true) {
             download.stop();
         }

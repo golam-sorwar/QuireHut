@@ -7,15 +7,18 @@ use crate::browser::{
     attachments::Picker,
     download_item::Step,
     downloads::{self, Downloads},
-    keys_gtk,
+    keys_gtk::{self, Touch},
     leave::Guard,
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
-    profiles, public_proxy, readers, Action, Host, Result,
+    profiles, public_proxy, readers,
+    site_prefs::MAX_HOSTS,
+    Action, Host, Result,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     os::unix::fs::DirBuilderExt,
     process::{Command, Stdio},
     rc::Rc,
@@ -25,17 +28,18 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
-    site_policy::{decide, shown, Verdict, Visit},
-    Answer, Closing, Erase, EraseKind, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
+    site_policy::{decide, shown, site_record, Verdict, Visit},
+    Answer, Closing, Erase, EraseKind, Event, Failure, Permission, Place, Profile, Question, ViewId, SILENT_AFTER,
 };
 use webkit2gtk::{
-    AuthenticationRequest, AuthenticationRequestExt, CookieManagerExt, CookiePersistentStorage, DownloadExt,
-    FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest, NavigationPolicyDecision,
-    NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, NotificationPermissionRequest,
-    PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyDecisionType,
-    PrintOperationExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt,
-    URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet,
-    WebContext, WebContextExt, WebResourceExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    AuthenticationRequest, AuthenticationRequestExt, BackForwardListExt, BackForwardListItemExt, CookieManagerExt,
+    CookiePersistentStorage, DownloadExt, FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkProxyMode, NetworkProxySettings,
+    NotificationPermissionRequest, PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest,
+    PolicyDecisionExt, PolicyDecisionType, PrintOperation, PrintOperationExt, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt, URIResponseExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt,
+    WebResourceExt, WebView, WebViewExt, WebViewSessionState, WebsiteDataManager, WebsiteDataManagerExt,
     WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
@@ -161,7 +165,7 @@ impl NativeSessionBackend for LinuxBackend {
                 let names = records
                     .iter()
                     .filter_map(|record| record.name().map(|name| name.to_string()));
-                web_engine::site_policy::site_record(&host, names)
+                site_record(&host, names)
             }));
         });
     }
@@ -182,14 +186,20 @@ impl NativeSessionBackend for LinuxBackend {
             EraseKind::Cookies => WebsiteDataTypes::COOKIES,
             EraseKind::Cache => WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE,
         };
+        let site = scope.site.clone();
+        let span = gtk::glib::TimeSpan::from_hours(i64::from(scope.hours.unwrap_or(0)));
         // The data belongs to this context, which has to stay until all of it is gone. WebKit answers on this thread.
         let held = gtk::glib::thread_guard::ThreadGuard::new((context, session, done));
         let finish = move |worked| {
-            let (_context, _session, done) = held.into_inner();
+            let (_context, session, done) = held.into_inner();
+            // Dropping the context clears HTTP passwords, but also other sites' session cookies.
+            if worked && forget_passwords(&scope, &mut session.http_auth.borrow_mut()) {
+                session.context.take();
+            }
             done(worked);
         };
         let cancel = None::<&gtk::gio::Cancellable>;
-        if let Some(site) = scope.site {
+        if let Some(site) = site {
             let store = manager.clone();
             manager.fetch(kinds, cancel, move |result| {
                 let Ok(records) = result else {
@@ -204,7 +214,6 @@ impl NativeSessionBackend for LinuxBackend {
                 store.remove(kinds, &[record], cancel, move |result| finish(result.is_ok()));
             });
         } else {
-            let span = gtk::glib::TimeSpan::from_hours(i64::from(scope.hours.unwrap_or(0)));
             manager.clear(kinds, span, cancel, move |result| finish(result.is_ok()));
         }
     }
@@ -215,13 +224,95 @@ impl NativeSessionBackend for LinuxBackend {
     }
 }
 
+/// Never evict an individual host: WebKit would still remember its password. None means any site could match.
+fn remember_auth(hosts: &mut Option<HashSet<String>>, host: &str) {
+    let Some(known) = hosts else { return };
+    if host.len() > 254
+        || (known.len() >= MAX_HOSTS && !known.contains(host))
+        || site_record(host, std::iter::once(host.to_owned())).is_none()
+    {
+        *hosts = None;
+    } else {
+        known.insert(host.to_owned());
+    }
+}
+
+/// A confirmed WebKit record can cover the host of a challenge in a subdomain.
+fn forget_passwords(scope: &Erase, hosts: &mut Option<HashSet<String>>) -> bool {
+    if scope.kind == EraseKind::Cache {
+        return false;
+    }
+    if let (Some(site), Some(known)) = (&scope.site, hosts.as_ref()) {
+        if !known
+            .iter()
+            .any(|host| site_record(host, std::iter::once(site.clone())).is_some())
+        {
+            return false;
+        }
+    }
+    *hosts = Some(HashSet::new());
+    true
+}
+
 thread_local! {
     /// The pop-up that no tab has taken yet. A page cannot collect hidden windows, because a new one ends the last.
     static WAITING: Cell<Option<Session>> = const { Cell::new(None) };
-    /// The engine data of each open profile. The views keep a context alive.
-    static CONTEXTS: RefCell<Vec<(Profile, gtk::glib::WeakRef<WebContext>)>> = const { RefCell::new(Vec::new()) };
+    static HELPERS: Helpers = Helpers::watch();
     /// Pop-ups get their number here, far above the numbers of tabs that a person opens.
     static NEXT: Cell<u64> = const { Cell::new(1 << 40) };
+}
+
+/// Programs such as a screen reader press and choose in a page without any event in this window. Once one was on, no page
+/// counts as untouched, and neither while the system does not say.
+struct Helpers {
+    seen: Rc<Cell<bool>>,
+    status: Rc<RefCell<Option<gtk::gio::DBusProxy>>>,
+}
+
+impl Helpers {
+    fn watch() -> Self {
+        let helpers = Self {
+            seen: Rc::default(),
+            status: Rc::default(),
+        };
+        let (seen, status) = (helpers.seen.clone(), helpers.status.clone());
+        gtk::gio::DBusProxy::for_bus(
+            gtk::gio::BusType::Session,
+            gtk::gio::DBusProxyFlags::NONE,
+            None,
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Status",
+            None::<&gtk::gio::Cancellable>,
+            move |answer| {
+                let Ok(proxy) = answer else { return };
+                seen.set(Self::on(&proxy));
+                proxy.connect_local("g-properties-changed", false, move |values| {
+                    let proxy = values[0].get::<gtk::gio::DBusProxy>();
+                    seen.set(seen.get() || proxy.is_ok_and(|proxy| Self::on(&proxy)));
+                    None
+                });
+                status.replace(Some(proxy));
+            },
+        );
+        helpers
+    }
+
+    fn on(status: &gtk::gio::DBusProxy) -> bool {
+        ["IsEnabled", "ScreenReaderEnabled"]
+            .iter()
+            .any(|name| status.cached_property(name).and_then(|value| value.get()) != Some(false))
+    }
+
+    fn possible(&self) -> bool {
+        self.seen.get() || self.status.borrow().as_ref().is_none_or(Self::on)
+    }
+}
+
+/// A page that is asleep. Its state can hold what a person typed, so it stays in memory.
+struct Asleep {
+    state: WebViewSessionState,
+    touched: bool,
 }
 
 /// What every view of a tab and of its pop-ups shares.
@@ -237,16 +328,13 @@ struct Maker {
 
 /// One store for cookies, site data and cache for each profile.
 fn profile_context(session: &profiles::Session, data: &std::path::Path) -> Result<WebContext> {
-    let known = CONTEXTS.with_borrow_mut(|all| {
-        all.retain(|(_, context)| context.upgrade().is_some());
-        all.iter()
-            .find(|(profile, _)| *profile == session.profile)
-            .and_then(|(_, context)| context.upgrade())
-    });
-    let context = match (known, session.profile) {
-        (Some(context), _) => context,
-        (None, Profile::Private(_)) => WebContext::new_ephemeral(),
-        (None, Profile::Kept(id)) => {
+    // Only the session can lend a context. WebKit may still hold the previous one after an erase.
+    if let Some(context) = session.context.borrow().as_ref() {
+        return Ok(context.clone());
+    }
+    let context = match session.profile {
+        Profile::Private(_) => WebContext::new_ephemeral(),
+        Profile::Kept(id) => {
             let root = data.join(format!("{:032x}", u128::from_be_bytes(id)));
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
             let root = root.to_str().ok_or("The Browser data folder has an unusual name.")?;
@@ -263,12 +351,8 @@ fn profile_context(session: &profiles::Session, data: &std::path::Path) -> Resul
         return Err("The profile could not be separated.".into());
     }
     guarded(&context, &session.proxy.address())?;
-    CONTEXTS.with_borrow_mut(|all| {
-        if !all.iter().any(|(profile, _)| *profile == session.profile) {
-            downloads::watch(&context);
-            all.push((session.profile, context.downgrade()));
-        }
-    });
+    downloads::watch(&context);
+    session.context.replace(Some(context.clone()));
     Ok(context)
 }
 
@@ -294,7 +378,11 @@ const MOST_UPGRADES: usize = 5;
 enum Waiting {
     Script(ScriptDialog),
     Permission(PermissionRequest),
-    Password(AuthenticationRequest),
+    Password(
+        AuthenticationRequest,
+        std::rc::Weak<profiles::Session>,
+        gtk::glib::WeakRef<WebContext>,
+    ),
 }
 
 impl Waiting {
@@ -312,10 +400,18 @@ impl Waiting {
             }
             (Self::Permission(request), Answer::Yes) => request.allow(),
             (Self::Permission(request), _) => request.deny(),
-            (Self::Password(request), Answer::Password { user, password }) => {
+            (Self::Password(request, profile, context), Answer::Password { user, password }) => {
+                let (Some(profile), Some(context)) = (profile.upgrade(), context.upgrade()) else {
+                    return request.cancel();
+                };
+                if profile.context.borrow().as_ref() != Some(&context) {
+                    return request.cancel();
+                }
+                // A subresource can use a password without a later authentication signal from the page.
+                remember_auth(&mut profile.http_auth.borrow_mut(), &request.host().unwrap_or_default());
                 public_proxy::answer(&request, &user, &password);
             }
-            (Self::Password(request), _) => request.cancel(),
+            (Self::Password(request, ..), _) => request.cancel(),
         }
     }
 }
@@ -378,7 +474,7 @@ pub(super) struct Session {
     pub(in crate::browser) downloads: Option<Rc<Downloads>>,
     questions: Rc<Questions>,
     /// The guard stops with the last view that holds this.
-    _maker: Maker,
+    maker: Maker,
     failed: Rc<Cell<Option<Failure>>>,
     /// The address that did not open.
     missed: Rc<RefCell<Option<Url>>>,
@@ -390,6 +486,9 @@ pub(super) struct Session {
     visited: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
     darkened: RefCell<Vec<String>>,
+    touch: Rc<Touch>,
+    /// Lives until the paper is done or the person cancels.
+    print: Rc<gtk::glib::WeakRef<PrintOperation>>,
 }
 
 /// Whether a page or a frame inside it may go to an address. WebKit does not say which of the two asks, so this
@@ -462,8 +561,47 @@ impl Session {
             _ => return Err("Missing network profile".into()),
         };
         let session = Self::dress(maker, WebView::with_context(&context), spec.tab_id, None)?;
-        session.view.load_uri(spec.url.as_str());
+        let place = spec.place.clone().and_then(|place| place.downcast::<Asleep>().ok());
+        if !place.is_some_and(|place| session.wake(&place, &spec.url)) {
+            session.view.load_uri(spec.url.as_str());
+        }
         Ok(session)
+    }
+
+    /// Goes back to where the page was. Like any other load, this asks `connect_decide_policy` and the guard.
+    fn wake(&self, place: &Asleep, url: &Url) -> bool {
+        self.view.restore_session_state(&place.state);
+        let item = self.view.back_forward_list().and_then(|list| list.current_item());
+        let Some(item) = item.filter(|item| {
+            let here = item.uri().and_then(|uri| Url::parse(&uri).ok());
+            here.and_then(|here| shown(&here)).as_ref() == Some(url)
+        }) else {
+            return false;
+        };
+        if !place.touched {
+            self.touch.wake();
+        }
+        self.view.go_to_back_forward_list_item(&item);
+        true
+    }
+
+    /// Waits a moment for a tab that takes this view.
+    fn offer(self, opener: u64, split: bool, empty: bool) {
+        let (id, channel) = (self.id, self.maker.channel.clone());
+        WAITING.set(Some(self));
+        let _ = channel.send_event(Action::Engine(Event::Popup {
+            opener: ViewId(opener),
+            view: ViewId(id),
+            by_click: true,
+            background: false,
+            split,
+            empty,
+        }));
+        gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
+            if let Some(other) = WAITING.take().filter(|s| s.id != id) {
+                WAITING.set(Some(other));
+            }
+        });
     }
 
     /// Puts every protection on a view before it loads anything.
@@ -511,7 +649,15 @@ impl Session {
         #[allow(deprecated)]
         settings.set_enable_dns_prefetching(false);
         view.drag_dest_unset();
-        keys_gtk::watch(&view, id, channel.clone());
+        let touch = Touch::new();
+        keys_gtk::watch(&view, id, channel.clone(), &touch);
+        HELPERS.with(|_| ());
+        let print = Rc::new(gtk::glib::WeakRef::new());
+        let paper = print.clone();
+        view.connect_print(move |_, operation| {
+            paper.set(Some(operation));
+            false
+        });
         let pending = Rc::new(Cell::new(false));
         let queued = pending.clone();
         let events = channel.clone();
@@ -562,19 +708,7 @@ impl Session {
             let files = files.as_ref().filter(|_| wanted.starts_with("http"));
             let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files).ok()?;
             let widget = session.view.clone().upcast();
-            WAITING.set(Some(session));
-            let _ = opener.channel.send_event(Action::Engine(Event::Popup {
-                opener: ViewId(source),
-                view: ViewId(id),
-                by_click: true,
-                background: false,
-                empty: !wanted.starts_with("http"),
-            }));
-            gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
-                if let Some(other) = WAITING.take().filter(|s| s.id != id) {
-                    WAITING.set(Some(other));
-                }
-            });
+            session.offer(source, false, !wanted.starts_with("http"));
             Some(widget)
         });
         let closes = channel.clone();
@@ -587,7 +721,22 @@ impl Session {
             }
         };
         let left = close.clone();
-        let links = live.then(|| Links::install(&view, id, channel.clone()));
+        let opener = maker.clone();
+        let page = view.downgrade();
+        let beside = move |url: &Url| {
+            let Some(context) = page.upgrade().and_then(|page| page.context()) else {
+                return;
+            };
+            let other = NEXT.replace(NEXT.get() + 1);
+            // A page of its own in the same profile. The two never know of each other.
+            if let Ok(session) = Self::dress(opener.clone(), WebView::with_context(&context), other, None) {
+                // The tab comes first. Nobody would hear of a load that begins before it.
+                let view = session.view.clone();
+                session.offer(id, true, false);
+                view.load_uri(url.as_str());
+            }
+        };
+        let links = live.then(|| Links::install(&view, id, channel.clone(), beside));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         let questions = Rc::new(Questions {
             channel: channel.clone(),
@@ -595,7 +744,9 @@ impl Session {
             quiet: Cell::default(),
             waiting: RefCell::default(),
         });
-        if maker.profile.is_some() {
+        if let Some(profile) = &maker.profile {
+            let profile = Rc::downgrade(profile);
+            let context = view.context().ok_or("No WebKit context")?.downgrade();
             let asked = questions.clone();
             view.connect_authenticate(move |page, request| {
                 // The guard never asks. A website that asks as if it were a proxy gets no answer.
@@ -606,7 +757,7 @@ impl Session {
                 let realm = request.realm().unwrap_or_default().to_string();
                 // The page that is still loading asks, and not the one in view.
                 let site = request.host().unwrap_or_default().to_string();
-                let waiting = Waiting::Password(request.clone());
+                let waiting = Waiting::Password(request.clone(), profile.clone(), context.clone());
                 asked.ask(page, id, site, Question::Password { realm }, waiting);
                 true
             });
@@ -696,6 +847,7 @@ impl Session {
         let missed = Rc::new(RefCell::new(None));
         let site = missed.clone();
         let guard_of = maker.profile.clone();
+        let hand = touch.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
             let approved = match kind {
@@ -704,6 +856,11 @@ impl Session {
                     .and_then(|p| p.navigation_action())
                     .is_some_and(|mut action| {
                         gesture = action.is_user_gesture();
+                        let form = action.request().and_then(|request| request.http_method());
+                        hand.wish(
+                            action.navigation_type() == NavigationType::BackForward,
+                            form.as_deref() != Some("GET"),
+                        );
                         if let Some(result) = clicks.as_ref().and_then(|c| c.modified(page, &mut action)) {
                             gesture &= matches!(result, LinkDecision::Block);
                             return false;
@@ -713,6 +870,10 @@ impl Session {
                     }),
                 PolicyDecisionType::Response => {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
+                    if let Some(policy) = response.filter(|policy| policy.is_main_frame_main_resource()) {
+                        let method = policy.request().and_then(|request| request.http_method());
+                        hand.answer(method.as_deref() == Some("GET"));
+                    }
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(policy) {
                             tries.take();
@@ -784,9 +945,11 @@ impl Session {
         // A response that becomes a download finishes without replacing the previous page.
         let new_document = Rc::new(Cell::new(false));
         let loaded = new_document.clone();
+        let hand = touch.clone();
         view.connect_load_changed(move |page, event| {
             match event {
                 webkit2gtk::LoadEvent::Started => {
+                    hand.start();
                     loaded.set(false);
                     if let Some(picker) = &active_picker {
                         picker.cancel();
@@ -801,6 +964,7 @@ impl Session {
                     record.set(false);
                 }
                 webkit2gtk::LoadEvent::Committed => {
+                    hand.arrive();
                     active_guard.stay();
                     if let Some(files) = &files {
                         files.settle();
@@ -879,6 +1043,7 @@ impl Session {
             view.connect_notify_local(Some(property), move |_, _| changed());
         }
         let current = committed.clone();
+        let files = downloads.clone();
         view.connect_uri_notify(move |page| {
             if let Some(url) = current_uri(page) {
                 let same = current
@@ -886,7 +1051,16 @@ impl Session {
                     .as_ref()
                     .is_some_and(|last| last.origin() == url.origin());
                 if !page.is_loading() && same {
-                    current.replace(Some(url));
+                    let place = |mut url: Url| {
+                        url.set_fragment(None);
+                        url
+                    };
+                    let last = current.replace(Some(url.clone()));
+                    // Some websites go to another page without a new document.
+                    let turned = last.map(place) != Some(place(url));
+                    if let Some(files) = files.as_ref().filter(|_| turned) {
+                        files.turn();
+                    }
                 }
             }
             notify()
@@ -903,7 +1077,7 @@ impl Session {
             links,
             downloads,
             questions,
-            _maker: maker,
+            maker,
             failed,
             missed,
             blocked,
@@ -913,6 +1087,8 @@ impl Session {
             visited,
             pending,
             darkened: RefCell::default(),
+            touch,
+            print,
         })
     }
 
@@ -978,15 +1154,22 @@ impl Session {
             Movement::ReloadFresh => self.view.reload_bypass_cache(),
             // The dialog holds the window up until it closes. The menu needs a moment to go away first.
             Movement::Print => {
-                let view = self.view.clone();
+                let (view, print) = (self.view.clone(), self.print.clone());
                 gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
                     let window = view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
                     if view.is_drawable() {
-                        webkit2gtk::PrintOperation::new(&view).run_dialog(window.as_ref());
+                        let operation = PrintOperation::new(&view);
+                        print.set(Some(&operation));
+                        operation.run_dialog(window.as_ref());
                     }
                 });
             }
             Movement::Stop => self.view.stop_loading(),
+            Movement::Export(what) => {
+                if let (Some(files), Some(url)) = (&self.downloads, &*self.committed.borrow()) {
+                    files.export(what, &self.view.title().unwrap_or_default(), url);
+                }
+            }
         }
     }
     pub(super) fn mute(&self, value: bool) {
@@ -1077,6 +1260,31 @@ impl NativeSession for Session {
     fn set_writing_enabled(&self, enabled: bool) {
         self.writing.set(enabled);
     }
+    fn untouched(&self) -> bool {
+        !self.touch.touched() && !HELPERS.with(Helpers::possible)
+    }
+    fn occupied(&self) -> bool {
+        // A page in view can have a question, a window for files or the whole screen. `show` ends them when it goes.
+        self.view.is_visible()
+            || self.guard.asks()
+            || self.guard.closing.get().is_some()
+            || !self.questions.waiting.borrow().is_empty()
+            || self.print.upgrade().is_some()
+            || self.view.is_playing_audio()
+            || self.view.is_loading()
+            || self.failed.get().is_some()
+            || self.downloading()
+    }
+    fn place(&self) -> Option<Place> {
+        // Without the pages before it, a page cannot send a form again when a person goes back.
+        if self.touch.sent() {
+            return None;
+        }
+        Some(Rc::new(Asleep {
+            state: self.view.session_state()?,
+            touched: self.touch.touched(),
+        }))
+    }
     fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
         crate::browser::selection::source(&self.view, done);
     }
@@ -1098,6 +1306,7 @@ impl NativeSession for Session {
             Step::Cancel => downloads.cancel(id),
             Step::Dismiss => downloads.dismiss(id),
             Step::Show => downloads.reveal(id),
+            Step::Open => downloads.open(id),
         }
     }
     fn stop_downloads(&self) {
@@ -1158,9 +1367,16 @@ impl NativeSession for Session {
         self.guard.keep();
     }
     fn answer(&self, question: u64, answer: Answer) {
+        // The words went into the toolbar, so no key in the page tells of them. A No can come from the application.
+        if !matches!(answer, Answer::No) {
+            self.touch.press();
+        }
         self.questions.answer(question, answer);
     }
     fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
+        if replacement.is_some() {
+            self.touch.press();
+        }
         crate::browser::selection::finish(&self.view, serial, replacement, proxy);
     }
 }
@@ -1185,6 +1401,54 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_erasing_the_password_site_or_profile_ends_other_session_cookies() {
+        let mut hosts = Some(HashSet::new());
+        remember_auth(&mut hosts, "Login.Example.org.");
+        let mut erase = Erase {
+            site: Some("ample.org".into()),
+            hours: None,
+            kind: EraseKind::All,
+        };
+        assert!(!forget_passwords(&erase, &mut hosts));
+        erase.site = Some("other.example.org".into());
+        assert!(!forget_passwords(&erase, &mut hosts));
+        erase.site = Some("example.org".into());
+        assert!(forget_passwords(&erase, &mut hosts));
+        assert!(!forget_passwords(&erase, &mut hosts));
+
+        remember_auth(&mut hosts, "login_service.example.org");
+        assert!(forget_passwords(&erase, &mut hosts));
+
+        remember_auth(&mut hosts, "example.org");
+        erase.site = None;
+        erase.kind = EraseKind::Cache;
+        assert!(!forget_passwords(&erase, &mut hosts));
+        assert!(hosts.as_ref().unwrap().contains("example.org"));
+        erase.kind = EraseKind::Cookies;
+        assert!(forget_passwords(&erase, &mut hosts));
+        assert!(hosts.unwrap().is_empty());
+    }
+
+    #[test]
+    fn too_many_password_sites_never_leave_a_password_behind() {
+        let mut hosts = Some(HashSet::new());
+        for i in 0..MAX_HOSTS {
+            remember_auth(&mut hosts, &format!("site{i}.org"));
+        }
+        remember_auth(&mut hosts, "site0.org");
+        let erase = Erase {
+            site: Some("extra.org".into()),
+            hours: None,
+            kind: EraseKind::All,
+        };
+        assert!(!forget_passwords(&erase, &mut hosts));
+        remember_auth(&mut hosts, "extra.org");
+        assert!(hosts.is_none());
+        assert!(forget_passwords(&erase, &mut hosts));
+        assert!(hosts.unwrap().is_empty());
+    }
 
     #[test]
     fn sandbox_helpers_need_execute_permission() {
