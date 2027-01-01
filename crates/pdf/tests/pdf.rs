@@ -944,7 +944,7 @@ fn redaction_removes_every_copy() {
     }
     let hit = view(&src).text(0).unwrap().find("VISIBLE-111", true, false)[0].0[0];
     let marks = [RedactMark { page: 0, area: hit }];
-    // CROPPED-666 lives on page 2, which has no mark. G02: a forbidden word on a kept
+    // CROPPED-666 lives on page 2, which has no mark. A forbidden word on a kept
     // page must refuse and name the page, never return a file.
     let err = redact::redact(&src, &marks, 150.0, "#000000", &secrets).unwrap_err();
     match err {

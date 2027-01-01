@@ -185,7 +185,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("clip.mp4");
         fs::write(&src, b"video").unwrap();
-        let project = build_project(&film(), &[src.clone()]).unwrap();
+        let project = build_project(&film(), std::slice::from_ref(&src)).unwrap();
         let path = dir.path().join("cut.quirefilm");
         write_project(&path, &project).unwrap();
         let back = read_project(&path).unwrap();

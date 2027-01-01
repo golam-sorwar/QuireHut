@@ -3740,6 +3740,17 @@
   },
   {
    "type": "library",
+   "name": "objc2-av-foundation",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-av-foundation@0.3.2"
+  },
+  {
+   "type": "library",
    "name": "objc2-core-audio",
    "version": "0.3.2",
    "licenses": [

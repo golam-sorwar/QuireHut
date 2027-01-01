@@ -18,7 +18,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 | --- | --- |
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
-| Camera RAW photos | Save the photo as JPG or TIFF in another program first |
+| Camera RAW photos | On macOS and Windows QuireHut tries the system decoder first (not yet tried on real computers); everywhere else it opens the embedded JPEG preview inside the file, which may be smaller than the sensor image |
 | Converting a web page from its address | Open the page in Browser and choose **More → Send to Markdown Studio**, or save it in your usual browser and open the file in QuireHut |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
@@ -94,7 +94,7 @@ When you compare or clean tables:
 
 ## Video, sound and recording
 
-- **Videos from newer phones** may use a format called HEVC. You can take out the sound or copy the video, but not convert or trim it. To avoid this, choose the most compatible format in your phone's camera settings.
+- **Videos from newer phones** may use a format called HEVC. On every system you can take out the sound or copy the video with **Original**. Converting or trimming HEVC uses the system decoder on macOS and Windows where available (not yet tried on real computers). On Linux, HEVC can't be converted yet.
 - **Editing.** You can cut, join and add sound. There is no timeline with several layers.
 - **Removing the background of a video** needs an evenly lit green or blue wall.
 - **The screen overlay** is on only on Mac. On Windows and Linux it is off and hasn't been tested. It takes areas and whole screens. Windows are taken with the system picker.

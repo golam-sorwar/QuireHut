@@ -29,7 +29,7 @@ const keptNames = [
   'PDF to Excel',
   'Compare documents',
 ];
-const freshNames = ['Fill or build a form', 'Scan from a device', 'Resize image', 'Markdown Studio'];
+const freshNames = ['Light and colour', 'Remove background', 'Compress PDF', 'Merge'];
 
 function pinButton(root: ReturnType<typeof mount>, tool: string) {
   const row = root.findAll('li').find((el) => el.text().includes(tool));

@@ -116,7 +116,7 @@ The per-request **Omit session cookies** option bypasses session cookie reads an
 
 ## Redaction
 
-Redaction rebuilds the marked pages as pictures before saving, so removed text is not left as selectable text on those pages. QuireHut checks the saved result. Save a copy and search that copy for a word you removed.
+Redaction rebuilds every marked page as a picture so removed text cannot remain selectable on those pages. Kept pages are copied through a fresh page table that strips parent-tree, structure, article-thread, metadata, piece-info and extra-action references, rewrites internal links and destinations to the new page objects, and keeps only `http:`, `https:` and `mailto:` web links with a strict allowlist of link keys. Before saving, QuireHut checks the result for the expected page counts, unreachable objects, removed terms and text taken from under each mark (including case-insensitive UTF-16). If the same words appear visibly on a kept page, or if comments or form text on a kept page were left out, QuireHut warns you and names the pages. Save a copy and search that copy for any word you removed.
 
 ## Supported versions
 

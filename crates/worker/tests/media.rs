@@ -1724,9 +1724,9 @@ fn make_film_renders_titles_and_colour() {
         a.pixels()
             .zip(b.pixels())
             .map(|(p, q)| {
-                (p[0] as i32 - q[0] as i32).abs() as u64
-                    + (p[1] as i32 - q[1] as i32).abs() as u64
-                    + (p[2] as i32 - q[2] as i32).abs() as u64
+                (p[0] as i32 - q[0] as i32).unsigned_abs() as u64
+                    + (p[1] as i32 - q[1] as i32).unsigned_abs() as u64
+                    + (p[2] as i32 - q[2] as i32).unsigned_abs() as u64
             })
             .sum()
     };
@@ -1849,7 +1849,7 @@ fn make_film_mixes_sound_ducks_and_limits() {
             "-",
         ],
     );
-    let samples: Vec<i16> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let samples: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
     let rms = |start: f64, end: f64| -> f64 {
         let a = ((start * 48000.0) as usize).min(samples.len());
         let b = ((end * 48000.0) as usize).min(samples.len());

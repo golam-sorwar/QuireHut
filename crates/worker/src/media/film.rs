@@ -260,7 +260,7 @@ fn total_duration(work: &Work, film: &film::Film, sources: &[Option<Source>]) ->
             let (from, to) = clip_time(c, src_dur);
             ((to - from) / (c.speed.max(0.1) as f64)).max(0.04)
         };
-        // basic transition overlap not applied (G29 owns transitions); keep full duration.
+        // Basic transition overlap is not applied yet; keep full duration.
         total += dur;
     }
     total.max(0.04)
@@ -1148,7 +1148,7 @@ mod tests {
         let a = make_clip(dir.path(), "a.mp4", 0.4);
         let b = make_clip(dir.path(), "b.mp4", 0.3);
         let c = make_clip(dir.path(), "c.mp4", 0.5);
-        let inputs = vec![a, b, c];
+        let inputs = [a, b, c];
         let cases = [
             (vec![(0u32, 0u64, 400u64, 1.0f32)], 0.4f64),
             (vec![(0, 0, 200, 1.0), (1, 0, 300, 1.0)], 0.5f64),

@@ -76,6 +76,7 @@
       {"ext": ["svg"], "mimeType": "image/svg+xml", "name": "SVG picture", "role": "Editor", "rank": "Alternate"},
       {"ext": ["ico"], "mimeType": "image/vnd.microsoft.icon", "name": "Icon", "role": "Editor", "rank": "Alternate"},
       {"ext": ["psd"], "mimeType": "image/vnd.adobe.photoshop", "name": "Photoshop picture", "role": "Editor", "rank": "Alternate"},
+      {"ext": ["dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2"], "name": "Camera RAW photo", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["docx"], "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "name": "DOCX", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["xlsx"], "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "name": "XLSX", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["pptx"], "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "name": "PPTX", "role": "Viewer", "rank": "Alternate"},

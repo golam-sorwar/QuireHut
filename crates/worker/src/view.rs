@@ -1537,8 +1537,8 @@ mod tests {
             _ => panic!("missing image"),
         }
         warm.go(Ask::Close { id: "a".into() }).unwrap();
-        assert!(warm.docs.get("a").is_none());
+        assert!(!warm.docs.contains_key("a"));
         warm.go(Ask::Close { id: "b".into() }).unwrap();
-        assert!(warm.docs.get("b").is_none());
+        assert!(!warm.docs.contains_key("b"));
     }
 }

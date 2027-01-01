@@ -676,8 +676,10 @@ mod tests {
         let m1 = part_mask(p.image(), &s1).unwrap();
         apply_part(&mut p, &bright(), &m1).unwrap();
         let mid = p.image().to_rgba8().get_pixel(10, 5)[0];
-        let mut dark = ff_core::Adjust::default();
-        dark.brightness = -100.0;
+        let dark = ff_core::Adjust {
+            brightness: -100.0,
+            ..Default::default()
+        };
         let m2 = part_mask(p.image(), &s1).unwrap();
         apply_part(&mut p, &dark, &m2).unwrap();
         let end = p.image().to_rgba8().get_pixel(10, 5)[0];

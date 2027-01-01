@@ -18,7 +18,7 @@ Check the input and output columns before choosing a [tool](tools.md). For a fil
 | BMP, ICO | Yes | Yes | ICO is written in several sizes |
 | SVG | Yes | No | Drawn at the size you need. Scripts and linked files are ignored |
 | PSD | Composite image only | No | Requires a saved, flattened preview. Individual layers cannot be edited |
-| Camera RAW | No | No | Develop the photo in another program first |
+| Camera RAW | Partial | No | macOS and Windows try the system decoder first (not yet tried on real computers); otherwise QuireHut reads the embedded JPEG preview from the file and says so |
 
 You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. An icon containing a PNG without transparency opens when only one picture matches the selected size.
 
@@ -132,7 +132,7 @@ The built-in [video and audio tools](guides/media-capture.md#convert-video-or-ex
 | GIF | GIF | – |
 | MP3, AAC, M4A, OGG, Opus, FLAC, WAV, AIFF | – | The one the format is named after; AAC in M4A, Vorbis in OGG |
 
-- **Videos from newer phones** may use HEVC. You can copy them into another format with **Original** or take out their sound. They can't be converted or trimmed yet.
+- **Videos from newer phones** may use HEVC. You can copy them with **Original** or take out their sound on every system. Converting or trimming HEVC uses the system decoder on macOS and Windows when available (not yet tried on real computers); on Linux, HEVC can only be copied or have its sound extracted.
 - **A size limit** is met by measuring the finished file.
 - **HDR** videos stay HDR in MP4, MKV and WebM, or become ordinary colours when you choose that.
 - WAV, AIFF and FLAC keep 24 bits when the original has them.

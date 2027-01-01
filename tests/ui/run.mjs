@@ -1607,6 +1607,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await page.getByLabel('Guides for a face').selectOption('none');
 
     await tab('Adjust');
+    await page.locator('summary.fold-head', { hasText: 'Curves' }).click();
     await page.getByRole('button', { name: 'Add a point' }).click();
     const point = page.getByRole('button', { name: /point 2: 128 becomes/ });
     await point.focus();

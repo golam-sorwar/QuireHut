@@ -2310,7 +2310,7 @@ mod tests {
 
     #[test]
     fn decoder_threads_are_limited_for_each_input() {
-        // The budget comes from the broker (G11); decoder and filter args follow it.
+        // The budget comes from the broker; decoder and filter args follow it.
         THREADS.store(6, Ordering::Relaxed);
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut cmd = Command::new("ffmpeg");
@@ -2827,9 +2827,13 @@ mod tests {
         let sound = go("mp3", json!({})).unwrap();
         fs::remove_file(sound.file).unwrap();
         match go("mp4", json!({})) {
-            Ok(_) => assert!(readable("hevc")),
+            Ok(_) => assert!(readable("hevc") || system::can_read("hevc")),
             Err(FfError::InvalidRequest { detail }) => {
-                assert!(!readable("hevc") && detail.contains("HEVC") && detail.contains("Original"))
+                assert!(
+                    !(readable("hevc") || system::can_read("hevc"))
+                        && detail.contains("HEVC")
+                        && detail.contains("Original")
+                )
             }
             Err(e) => panic!("{e:?}"),
         }
