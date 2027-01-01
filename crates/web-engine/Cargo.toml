@@ -19,9 +19,78 @@ url = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSURLRequest"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "NSResponder",
+    "NSUserInterfaceItemIdentification",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSKeyValueObserving",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSProcessInfo",
+    "NSProgress",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSTimer",
+    "NSURL",
+    "NSURLAuthenticationChallenge",
+    "NSURLCredential",
+    "NSURLProtectionSpace",
+    "NSURLRequest",
+    "NSURLResponse",
+    "NSURLSession",
+    "NSUUID",
+] }
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKDownload",
+    "WKDownloadDelegate",
+    "WKFindConfiguration",
+    "WKFindResult",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKNavigationResponse",
+    "WKOpenPanelParameters",
+    "WKPDFConfiguration",
+    "WKPreferences",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKUserContentController",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataRecord",
+    "WKWebsiteDataStore",
+    "WKWindowFeatures",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"

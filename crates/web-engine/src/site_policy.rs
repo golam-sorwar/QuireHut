@@ -23,7 +23,7 @@ pub enum Verdict {
     Refuse(Failure),
 }
 
-const LOCAL: [&str; 10] = [
+pub(crate) const LOCAL: [&str; 10] = [
     "localhost",
     "local",
     "localdomain",

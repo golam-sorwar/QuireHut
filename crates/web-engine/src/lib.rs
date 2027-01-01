@@ -239,6 +239,8 @@ pub enum Failure {
     Unsupported,
     NoSecureConnection,
     TooManyRedirects,
+    /// The process of the page ended.
+    Stopped,
     Other,
 }
 
