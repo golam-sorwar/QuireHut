@@ -79,6 +79,8 @@ export function checkBrowserBuild(executable) {
 if (import.meta.main) {
   if (trial) {
     if (process.env.CI) throw new Error('A trial installer is only for the computer that built it.');
+    // Only a .deb gets its engines in the folder where the programs of a trial look.
+    if (process.platform === 'linux' && /appimage|rpm/.test(options[0])) throw new Error('A trial for Linux is a .deb.');
     // Cargo reads these in place of the release profile in Cargo.toml, which stays as it is for real installers.
     Object.assign(process.env, {
       CARGO_TARGET_DIR: join(root, 'target/trial'),
@@ -158,6 +160,15 @@ if (import.meta.main) {
   const bundle = { externalBin: programs.map((n) => `binaries/${n}`), resources };
   if (platform === 'darwin') bundle.macOS = { frameworks: [`${top}vendor/pdfium/lib/libpdfium.dylib`] };
   if (platform === 'linux' && heif) bundle.linux = { deb: { depends: ['libheif1 (>= 1.17)'] } };
+  if (platform === 'linux' && trial) {
+    // The bundler names the folder after the product, and the programs look for their engines in the one of the real name.
+    const files = {};
+    for (const [from, to] of Object.entries(resources)) {
+      files[`/usr/lib/QuireHut/${to}`] = from;
+      delete resources[from];
+    }
+    bundle.linux = { deb: { ...bundle.linux?.deb, files } };
+  }
   const config = (name, bundle) => {
     const at = join(shell, 'binaries', name);
     const own = {

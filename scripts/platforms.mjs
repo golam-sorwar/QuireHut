@@ -4,7 +4,7 @@
 //   node scripts/platforms.mjs                            says what this computer can check, and what it cannot
 //   node scripts/platforms.mjs lint [system…]             Clippy for the whole workspace, warnings are errors
 //   node scripts/platforms.mjs test [system…]             builds the tests, and runs them where that is possible
-//   node scripts/platforms.mjs installer [system…]        a trial installer, never for other people. On a Mac it is also tried
+//   node scripts/platforms.mjs installer [system…]        a trial installer, never for other people. It is tried too
 //   node scripts/platforms.mjs run linux[-amd64] <command…>   anything else in the Linux machine
 //   node scripts/platforms.mjs forget                     deletes the builds, volumes and images that it made for this checkout
 //
@@ -328,6 +328,13 @@ function macInstaller() {
 }
 const rosetta = () => spawnSync('arch', ['-x86_64', '/usr/bin/true']).status === 0;
 
+// A package whose programs do not find their engines still installs and starts, so it has to draw a page.
+const tryLinux = `tried=$(mktemp -d)
+dpkg-deb -x target/trial/release/bundle/deb/*.deb "$tried"
+"$tried/usr/bin/quirehut-cli" convert crates/pdf/tests/made/writer.pdf --to png --out "$tried/pages"
+find "$tried/pages" -name '*.png' -size +1k | grep -q . || { echo 'The package could not draw a PDF.' >&2; exit 1; }
+rm -r "$tried"`;
+
 const linuxReady = () =>
   process.platform === 'linux' ? 'this is Linux, so the ordinary commands check it' : dockerTools().missing;
 
@@ -370,7 +377,10 @@ for (const system of [systems.linux, systems['linux-amd64']]) {
   system.lint = () => linux(system.arch(), lintLinux);
   system.test = () => linux(system.arch(), `${page}\nsh scripts/test.sh`);
   system.installer = () =>
-    linux(system.arch(), `${page}\nnode scripts/package.mjs --trial\ncp target/trial/release/bundle/deb/*.deb /packages/`);
+    linux(
+      system.arch(),
+      `${page}\nrm -f target/trial/release/bundle/deb/*.deb\nnode scripts/package.mjs --trial\n${tryLinux}\ncp target/trial/release/bundle/deb/*.deb /packages/`,
+    );
 }
 
 const source = (file) => (existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '');
