@@ -376,11 +376,12 @@ impl Registry {
         }
         let mut record = Record::read(&dir.join(FILE))?;
         // A preview can share a release's version. Only replace an exact copy
-        // of the sample guide or the Browser guide shipped in 1.3.0.
+        // of the sample guide or a Browser guide of an earlier release.
         let previous = match record.payload.len() {
             4393 => Some("8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b"),
             2424 => Some("7fb47966da74dc49b705896020f8bcc802658f0f729d728411698370d3e460e8"),
             2601 => Some("9ab5f4f42fd7abe1c19031022df44ccc2402dc5760ef54bd7b16fff9408602d9"),
+            2695 => Some("d683c774de7ef2103482c52dad39e579eb35c8dfec12aec12eff0fb0cc7e6c1d"),
             _ => None,
         };
         let upgrade = previous.is_some_and(|hash| {
@@ -532,6 +533,7 @@ mod tests {
         for guide in [
             include_bytes!("sample-guide.txt").as_slice(),
             include_bytes!("browser-guide-1.3.0.txt").as_slice(),
+            include_bytes!("browser-guide-1.5.0.txt").as_slice(),
         ] {
             check_guide_upgrade(guide);
         }

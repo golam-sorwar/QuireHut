@@ -56,7 +56,7 @@ function startLinks(id, visible, kind, entries) {
   // A short shelf, with the full collection always in Library. No favicon fetches.
   for (const {id, url} of entries.slice(0, section === links ? 12 : 4)) {
     const label = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-    const visit = control('visit-' + kind + ':' + id, 'Review ' + url, kind === 'bookmark' ? 'star' : 'restore', label);
+    const visit = control('visit-' + kind + ':' + id, 'Open ' + url, kind === 'bookmark' ? 'star' : 'restore', label);
     visit.dir = 'ltr';
     if (kind === 'bookmark') bookmarkActions(visit, {id,url});
     links.append(visit);

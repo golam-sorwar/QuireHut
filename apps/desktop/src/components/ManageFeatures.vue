@@ -20,9 +20,9 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary: 'Read public articles in Reader Mode without page scripts or cookies. Review each address before connecting.',
+    summary: 'Open websites in tabs, with bookmarks, downloads and separate profiles. It connects when you open an address.',
     runtime:
-      'Enabling Browser opens no pages. Disabling removes it from Tools while keeping your saved data, and you can re-enable it anytime. Your choice carries over across updates. Interactive sites and local projects need a compatible preview build.',
+      'Enabling Browser opens no pages. Websites you open can store cookies and connect to other services, as in any browser. Where this computer cannot show websites, Browser offers your default browser. Disabling removes it from Tools while keeping your saved data. Your choice carries over across updates.',
   },
   {
     id: 'writing-assistant',

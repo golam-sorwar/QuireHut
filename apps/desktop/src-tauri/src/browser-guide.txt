@@ -1,20 +1,24 @@
-Search and open pages
+Search and open websites
 
-Browser is available only in trial builds on supported systems. Check Manage Features first. You can use Writing Assistant in Markdown Studio even when Browser is unavailable.
+Browser is available only on supported systems. Check Manage Features first. You can use Writing Assistant in Markdown Studio even when Browser is unavailable.
 
-Use the address bar to enter a web address or search. Choose the search engine in More → Browser settings. Typing stays on this device. Check the destination before continuing. A search sends the terms to the chosen engine. Remove private details from a query or address first.
+Type a web address or a search into the address bar and press Enter. Choose the search engine in More → Browser settings. What you type stays on this device until you press Enter. A search then sends your words to the chosen engine. If they look like a password or key, Browser asks first.
 
-Reader Mode opens public text without scripts or cookies. A compatible preview build also offers Browse for interactive sites. These sites can store cookies and connect to other services. For unsupported sign-ins, calls or downloads, review the destination and open it in your default browser. Sign-ins stay separate.
+Websites run as in other browsers. They can store cookies, play media and connect to other services. Browser blocks the camera, the microphone and addresses on your own network. A site asks before it uses your location or shows notifications. If a website does not work here, choose More → Open in default browser. Sign-ins stay separate there.
 
 Manage your tabs
 
-Use the plus button for a new tab or choose More → New private tab. The active tab has a solid underline. Private tabs stay out of bookmarks, session history and recently closed tabs. Sites and your network may still see your requests.
+Use the plus button for a new tab or choose More → New private tab. Private tabs share one temporary session and stay out of bookmarks, history and recently closed tabs. Sites and your network may still see your requests.
 
-Use the star to bookmark an eligible address. Choose More → Bookmarks and history to find bookmarks and manage optional session history. Use Browser settings to choose which shortcuts appear on new tabs.
+Use the star to bookmark a page. Choose More → Bookmarks and history to find bookmarks and manage optional session history. Use Browser settings to choose which shortcuts appear on new tabs.
 
-Choose More → Tabs and resources to find tabs, change their order or choose a memory setting. Pin keeps a tab in place. Keep active protects a Reader Mode page from unloading. Only inactive reader pages with safe addresses can unload. Reopen an unloaded tab to review and reload its address. Keep a separate copy of important work before you close a tab or window.
+A profile keeps its own cookies and sign-ins. Choose More → Add profile to keep work and personal sites apart. Erase a profile to remove its cookies and site data.
 
-Use Control on Windows and Linux while the Browser toolbar has focus. Press it with L for the address bar, T for a new tab, Shift and A to find a tab, or Shift and T to reopen an eligible closed tab.
+Choose More → Tabs and resources to find tabs, change their order or put one to sleep. Sleep frees memory and loses text that you typed on the page. A sleeping tab opens its page again when you select it.
+
+Files you download go to your Downloads folder. A file there is never replaced. The new one gets a number.
+
+Use Control on Windows and Linux, or Command on a Mac. Press it with L for the address bar, T for a new tab, W to close a tab, Shift and A to find a tab, or Shift and T to reopen a closed tab.
 
 Review a rewrite
 
