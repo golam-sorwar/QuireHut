@@ -57,7 +57,6 @@ import {
   type MergePageSlot,
 } from '@/lib/mergePages';
 import { applyVideoChoice, matchesVideoChoice, videoChoices } from '@/lib/media';
-import type { ExtraDestination } from '@/lib/sendTo';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
@@ -72,19 +71,6 @@ const files = ref<OpenedFile[]>([...props.files]),
 const isVideoTool = computed(() => props.tool.id === 'convert-video');
 const settingsOpen = ref(props.tool.id !== 'convert-video' || Object.keys(props.values).length > 0);
 const chosen = ref('');
-const videoSendTo = computed<ExtraDestination[]>(() =>
-  props.tool.group === 'Video Tools' && props.tool.id !== 'film' && usable.value.length
-    ? [
-        {
-          id: 'film',
-          label: 'Video editor',
-          hint: 'Put clips together, trim them and save one video',
-          icon: 'video',
-          run: () => void openTool('film', usable.value),
-        },
-      ]
-    : [],
-);
 function pickChoice(choice: (typeof videoChoices)[number]) {
   if (choice.values === 'audio') {
     void openTool('convert-audio', usable.value);
@@ -520,7 +506,7 @@ onUnmounted(() => {
           <h1>{{ tool.name }}</h1>
           <p class="muted">{{ tool.summary }}</p>
         </div>
-        <SendTo v-if="media && current" :key="'send-' + current.handle" :file="current" :more="videoSendTo" />
+        <SendTo v-if="media && current" :key="'send-' + current.handle" :file="current" />
       </header>
       <FileList
         v-if="!tool.blank && !(media && current && usable.length === 1)"

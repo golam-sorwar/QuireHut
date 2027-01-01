@@ -367,9 +367,9 @@ export function mediaTool(isVideo: boolean): Tool {
     icon: noun,
     name: isVideo ? 'Convert and compress video' : 'Convert and extract audio',
     aliases:
-      formats.join(' ') +
-      (isVideo ? ' rotate flip crop portrait landscape' : ' artist album title metadata') +
-      ' speed trim encode compress batch extract sound film movie',
+      (isVideo
+        ? 'mp4 mov mkv avi webm m4v mpeg ts flv gif rotate flip crop portrait landscape'
+        : formats.join(' ') + ' artist album title metadata') + ' speed trim encode compress batch extract sound film movie',
     summary: isVideo ? 'Change format, trim clips or fit a file size' : 'Trim sound, convert music or save audio from a video',
     view: 'form',
     many: true,
@@ -1009,17 +1009,6 @@ export function matchesVideoChoice(current: Values, choice: VideoChoice): boolea
 }
 
 export const mediaTools: Tool[] = [
-  {
-    id: 'film',
-    view: 'page',
-    name: 'Video editor',
-    summary: 'Put clips together, trim them and save one video',
-    icon: 'video',
-    group: 'Video Tools',
-    aliases: 'video editor edit film timeline join clips trim cut sequence movie',
-    kinds: ['media'],
-    many: true,
-  },
   mediaTool(true),
   mediaTool(false),
   splitting(true),
