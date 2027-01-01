@@ -7,8 +7,20 @@
 import { duplicateLibraries } from './size-guard.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,9 +102,6 @@ if (import.meta.main) {
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'true',
     });
   }
-  // The script that Tauri uses for a disk image with a licence breaks at a space. Say so before minutes of compiling.
-  if (process.platform === 'darwin' && !trial && root.includes(' ') && (options[0] ?? 'dmg').includes('dmg'))
-    throw new Error('A disk image needs a checkout without spaces in its path. "node scripts/package.mjs app" makes the application here.');
   const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
   const app = join(root, 'apps/desktop');
   const shell = join(app, 'src-tauri');
@@ -194,7 +203,9 @@ if (import.meta.main) {
 
   function bundleApp(name, options, formats) {
     checkBrowserBuild(join(built, `QuireHut${exe}`));
-    tauri('bundle', '--config', config(name, options), '--bundles', formats);
+    const bundle = () => tauri('bundle', '--config', config(name, options), '--bundles', formats);
+    if (platform === 'darwin' && formats.includes('dmg') && root.includes(' ')) withoutSpaces(bundle);
+    else bundle();
   }
 
   const usual = trial
@@ -264,6 +275,24 @@ if (import.meta.main) {
   if (trial) console.log(`A trial, only for this computer: ${join(built, 'bundle')}`);
 }
 
+// The script that Tauri writes for a disk image cuts its own path at a space. It gets a link to the same folder instead.
+function withoutSpaces(bundle) {
+  const work = mkdtempSync(join(tmpdir(), 'quirehut-dmg-'));
+  const link = join(work, 'target');
+  const before = process.env.CARGO_TARGET_DIR;
+  symlinkSync(before ?? join(root, 'target'), link);
+  process.env.CARGO_TARGET_DIR = link;
+  try {
+    bundle();
+  } finally {
+    if (before === undefined) delete process.env.CARGO_TARGET_DIR;
+    else process.env.CARGO_TARGET_DIR = before;
+    // Only the link, never what it leads to.
+    unlinkSync(link);
+    rmSync(work, { recursive: true });
+  }
+}
+
 function trialImage(appBundle) {
   const dir = join(built, 'bundle/dmg');
   mkdirSync(dir, { recursive: true });
@@ -282,8 +311,10 @@ function updateImage(appBundle, identity) {
   const image = join(dir, files[0]);
   const work = mkdtempSync(join(dir, '.repack-'));
   const shadow = join(work, 'changes');
-  const mount = join(work, 'volume');
-  const verifyMount = join(work, 'verify');
+  // macOS mounts nothing in a folder on an external disk.
+  const mounts = mkdtempSync(join(tmpdir(), 'quirehut-mount-'));
+  const mount = join(mounts, 'volume');
+  const verifyMount = join(mounts, 'verify');
   const result = join(work, 'signed.dmg');
   mkdirSync(mount);
   execFileSync('hdiutil', ['attach', image, '-nobrowse', '-shadow', shadow, '-mountpoint', mount], {
@@ -317,6 +348,7 @@ function updateImage(appBundle, identity) {
   if (identity !== '-') run('codesign', ['--force', '--sign', identity, result]);
   renameSync(result, image);
   rmSync(work, { recursive: true });
+  rmSync(mounts, { recursive: true });
 }
 
 // Re-packs Linux .deb with standard xz compression (Ubuntu 24.04 & Debian 13) and checks byte-for-byte equality.
