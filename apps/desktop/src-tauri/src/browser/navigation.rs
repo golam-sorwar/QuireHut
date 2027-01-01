@@ -17,6 +17,10 @@ pub enum Request {
     Submit(String, String),
     Follow(u64, String),
     #[cfg(feature = "project-preview")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "The other engines open the new tab themselves")
+    )]
     Link(u64, u64, Url),
     ReviewSearch(u64),
     Confirm(u64, bool),

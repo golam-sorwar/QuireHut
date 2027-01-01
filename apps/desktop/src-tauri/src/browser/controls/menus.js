@@ -35,8 +35,8 @@ function findMatch(previous) {
 }
 window.findResult = ({id,count}) => {
   if (findBar.hidden || !lastFind || findText.value !== lastFind ||
-      id !== state?.readers?.find(reader => reader.current)?.id || !Number.isSafeInteger(count) || count < 0) return;
-  byId('findCount').textContent = count === 0 ? 'No matches' : count + (count === 1 ? ' match' : ' matches');
+      id !== state?.readers?.find(reader => reader.current)?.id || count !== null && !(Number.isSafeInteger(count) && count >= 0)) return;
+  byId('findCount').textContent = count === null ? 'Found' : count === 0 ? 'No matches' : count + (count === 1 ? ' match' : ' matches');
 };
 byId('findButton').onclick = openFind;
 byId('findClose').onclick = () => closeFind(true);

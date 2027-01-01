@@ -15,7 +15,10 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
     let mode = if cfg!(feature = "project-preview") {
-        assert_eq!(target, "linux", "The interactive preview requires Linux");
+        assert!(
+            target == "linux" || std::env::var("PROFILE").as_deref() != Ok("release"),
+            "Websites open on this system in development builds only"
+        );
         "live"
     } else if cfg!(feature = "browser-reader") {
         "reader"

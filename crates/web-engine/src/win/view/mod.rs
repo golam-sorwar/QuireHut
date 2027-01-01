@@ -83,6 +83,8 @@ pub(super) struct View {
     /// What the Browser asked for before the engine was ready.
     want: RefCell<Want>,
     page: RefCell<PageState>,
+    /// Where the newest navigation of the page itself wanted to go.
+    aim: RefCell<Option<Url>>,
     asks: RefCell<HashMap<u64, Deferred>>,
     downloads: RefCell<HashMap<u64, Download>>,
     next: Cell<u64>,
@@ -151,6 +153,7 @@ impl View {
                 url,
             }),
             page: RefCell::new(PageState::default()),
+            aim: RefCell::new(None),
             asks: RefCell::new(HashMap::new()),
             downloads: RefCell::new(HashMap::new()),
             next: Cell::new(1),
@@ -210,8 +213,17 @@ impl View {
 
     fn fail(self: &Rc<Self>, reason: Failure) {
         self.page.borrow_mut().loading = false;
-        self.emit(Event::Failed { view: self.id, reason });
+        self.emit_failed(reason);
         self.changed();
+    }
+
+    fn emit_failed(&self, reason: Failure) {
+        let url = self.aim.borrow().clone();
+        self.emit(Event::Failed {
+            view: self.id,
+            url,
+            reason,
+        });
     }
 
     /// The environment could not be made or could not make this view.
@@ -463,9 +475,11 @@ impl View {
             popup: self.popup_navigation.get() == Some(navigation),
             click,
         };
-        let verdict = match Url::parse(&uri) {
-            Ok(url) => decide(&url, visit),
-            Err(_) => Verdict::Refuse(Failure::Unsupported),
+        let aim = Url::parse(&uri).ok();
+        self.aim.replace(aim.clone());
+        let verdict = match aim {
+            Some(url) => decide(&url, visit),
+            None => Verdict::Refuse(Failure::Unsupported),
         };
         if verdict != Verdict::Open {
             // SAFETY: a COM call on the UI thread on arguments of this event.
@@ -609,7 +623,7 @@ impl View {
             status => Some(failure(status)),
         };
         if let Some(reason) = reason {
-            self.emit(Event::Failed { view: self.id, reason });
+            self.emit_failed(reason);
         }
         self.changed();
         Ok(())

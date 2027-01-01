@@ -17,7 +17,7 @@ default = ["browser-reader"]
 # Reader Mode ships enabled; preview and fixtures remain developer-only.
 browser-reader = []
 browser-fixtures = ["browser-reader"]
-project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "tokio/rt", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "tokio/rt", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "web-engine/mac-live", "web-engine/win-live"]
 
 [dependencies]
 ff-broker = { path = "../../../crates/broker" }
