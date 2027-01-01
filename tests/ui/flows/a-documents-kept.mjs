@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const python = (code, ...args) => execFileSync('python3', ['-I', '-c', code, ...args], { encoding: 'utf8' });
@@ -59,14 +59,14 @@ with open(sys.argv[2], 'w') as f:
   await press('Create 40 letters');
   await letters.getByText(/^Creating letter ([4-9]|\d\d) of 40/).waitFor({ timeout: 60000 });
   await crash();
-  // A hard stop during publish can leave one private copy. Exercise that case
-  // even when the stop fell between letters. A retry must leave it untouched.
-  const pending = readdirSync(folder).filter((name) => /^\.[a-f0-9]{32}\.tmp$/.test(name));
-  assert.ok(pending.length <= 1, 'only one letter was in progress');
-  const partial = pending[0] ?? '.0123456789abcdef0123456789abcdef.tmp';
-  if (!pending.length) writeFileSync(join(folder, partial), 'unfinished', { flag: 'wx' });
-  const before = new Map(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name))]));
-  const completed = before.size - 1;
+  // The workspace and destination share a filesystem. Even after a crash only finished letters belong here.
+  const names = () => {
+    const files = readdirSync(folder).sort();
+    for (const name of files) assert.match(name, /^\d{4}-.+\.docx$/);
+    return files;
+  };
+  const before = new Map(names().map((name) => [name, readFileSync(join(folder, name))]));
+  const completed = before.size;
   assert.ok(completed > 0 && completed < 40, `the program ended in the middle, after ${completed}`);
   await start('folder');
   await answer(folder);
@@ -76,11 +76,23 @@ with open(sys.argv[2], 'w') as f:
     .getByText(`Saved ${saved} ${saved === 1 ? 'letter' : 'letters'}. ${completed} ${completed === 1 ? 'was' : 'were'} there already`)
     .waitFor({ timeout: 120000 });
   await shot('letters-results');
-  const after = readdirSync(folder).filter((name) => name !== partial).sort();
+  const after = names();
   assert.equal(after.length, 40, JSON.stringify(after));
-  assert.ok(after.every((name) => name.endsWith('.docx')));
-  assert.equal(new Set(after.map((name) => name.split('-')[0])).size, 40, 'nobody has two letters');
+  assert.deepEqual(
+    after.map((name) => Number(name.split('-')[0])),
+    Array.from({ length: 40 }, (_, i) => i + 1),
+  );
   for (const [name, bytes] of before) assert.deepEqual(readFileSync(join(folder, name)), bytes, name);
+  python(
+    `
+import pathlib, sys, zipfile, xml.etree.ElementTree as ET
+for i, path in enumerate(sorted(pathlib.Path(sys.argv[1]).iterdir()), 1):
+    with zipfile.ZipFile(path) as doc:
+        body = ET.fromstring(doc.read('word/document.xml'))
+        assert f'Dear Learner {i}' in [''.join(p.itertext()) for p in body.findall('.//{*}p')], path.name
+`,
+    folder,
+  );
 
   await letters.getByLabel('Output').selectOption('separate');
   await press('Preview letters');

@@ -247,6 +247,9 @@ fn a_file_in_the_folder_counts_only_as_the_letter_of_the_person_it_is_for() {
             };
             (0..3).map(one).collect::<Vec<_>>()
         };
+        // A pre-existing file is never ours to remove, even if it looks like a staged copy.
+        let unrelated = a.path("out/.0123456789abcdef0123456789abcdef.tmp");
+        std::fs::write(&unrelated, b"unrelated notes").unwrap();
         let first = "Mr,Adam\nMs,Berta\nMs,Carla\n";
         assert_eq!(run(first), ["saved"; 3]);
         assert_eq!(run(first), ["kept"; 3]);
@@ -261,6 +264,7 @@ fn a_file_in_the_folder_counts_only_as_the_letter_of_the_person_it_is_for() {
         std::fs::write(&berta, b"notes of somebody").unwrap();
         assert_eq!(run("Ms,Berta\nMs,Carla\nMr,Dan\n"), ["kept", "conflict", "kept"]);
         assert_eq!(std::fs::read(&berta).unwrap(), b"notes of somebody");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated notes");
     }
 }
 
