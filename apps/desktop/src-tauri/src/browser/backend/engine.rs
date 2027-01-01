@@ -4,7 +4,9 @@ use super::{
     UnsupportedReason,
 };
 use crate::browser::{
-    download_item::{folder, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NO_FOLDER, WRITE_ERROR},
+    download_item::{
+        folder, numbered, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NO_FOLDER, WRITE_ERROR,
+    },
     profiles,
     project::{Movement, Status},
     readers::Command,
@@ -483,12 +485,30 @@ fn sweep(folder: &Path) {
 /// Windows warns about a program from the internet only when the file carries this mark.
 #[cfg(windows)]
 fn mark(part: &Path) -> io::Result<()> {
+    // Writing the mark would make a file that is gone again, and empty.
+    let file = fs::File::open(part)?;
     let mut place = part.as_os_str().to_owned();
     place.push(":Zone.Identifier");
     if fs::read_to_string(&place).is_ok_and(|text| text.contains("ZoneId=")) {
         return Ok(());
     }
-    fs::write(&place, "[ZoneTransfer]\r\nZoneId=3\r\n")
+    // Some disks can hold no mark. Then the file is kept without one, as other browsers do.
+    fs::write(&place, "[ZoneTransfer]\r\nZoneId=3\r\n").or_else(|error| if marks(&file) { Err(error) } else { Ok(()) })
+}
+
+/// Whether the disk of this file can keep a mark beside it. FAT32 and exFAT cannot.
+#[cfg(windows)]
+fn marks(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::GetVolumeInformationByHandleW};
+    /// `FILE_NAMED_STREAMS` of winnt.h.
+    const NAMED_STREAMS: u32 = 0x0004_0000;
+    let mut flags = 0;
+    // SAFETY: The handle belongs to an open file that outlives the call, and `flags` is a local.
+    let asked = unsafe {
+        GetVolumeInformationByHandleW(HANDLE(file.as_raw_handle()), None, None, None, Some(&mut flags), None)
+    };
+    asked.is_err() || flags & NAMED_STREAMS != 0
 }
 
 /// Gives a finished file its name. A file that is there already keeps its own, and this one gets a number.
@@ -500,7 +520,7 @@ fn keep(part: &Path, name: &str) -> io::Result<String> {
         let name = if n == 1 {
             name.to_owned()
         } else {
-            format!("{stem} ({n}){extension}")
+            numbered(stem, n, extension)
         };
         let to = part.with_file_name(&name);
         // A second name for the same file never replaces another file, which renaming could.
