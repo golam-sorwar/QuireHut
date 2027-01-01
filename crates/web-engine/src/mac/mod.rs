@@ -23,7 +23,7 @@ use objc2_app_kit::NSView;
 use objc2_foundation::{
     ns_string, NSBundle, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURLRequest, NSURL,
 };
-use objc2_web_kit::{WKPreferences, WKWebsiteDataStore};
+use objc2_web_kit::{WKPreferences, WKWebView, WKWebsiteDataStore};
 use page::{Page, Seat};
 use std::{
     cell::{Cell, RefCell},
@@ -194,6 +194,7 @@ fn support(mtm: MainThreadMarker) -> Support {
         && store.responds_to(sel!(setProxyConfigurations:))
         && store.responds_to(sel!(_setServiceWorkerOverridePreferences:))
         && WKPreferences::class().responds_to(sel!(_setPeerConnectionEnabled:))
+        && WKWebView::class().responds_to(sel!(_committedURL))
         && profiles::Network::load().is_some()
         // SAFETY: Called on the main thread, as the marker shows.
         && view::close_gaps(&*unsafe { WKPreferences::new(mtm) });

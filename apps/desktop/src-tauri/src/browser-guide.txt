@@ -12,7 +12,7 @@ Use the plus button for a new tab or choose More → New private tab. Private ta
 
 Use the star to bookmark a page. Choose More → Bookmarks and history to find bookmarks and manage optional session history. Use Browser settings to choose which shortcuts appear on new tabs.
 
-A profile keeps its own cookies and sign-ins. Choose Add profile under More, or under the profile button once you have several, to keep work and personal sites apart. Erase a profile to remove its cookies and site data.
+A profile keeps its own cookies and sign-ins. Choose Add profile under the profile button to keep work and personal sites apart. Erase a profile to remove its cookies and site data.
 
 Choose More → Tabs and resources to find tabs, change their order or put one to sleep. Sleep frees memory and loses text that you typed on the page. A sleeping tab opens its page again when you select it.
 

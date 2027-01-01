@@ -227,8 +227,6 @@ impl MacView {
             }) {
                 return;
             }
-            self.page.shown_address();
-            this.ahead.set(true);
             this.missed.set(false);
             this.upgrades.set(0);
             if back {

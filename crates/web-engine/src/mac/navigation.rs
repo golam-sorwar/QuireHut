@@ -97,9 +97,6 @@ impl Page {
         let Some(request) = request(url) else {
             return self.fail(Failure::Unsupported, url);
         };
-        // Settled first: WebKit reports the new address before it returns.
-        self.shown_address();
-        this.ahead.set(true);
         this.aim.replace(Some(url.clone()));
         // SAFETY: Called on the main thread with a request that is alive.
         unsafe { this.view.loadRequest(&request) };

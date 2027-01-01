@@ -69,13 +69,15 @@ A blank tab and typing are local. Enter opens a public website at once, and so d
 
 On Linux the engine uses SOCKS 5 to reach the guard. An HTTP proxy is not safe there: libsoup repeated the guard's password to websites and could be made to drop it by an address with a name and a password. Do not go back to it. On macOS the password is set on the proxy configuration before the data store is first used. Answering a challenge in the navigation delegate brings up a window of the system.
 
-**Ways around a proxy.** On macOS, WebRTC, WebTransport and early hints are switched off, and a compiled rule list blocks local names and addresses for pages and workers. If macOS lacks one of these switches, websites stay off. On Linux, WebRTC is off in WebKitGTK, and the sandbox gives the web process no network of its own. Without the sandbox, websites stay off there.
+**Ways around a proxy.** On macOS, WebRTC, WebTransport and early hints are switched off, and a compiled rule list blocks local names and addresses for pages and workers. If macOS lacks one of these switches, websites stay off. On Linux, WebRTC is off in WebKitGTK, and the sandbox gives the web process no network of its own, unless the screen itself is reached over a network with X11. Without the sandbox, websites stay off there.
 
 **The test.** A public page asks fourteen local hosts and names for everything a page can ask: pictures, frames, forms, sockets, workers, service workers, media lists, redirects and names that change their address. A listener waits on a port that was never used before, and a packet log runs beside it. A release passes only with no connection and no packet to a local address, on a release build of its own commit. With the guard stopped, no website may load.
 
-**Questions.** A page's dialogs, passwords, location, notifications and "leave this page" appear in the toolbar with the name of the site. They are shown as plain text. A page in the background gets No. From the third question on, **Stop asking** answers the rest with No. Camera, microphone, screen capture and script access to the clipboard are refused.
+**Questions.** A page's dialogs, passwords, location, notifications and "leave this page" appear in the toolbar with the name of the site. On Linux, "leave this page" is a window of its own. They are shown as plain text. A page in the background gets No. From the third question on, **Stop asking** answers the rest with No. Camera, microphone, screen capture and script access to the clipboard are refused.
 
-**Windows and links.** A window that follows a click becomes a tab and shares the store of its opener, because many sign-ins need that. Others are blocked. Mail and telephone links go to another program after a question. Other schemes do not open.
+**The address bar.** It names the site whose page is in view. A page that a site made itself, such as `blob:`, has the name of that site. Any other page without an address shows `about:blank`. On Linux that includes an empty pop-up, because every page that knows it can fill it. On a Mac, an empty pop-up shows the address of the page that filled it.
+
+**Windows and links.** A window that follows a click becomes a tab and shares the store of its opener, because many sign-ins need that. Others are blocked. Links for another program, such as mail and telephone links, do not open.
 
 **Downloads.** A file goes to the Downloads folder under an unfinished name and gets its final name without replacing anything. Linux reads the file back and records the origin. macOS adds the quarantine mark. Names with control characters, reserved names and link files are changed. These checks cannot detect malicious content.
 

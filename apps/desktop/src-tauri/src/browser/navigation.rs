@@ -399,6 +399,8 @@ impl Navigation {
             "progress":status.progress,
             "blocked":status.blocked || status.failure.is_some_and(refused),
             "message":message,
+            // The page before stays in view when the next one fails.
+            "older":project.is_some_and(|p| p.arrived()),
             "failed":status.failure.map(|_| status.missed.as_deref().unwrap_or_default()),
             "review":destination.map(Url::as_str),
             "sensitiveSearch":pending.is_some_and(|p| p.sensitive_search),

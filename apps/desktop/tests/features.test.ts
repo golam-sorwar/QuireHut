@@ -110,8 +110,8 @@ describe('optional workspaces', () => {
     expect(view.find('[aria-label="Open Writing Assistant"]').exists()).toBe(false);
     expect(view.text()).toContain('Ollama');
     expect(view.text()).toContain('Browser guide');
-    expect(view.text()).toContain('Reader Mode');
-    expect(view.text()).toContain('compatible preview build');
+    expect(view.text()).toContain('Open websites in tabs');
+    expect(view.text()).toContain('offers your default browser');
     const tool = toolById('browser')!;
     expect([view.text(), tool.summary, tool.aliases].join(' ')).not.toMatch(
       /practice notes|demo|sample|admin|student|test sessions/i,

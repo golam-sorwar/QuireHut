@@ -22,8 +22,8 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
-    Answer, Bounds, Closing, DownloadState, Engine, EngineView, Event, Failure, OpenSpec, PageAction, Question,
-    Support, ViewId,
+    site_policy::shown, Answer, Bounds, Closing, DownloadState, Engine, EngineView, Event, Failure, OpenSpec,
+    PageAction, Question, Support, ViewId,
 };
 
 thread_local! {
@@ -103,7 +103,7 @@ impl NativeSessionBackend for EngineBackend {
         let view = engine
             .open(&host.window, open, Rc::new(move |event| hear(&channel, event)))
             .map_err(|error| BackendError(error.0))?;
-        Ok(Page::new(spec.tab_id, view, proxy, profile, spec.url, true))
+        Ok(Page::new(spec.tab_id, view, proxy, profile, true))
     }
 
     fn erase(&self, session: Rc<profiles::Session>, _data: &Path, done: Box<dyn FnOnce(bool)>) {
@@ -124,7 +124,7 @@ impl NativeSessionBackend for EngineBackend {
         opener.popup.set(0);
         let made = engine()?.adopt(ViewId(view))?;
         let (channel, profile) = (opener.channel.clone(), opener.profile.clone());
-        let page = Page::new(view, made, channel, profile, opener.start.clone(), false);
+        let page = Page::new(view, made, channel, profile, false);
         // A window that the page fills itself is more than the way to a file.
         if !opener.popup_empty.get() {
             page.0.opener.replace(Rc::downgrade(&opener));
@@ -153,7 +153,6 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 // The engine may have moved on to the address that failed. That is no new page.
                 page.settle();
                 page.visited.set(false);
-                page.front();
                 page.failed.set(Some(known.unwrap_or(reason)));
                 page.missed.replace(missed);
                 page.notify();
@@ -163,7 +162,6 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             if let Some(page) = page(view) {
                 page.failed.set(Some(Failure::Stopped));
                 page.missed.take();
-                page.front();
                 page.notify();
             }
         }
@@ -255,7 +253,6 @@ struct Save {
 
 struct Page {
     id: u64,
-    start: Url,
     view: Box<dyn EngineView>,
     channel: EventLoopProxy<Action>,
     profile: Rc<profiles::Session>,
@@ -299,12 +296,10 @@ impl Page {
         view: Box<dyn EngineView>,
         channel: EventLoopProxy<Action>,
         profile: Rc<profiles::Session>,
-        start: Url,
         shown: bool,
     ) -> Box<Session> {
         let page = Rc::new(Self {
             id,
-            start,
             view,
             channel,
             profile,
@@ -356,16 +351,9 @@ impl Page {
 
     /// Whether this view ever showed a website. The engine reports that a little late, so this looks.
     fn arrived(&self) -> bool {
-        let here = || self.view.state().url.is_some_and(|url| url.scheme() == "https");
+        let here = || self.view.state().url.as_ref().and_then(shown).is_some();
         self.ever.set(self.ever.get() || here());
         self.ever.get()
-    }
-
-    /// A message about a page is only seen while its half of a split view is the current one.
-    fn front(&self) {
-        if self.shown.get() {
-            let _ = self.channel.send_event(Action::Pane(self.id));
-        }
     }
 
     fn notify(&self) {
@@ -486,7 +474,7 @@ impl Page {
             title: page.title.chars().take(200).collect(),
             progress: page.progress,
             playing: page.playing,
-            url: page.url.filter(|url| matches!(url.scheme(), "https" | "http")),
+            url: page.url.as_ref().and_then(shown),
         }
     }
 }
@@ -589,10 +577,8 @@ impl NativeSession for Session {
     fn status(&self) -> Status {
         self.0.status()
     }
-    fn origin(&self) -> String {
-        // A window that a page fills by itself has no address, and belongs to the site that opened it.
-        let url = self.status().url;
-        url.as_ref().unwrap_or(&self.0.start).origin().ascii_serialization()
+    fn arrived(&self) -> bool {
+        self.0.arrived()
     }
     fn navigate(&self, url: &Url) -> bool {
         let allowed = public_destination(url);

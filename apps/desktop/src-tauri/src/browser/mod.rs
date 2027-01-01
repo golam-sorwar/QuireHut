@@ -319,8 +319,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            // A click in the other pane of a split makes that pane current, and so does a page that failed there.
-            #[cfg(feature = "project-preview")]
+            // A click in the other pane of a split makes that pane current.
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             Event::UserEvent(Action::Pane(id)) => {
                 if tabs.selected != Some(Page::Web)
                     || !tabs.readers.split_tab().is_some_and(|t| t.id == id)
@@ -477,6 +477,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 };
                 let Some(project) = &t.project else { return };
                 let title = Some(status.title.as_str()).filter(|title| !title.trim().is_empty());
+                let origin = project.origin();
                 let visible = project.live() && (!t.private || (tabs.in_reader() && tabs.readers.active().id == id));
                 if visited && !t.private && status.failure.is_none() {
                     if let Some(url) = &status.url {
@@ -502,14 +503,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || tabs.resources
                 {
                     if visible {
-                        let origin = status.url.as_ref().map(|url| url.origin().ascii_serialization());
-                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing});
+                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing,"failed":status.failure.is_some()});
                         let _ = toolbar.evaluate_script(&format!("window.updateTab?.({update})"));
                     }
                     return;
                 }
                 host.window.set_title(&tabs.title(false));
-                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
+                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"failed":status.failure.is_some(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
                 if connected {
                     tabs.studio_snapshot(&mut update);
                 }
@@ -819,10 +819,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::Find(_) => return,
             #[cfg(all(any(target_os = "linux", windows), feature = "project-preview"))]
             Action::Shortcut(..) => return,
-            #[cfg(feature = "project-preview")]
-            Action::Pane(_) => return,
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
-            Action::Parting(..) => return,
+            Action::Pane(_) | Action::Parting(..) => return,
             #[cfg(target_os = "macos")]
             Action::Menu(..) => return,
             Action::Writing(editor::Event::Generate(_))

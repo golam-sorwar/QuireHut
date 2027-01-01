@@ -554,13 +554,12 @@ function renderProfiles() {
   const live = state.live === true;
   const shown = profiles.find(entry => entry.id === (current?.live ? current.profile : null)) ??
     profiles.find(entry => entry.id === state.profile) ?? profiles[0];
-  profileButton.hidden = !live || (!privateTab && profiles.length < 2);
+  profileButton.hidden = !live;
   profileButton.classList.toggle('private', privateTab);
   showAvatar(profileButton.querySelector('.avatar'), shown);
   const name = privateTab ? 'Private tab' : 'Profile · ' + profileLabel(shown);
   profileButton.title = name;
   profileButton.setAttribute('aria-label', name);
-  byId('addProfileItem').hidden = !live || !profileButton.hidden;
   if (profileButton.hidden && popup === profilePanel) closePopup();
   const who = profilePanel.querySelector('.who');
   who.classList.toggle('private', privateTab);
@@ -616,7 +615,7 @@ function renderProfiles() {
   if (erasing && !profiles.some(entry => entry.id === erasing.id) && eraseDialog.open) eraseDialog.close();
 }
 profileButton.onclick = () => popup === profilePanel ? closePopup(true) : openPopup(profilePanel, profileButton);
-function addProfile(opener) {
+function addProfile() {
   profileName.value = '';
   byId('profileError').textContent = '';
   byId('saveProfile').disabled = false;
@@ -626,12 +625,11 @@ function addProfile(opener) {
   showOverlay(profileEditor);
   profileEditor.onclose = () => {
     addingProfile = null;
-    (opener.closest('[hidden]') || !opener.isConnected ? moreTools : opener).focus();
+    (profileButton.hidden ? moreTools : profileButton).focus();
   };
   profileName.focus();
 }
-byId('addProfile').onclick = () => addProfile(profileButton.hidden ? moreTools : profileButton);
-byId('addProfileItem').onclick = () => addProfile(moreTools);
+byId('addProfile').onclick = addProfile;
 byId('cancelProfile').onclick = () => profileEditor.close();
 profileName.oninput = () => byId('profileError').textContent = '';
 profileName.onkeydown = event => {

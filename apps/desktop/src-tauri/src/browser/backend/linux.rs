@@ -25,7 +25,7 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
-    site_policy::{decide, Verdict, Visit},
+    site_policy::{decide, shown, Verdict, Visit},
     Answer, Closing, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
 };
 use webkit2gtk::{
@@ -35,7 +35,7 @@ use webkit2gtk::{
     PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyDecisionType,
     PrintOperationExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt,
     URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet,
-    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    WebContext, WebContextExt, WebResourceExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
     WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
@@ -236,6 +236,9 @@ fn guarded(context: &WebContext, guard: &str) -> Result<()> {
     Ok(())
 }
 
+/// How often a page may come back without encryption before it counts as having none.
+const MOST_UPGRADES: usize = 5;
+
 /// A question of a page that waits for the person.
 enum Waiting {
     Script(ScriptDialog),
@@ -266,8 +269,8 @@ impl Waiting {
     }
 }
 
-#[derive(Default)]
 struct Questions {
+    channel: EventLoopProxy<Action>,
     last: Cell<u64>,
     /// The person wants no more questions from this page.
     quiet: Cell<bool>,
@@ -276,9 +279,7 @@ struct Questions {
 
 impl Questions {
     /// One page may ask a few things at once. More than that is refused.
-    fn ask(&self, view: &WebView, id: u64, channel: &EventLoopProxy<Action>, ask: Question, waiting: Waiting) {
-        let site = view.uri().and_then(|u| Url::parse(&u).ok());
-        let site = site.as_ref().and_then(Url::host_str).unwrap_or_default().to_owned();
+    fn ask(&self, view: &WebView, id: u64, site: String, ask: Question, waiting: Waiting) {
         if self.quiet.get() || !view.is_drawable() || self.waiting.borrow().len() >= 4 {
             // WebKit answers a dialog with No when nobody keeps it, and crashes when it is closed while it opens.
             if !matches!(waiting, Waiting::Script(_)) {
@@ -288,7 +289,7 @@ impl Questions {
         }
         self.last.set(self.last.get() + 1);
         self.waiting.borrow_mut().push((self.last.get(), waiting));
-        let _ = channel.send_event(Action::Engine(Event::Question {
+        let _ = self.channel.send_event(Action::Engine(Event::Question {
             view: ViewId(id),
             id: self.last.get(),
             site,
@@ -317,7 +318,6 @@ impl Questions {
 pub(super) struct Session {
     id: u64,
     mode: SessionMode,
-    start: Url,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
@@ -333,6 +333,9 @@ pub(super) struct Session {
     missed: Rc<RefCell<Option<Url>>>,
     blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
+    arrived: Rc<Cell<bool>>,
+    /// The encrypted addresses that were tried since the last page arrived.
+    upgraded: Rc<RefCell<Vec<Url>>>,
     visited: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
     darkened: RefCell<Vec<String>>,
@@ -360,15 +363,24 @@ fn secure(uri: &str) -> Option<Url> {
     }
 }
 
+/// The page that arrived. The view itself already names another one that the program asked for in the meantime. It is
+/// only right about the part after `#`, which the document it loaded does not have.
+fn arrival(page: &WebView) -> Option<Url> {
+    let here = Url::parse(&page.main_resource()?.uri()?).ok()?;
+    let site = shown(&here).or_else(|| permitted(&here).then_some(here))?;
+    current_uri(page)
+        .filter(|url| url.origin() == site.origin())
+        .or(Some(site))
+}
+
 // A same-document change can contain a sign-in fragment. Report the actual
 // location; this is not permission to keep it or to hand it over.
 fn current_uri(page: &WebView) -> Option<Url> {
     page.uri()
         .and_then(|u| Url::parse(&u).ok())
-        .filter(|u| u.scheme() == "https" || permitted(u))
+        .and_then(|u| shown(&u).or_else(|| permitted(&u).then_some(u)))
 }
 
-/// The site of an address that did not open.
 impl Session {
     fn open(host: &Host, spec: &SessionSpec, channel: EventLoopProxy<Action>) -> Result<Self> {
         if !LinuxBackend.probe(&spec.url).is_supported() {
@@ -442,6 +454,15 @@ impl Session {
                 let _ = events.send_event(Action::PageChanged(id));
             }
         };
+        // The page in view. The address of the view can already name the next one while this one still runs.
+        let committed = Rc::new(RefCell::new(None::<Url>));
+        let arrived = Rc::new(Cell::new(false));
+        // An empty pop-up gets no name, as any page that knows it can fill it.
+        let page = committed.clone();
+        let speaker = Rc::new(move || {
+            let page = page.borrow();
+            page.as_ref().and_then(Url::host_str).unwrap_or_default().to_owned()
+        });
         // Report only intentional attempts. Never pass a rejected URL or
         // site-controlled message to the toolbar, history or external opener.
         let blocked = Rc::new(Cell::new(false));
@@ -502,10 +523,14 @@ impl Session {
         let left = close.clone();
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
-        let questions = Rc::new(Questions::default());
+        let questions = Rc::new(Questions {
+            channel: channel.clone(),
+            last: Cell::default(),
+            quiet: Cell::default(),
+            waiting: RefCell::default(),
+        });
         if maker.profile.is_some() {
             let asked = questions.clone();
-            let events = channel.clone();
             view.connect_authenticate(move |page, request| {
                 // The guard never asks. A website that asks as if it were a proxy gets no answer.
                 if request.is_for_proxy() {
@@ -513,13 +538,10 @@ impl Session {
                     return true;
                 }
                 let realm = request.realm().unwrap_or_default().to_string();
-                asked.ask(
-                    page,
-                    id,
-                    &events,
-                    Question::Password { realm },
-                    Waiting::Password(request.clone()),
-                );
+                // The page that is still loading asks, and not the one in view.
+                let site = request.host().unwrap_or_default().to_string();
+                let waiting = Waiting::Password(request.clone());
+                asked.ask(page, id, site, Question::Password { realm }, waiting);
                 true
             });
         } else if let Some(relay) = &maker.local {
@@ -528,7 +550,7 @@ impl Session {
         // Contract invariant (wry #1918): every request gets an answer here, never the default of the engine.
         // Camera and microphone stay off with WebRTC, because calls could go past the guard.
         let asked = questions.clone();
-        let events = channel.clone();
+        let site = speaker.clone();
         view.connect_permission_request(move |page, request| {
             let kind = if request.is::<GeolocationPermissionRequest>() {
                 Permission::Location
@@ -544,14 +566,14 @@ impl Session {
             };
             if live {
                 let waiting = Waiting::Permission(request.clone());
-                asked.ask(page, id, &events, Question::Permission(kind), waiting);
+                asked.ask(page, id, site(), Question::Permission(kind), waiting);
             } else {
                 request.deny();
             }
             true
         });
         let picker = if live {
-            Some(Picker::install(&view))
+            Some(Picker::install(&view, committed.clone()))
         } else {
             view.connect_run_file_chooser(|_, r| {
                 r.cancel();
@@ -560,10 +582,8 @@ impl Session {
             None
         };
         let asked = questions.clone();
-        let events = channel.clone();
         let front = channel.clone();
         let parting = channel.clone();
-        let committed = Rc::new(RefCell::new(None));
         let guard = Guard::install(
             &view,
             committed.clone(),
@@ -578,7 +598,7 @@ impl Session {
                     },
                     _ => return,
                 };
-                asked.ask(page, id, &events, ask, Waiting::Script(dialog.clone()));
+                asked.ask(page, id, speaker(), ask, Waiting::Script(dialog.clone()));
             },
             move || {
                 for step in ["select-tab", "close-tab"] {
@@ -603,8 +623,8 @@ impl Session {
         let origin = maker.start.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
-        let upgraded = Rc::new(RefCell::new(None::<Url>));
-        let upgrade = upgraded.clone();
+        let upgraded = Rc::new(RefCell::new(Vec::<Url>::new()));
+        let tries = upgraded.clone();
         let failed = Rc::new(Cell::new(None));
         let refused = failed.clone();
         let missed = Rc::new(RefCell::new(None));
@@ -629,6 +649,7 @@ impl Session {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(policy) {
+                            tries.take();
                             // An error without a page, which is also how the guard refuses a connection.
                             let error = policy.response().filter(|answer| answer.status_code() >= 400);
                             let error = error.filter(|_| live && policy.is_main_frame_main_resource());
@@ -650,18 +671,12 @@ impl Session {
                             return false;
                         };
                         if live && policy.is_main_frame_main_resource() {
-                            if let Some(url) = secure(&uri) {
-                                // A site that sends its encrypted address back here has no secure page.
-                                if upgraded.replace(Some(url.clone())).as_ref() == Some(&url) {
-                                    upgraded.replace(None);
-                                    refused.set(Some(Failure::NoSecureConnection));
-                                    site.replace(Url::parse(&uri).ok());
-                                } else {
-                                    page.load_uri(url.as_str());
-                                }
+                            // The guard lets no such answer through. This is for the day that it does.
+                            if secure(&uri).is_some() {
+                                refused.set(Some(Failure::NoSecureConnection));
+                                site.replace(Url::parse(&uri).ok());
                                 return false;
                             }
-                            upgraded.replace(None);
                         }
                         policy.is_mime_type_supported()
                             && within(&origin, &request)
@@ -692,6 +707,8 @@ impl Session {
         let visited = Rc::new(Cell::new(false));
         let record = visited.clone();
         let ready = committed.clone();
+        let ever = arrived.clone();
+        let tries = upgraded.clone();
         let changed = notify.clone();
         let active_picker = picker.clone();
         let active_guard = guard.clone();
@@ -718,9 +735,12 @@ impl Session {
                     if let Some(files) = &files {
                         files.settle();
                     }
+                    tries.take();
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
-                    ready.replace(current_uri(page));
+                    let url = arrival(page);
+                    ever.set(ever.get() || url.is_some());
+                    ready.replace(url);
                 }
                 webkit2gtk::LoadEvent::Finished if error.get().is_none() => record.set(true),
                 _ => {}
@@ -731,6 +751,7 @@ impl Session {
         let changed = notify.clone();
         let guard_of = maker.profile.clone();
         let site = missed.clone();
+        let tries = upgraded.clone();
         view.connect_load_failed(move |page, _, address, failure| {
             // Cancelled by the person, by a newer address or because the answer became a download.
             if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
@@ -740,17 +761,17 @@ impl Session {
                     .ok()
                     .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
                 let mut reason = known.unwrap_or(Failure::Other);
-                let last = upgrade.take();
-                // The guard refuses a page without encryption, so the encrypted one is tried. A site that sends that
-                // one back here has none.
-                if let Some(url) = secure(address).filter(|url| last.as_ref() != Some(url)) {
-                    if reason == Failure::NoSecureConnection {
-                        upgrade.replace(Some(url.clone()));
-                        page.load_uri(url.as_str());
-                        return true;
-                    }
+                let mut tried = tries.take();
+                // The guard refuses a page without encryption, so the encrypted one is tried. Sites that keep sending
+                // it back have none. One more click on the same link is no such site.
+                let again = reason == Failure::NoSecureConnection && tried.len() < MOST_UPGRADES;
+                if let Some(url) = secure(address).filter(|_| again) {
+                    tried.push(url.clone());
+                    tries.replace(tried);
+                    page.load_uri(url.as_str());
+                    return true;
                 }
-                if last.is_some_and(|url| url.as_str() == address) && reason != Failure::NotFound {
+                if reason == Failure::Other && tried.last().is_some_and(|url| url.as_str() == address) {
                     reason = Failure::NoSecureConnection;
                 }
                 error.set(Some(reason));
@@ -763,7 +784,9 @@ impl Session {
         let error = failed.clone();
         let changed = notify.clone();
         let site = missed.clone();
+        let tries = upgraded.clone();
         view.connect_load_failed_with_tls_errors(move |_, address, _, _| {
+            tries.take();
             error.set(Some(Failure::Certificate));
             site.replace(Url::parse(address).ok());
             changed();
@@ -800,7 +823,6 @@ impl Session {
         Ok(Self {
             id,
             mode: maker.mode,
-            start: maker.start.clone(),
             view,
             writing,
             picker,
@@ -814,6 +836,8 @@ impl Session {
             missed,
             blocked,
             committed,
+            arrived,
+            upgraded,
             visited,
             pending,
             darkened: RefCell::default(),
@@ -871,6 +895,7 @@ impl Session {
             .filter(|_| !crate::browser::navigation::refused(reason))
     }
     pub(super) fn navigate(&self, step: Movement) {
+        self.upgraded.take();
         if let (Movement::Reload | Movement::ReloadFresh, Some(url)) = (&step, self.retry()) {
             return self.view.load_uri(url.as_str());
         }
@@ -926,18 +951,14 @@ impl NativeSession for Session {
     fn status(&self) -> Status {
         Session::status(self)
     }
-    fn origin(&self) -> String {
-        self.status()
-            .url
-            .as_ref()
-            .unwrap_or(&self.start)
-            .origin()
-            .ascii_serialization()
+    fn arrived(&self) -> bool {
+        self.arrived.get()
     }
     fn navigate(&self, url: &Url) -> bool {
         if self.mode != SessionMode::PublicBrowse || !public_destination(url) {
             return false;
         }
+        self.upgraded.take();
         self.view.load_uri(url.as_str());
         true
     }

@@ -49,7 +49,7 @@ function addTab(order, name, icon, select, close, current, loaded, asleep, label
   order.set(select, tab);
   const button = tab.firstElementChild;
   const title = name + (reader.pinned ? ', pinned' : '') + (asleep ? ', asleep' : loaded ? ', loaded' : '') +
-    (reader.split ? ', split pane' : '');
+    (reader.split ? ', split pane' : '') + (reader.failed && !current ? ', didn’t open' : '');
   const text = button.querySelector('span:not(.tile)');
   const letter = button.querySelector('.tile');
   tab.classList.toggle('lettered', !!tile);
@@ -62,6 +62,7 @@ function addTab(order, name, icon, select, close, current, loaded, asleep, label
     for (const badge of button.querySelectorAll('.badge')) badge.remove();
     if (asleep) button.append(element('span', 'Asleep', 'badge'));
     if (reader.split) button.append(element('span', 'Split', 'badge'));
+    if (reader.failed && !current) button.append(element('span', 'Didn’t open', 'badge'));
     const dismiss = tab.lastElementChild;
     dismiss.title = 'Close ' + name + ' (Delete)';
     dismiss.setAttribute('aria-label', 'Close ' + name);
@@ -240,7 +241,7 @@ function renderTabs(next) {
     const titled = nickname || reader.pageTitle;
     const label = reader.live && !hidden ? (reader.private ? 'Private · ' : '') + (titled ||
       (reader.origin || reader.title).replace(/^https:\/\//,'')) : name;
-    addTab(order, name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, hidden ? {...reader, muted:false, audible:false} : reader, tile);
+    addTab(order, name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, hidden ? {...reader, muted:false, audible:false, failed:false} : reader, tile);
     if (!next.resources) return;
     const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary local project · ' + reader.origin :
       blank ? 'New tab' : asleep ? 'Asleep · select to wake' : (pinned ? 'Pinned · ' : '') + (current ? 'Selected' : 'Background');
@@ -322,13 +323,14 @@ function renderTabs(next) {
 }
 // Keep the tab strip and session controls accurate through a background
 // redirect without refreshing the foreground page, review or address field.
-window.updateTab = ({id, origin, title = null, audible = false}) => {
+window.updateTab = ({id, origin, title = null, audible = false, failed = false}) => {
   const page = state?.readers?.find(reader => reader.id === id);
   if (!page?.live || !origin || (page.private && !page.current)) return;
-  if (origin === page.origin && title === (page.pageTitle ?? null) && audible === !!page.audible) return;
+  if (origin === page.origin && title === (page.pageTitle ?? null) && audible === !!page.audible && failed === !!page.failed) return;
   page.origin = page.title = origin;
   page.pageTitle = title;
   page.audible = audible;
+  page.failed = failed;
   renderTabs(state);
   renderSplit();
 };

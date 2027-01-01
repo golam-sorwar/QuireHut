@@ -26,13 +26,14 @@ impl Picker {
     fn current(&self, page: &WebView, revision: u64) -> bool {
         self.revision.get() == revision && page.is_drawable()
     }
-    pub fn install(page: &WebView) -> Rc<Self> {
+    /// `site` is the page in view. The view itself can already name the next one.
+    pub fn install(page: &WebView, site: Rc<RefCell<Option<Url>>>) -> Rc<Self> {
         let picker = Rc::new(Self::default());
         let state = picker.clone();
         page.connect_run_file_chooser(move |view, request| {
-            let url = view
-                .uri()
-                .and_then(|u| Url::parse(&u).ok())
+            let url = site
+                .borrow()
+                .clone()
                 .filter(|u| u.scheme() == "https" && view.is_drawable());
             if url.and_then(|url| state.choose(view, url, request)).is_none() {
                 request.cancel();

@@ -36,6 +36,18 @@ pub(crate) const LOCAL: [&str; 10] = [
     "arpa",
 ];
 
+/// The address that a page in view may carry. One that a site made itself, such as `blob:`, counts as the start page of
+/// that site. Any other page has no address, and nothing may lend it one.
+pub fn shown(url: &Url) -> Option<Url> {
+    match url.scheme() {
+        "https" => Some(url.clone()),
+        "blob" => Url::parse(&url.origin().ascii_serialization())
+            .ok()
+            .filter(|site| site.scheme() == "https"),
+        _ => None,
+    }
+}
+
 /// Why the host of a web address may not be contacted at all.
 pub fn host_problem(url: &Url) -> Option<Failure> {
     match url.host() {
@@ -69,5 +81,29 @@ pub fn decide(url: &Url, visit: Visit) -> Verdict {
         "blob" | "data" if !visit.main || visit.popup => Verdict::Open,
         "mailto" | "tel" if visit.main || visit.click => Verdict::Outside,
         _ => Verdict::Refuse(Failure::Unsupported),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_website_or_a_page_it_made_itself_has_an_address() {
+        let named = |text: &str| shown(&Url::parse(text).unwrap()).map(String::from);
+        assert_eq!(named("https://a.example/b?c").as_deref(), Some("https://a.example/b?c"));
+        assert_eq!(
+            named("blob:https://a.example:8443/id").as_deref(),
+            Some("https://a.example:8443/")
+        );
+        for none in [
+            "about:blank",
+            "blob:null/id",
+            "blob:http://a.example/id",
+            "data:text/html,a",
+            "http://a.example/",
+        ] {
+            assert_eq!(named(none), None, "{none}");
+        }
     }
 }
