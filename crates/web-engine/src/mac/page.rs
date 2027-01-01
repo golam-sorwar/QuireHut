@@ -11,7 +11,7 @@ use objc2::{
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
     sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSOpenPanel, NSView, NSWindowOrderingMode};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURLAuthenticationChallenge,
@@ -43,6 +43,8 @@ pub(super) struct Ivars {
     closed: Cell<bool>,
     pub leave: Cell<Leave>,
     pub dark: RefCell<Dark>,
+    /// The window for files, while it is open.
+    pub panel: RefCell<Weak<NSOpenPanel>>,
     pub shown: Cell<bool>,
     pub bounds: Cell<Bounds>,
     /// The rule list is in place. Until then nothing loads and nothing shows.
@@ -275,10 +277,8 @@ define_class!(
             done: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
         ) {
             // SAFETY: Plain values of an object that is alive.
-            let question = unsafe {
-                Question::Files { several: wanted.allowsMultipleSelection(), folders: wanted.allowsDirectories() }
-            };
-            self.ask(asker(frame), question, Reply::Files(done.copy()));
+            let (several, folders) = unsafe { (wanted.allowsMultipleSelection(), wanted.allowsDirectories()) };
+            self.choose_files(&asker(frame), several, folders, Pending::new(Reply::Files(done.copy())));
         }
 
         // Camera and microphone are refused without asking. A page that records could send it past every question
@@ -371,6 +371,7 @@ impl Page {
             closed: Cell::new(false),
             leave: Cell::default(),
             dark: RefCell::default(),
+            panel: RefCell::default(),
             shown: Cell::new(seat.shown),
             bounds: Cell::new(seat.bounds),
             ready: Cell::new(false),

@@ -2,14 +2,19 @@
 use super::{page::Page, words};
 use crate::{Answer, Event, Question};
 use block2::{DynBlock, RcBlock};
-use objc2::{rc::Retained, runtime::Bool, DefinedClass};
+use objc2::{
+    rc::{Retained, Weak},
+    runtime::Bool,
+    DefinedClass,
+};
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
 use objc2_foundation::{
     NSArray, NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
     NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodServerTrust,
     NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition as Disposition, NSURL,
 };
 use objc2_web_kit::WKSecurityOrigin;
-use std::ptr::null_mut;
+use std::{cell::Cell, ptr::null_mut};
 
 /// More open questions than this from one page are answered with No.
 const MOST_OPEN: usize = 16;
@@ -126,6 +131,28 @@ impl Page {
         Some(id)
     }
 
+    /// The window of the system, which names the site. Only for the page in view, and one at a time.
+    pub(super) fn choose_files(&self, site: &str, several: bool, folders: bool, files: Pending) {
+        let view = &self.ivars().view;
+        let window = view.window().filter(|window| window.attachedSheet().is_none());
+        let Some(window) = window.filter(|_| !self.closed() && !view.isHiddenOrHasHiddenAncestor()) else {
+            return;
+        };
+        let panel = NSOpenPanel::openPanel(self.ivars().shared.mtm);
+        panel.setAllowsMultipleSelection(several);
+        panel.setCanChooseDirectories(folders);
+        panel.setMessage(Some(&NSString::from_str(&format!("Share files with {site}?"))));
+        let (chosen, files) = (panel.clone(), Cell::new(Some(files)));
+        let done = RcBlock::new(move |answer| {
+            if let Some(files) = files.take().filter(|_| answer == NSModalResponseOK) {
+                let paths = chosen.URLs().iter().filter_map(|url| url.to_file_path()).collect();
+                files.answer(Answer::Files(paths));
+            }
+        });
+        panel.beginSheetModalForWindow_completionHandler(&window, &done);
+        self.ivars().panel.replace(Weak::from_retained(&panel));
+    }
+
     /// Cheap, and allowed straight from the event, so the application can turn down a page that never stops asking.
     pub(super) fn answer(&self, question: u64, answer: Answer) {
         let pending = self.ivars().questions.borrow_mut().remove(&question);
@@ -140,6 +167,12 @@ impl Page {
         let all = self.ivars().questions.take();
         self.leave_forgotten();
         drop(all);
+        // Its window for files must not stay and name a site that is no longer there.
+        if let Some(panel) = self.ivars().panel.take().load() {
+            if let Some(window) = panel.sheetParent() {
+                window.endSheet(&panel);
+            }
+        }
     }
 
     pub(super) fn challenge(&self, challenge: &NSURLAuthenticationChallenge, done: &Challenged) {

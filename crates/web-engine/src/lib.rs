@@ -244,7 +244,6 @@ pub enum Question {
     Prompt { message: String, default: String },
     LeavePage,
     Password { realm: String },
-    Files { several: bool, folders: bool },
     Permission(Permission),
 }
 
