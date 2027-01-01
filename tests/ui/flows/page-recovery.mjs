@@ -29,7 +29,16 @@ export default async function pageRecovery({
           .filter((f) => f.isFile())
           .map((f) => join(f.parentPath, f.name))
       : [];
-  const holds = (text) => drafts().some((f) => readFileSync(f, 'utf8').includes(text));
+  // A draft is written under another name first. When that is gone before it is read, the folder is looked at again.
+  const kept = () => {
+    for (;;)
+      try {
+        return drafts().map((f) => ({ text: readFileSync(f, 'utf8'), mode: statSync(f).mode & 0o777 }));
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+  };
+  const holds = (text) => kept().some((draft) => draft.text.includes(text));
   const until = async (test, what) => {
     for (const end = Date.now() + 20000; Date.now() < end; await page.waitForTimeout(100)) if (await test()) return;
     assert.fail(`never happened: ${what}`);
@@ -71,7 +80,7 @@ export default async function pageRecovery({
   await tab('Resize');
   await size('Width', '400');
   await until(() => holds('North meadow'), 'the edits are kept');
-  for (const f of drafts()) if (process.platform !== 'win32') assert.equal(statSync(f).mode & 0o777, 0o600);
+  for (const { mode } of kept()) if (process.platform !== 'win32') assert.equal(mode, 0o600);
   const wanted = await saveCopy('before.jpg');
   await until(() => !drafts().length, 'a saved picture leaves nothing behind');
   await tab('Export');
