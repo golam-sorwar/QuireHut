@@ -476,6 +476,7 @@ function renderSitePrefsList(sp) {
     const badges = element('div', null, 'badges');
     if (entry.alwaysExternal) badges.append(element('span', 'Always external', 'prefBadge'));
     if (entry.darkened) badges.append(element('span', 'Darken page', 'prefBadge'));
+    if (entry.zoom && entry.zoom !== 100) badges.append(element('span', 'Zoom ' + entry.zoom + '%', 'prefBadge'));
     info.append(hostEl, badges);
     const tools = element('div', null, 'tools');
     if (entry.darkened) {

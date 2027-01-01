@@ -21,6 +21,9 @@ pub(super) struct Tab {
     pub pinned: bool,
     pub suspended: bool,
     pub zoom: i32,
+    /// The site that the zoom belongs to.
+    #[cfg(feature = "project-preview")]
+    site: Option<String>,
     pub project: Option<Project>,
     /// Where a tab without a page goes when it is shown.
     address: Option<Url>,
@@ -42,6 +45,8 @@ impl Tab {
             pinned: false,
             suspended: false,
             zoom: 100,
+            #[cfg(feature = "project-preview")]
+            site: None,
             project: None,
             address: None,
             document: 0,
@@ -97,6 +102,28 @@ impl Tab {
         self.project = Some(project);
         self.address = None;
         self.suspended = false;
+    }
+    pub fn set_zoom(&mut self, percent: i32) {
+        if self.zoom == percent {
+            return;
+        }
+        if let Some(project) = &self.project {
+            project.zoom(f64::from(percent) / 100.);
+        }
+        self.zoom = percent;
+    }
+    /// Shows another site at its own zoom. Pages of the same site keep the one they have.
+    #[cfg(feature = "project-preview")]
+    pub fn arrive(&mut self, site: String, zoom: i32) {
+        if self.site.as_ref() != Some(&site) {
+            self.set_zoom(zoom);
+            self.site = Some(site);
+        }
+    }
+    /// Whether the saved zoom of this site applies here. Private tabs and local projects keep their own.
+    #[cfg(feature = "project-preview")]
+    pub fn zooms_with(&self, site: &str) -> bool {
+        !self.private && !self.local_project() && self.site.as_deref() == Some(site)
     }
     #[cfg(test)]
     pub fn visit(&mut self, url: Url) {

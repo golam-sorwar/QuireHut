@@ -206,9 +206,8 @@ impl Navigation {
                 } else {
                     (t.zoom + delta).clamp(50, 300)
                 };
-                if let Some(project) = &t.project {
-                    project.zoom(f64::from(zoom) / 100.);
-                    t.zoom = zoom;
+                if t.loaded() {
+                    t.set_zoom(zoom);
                 }
                 None
             }

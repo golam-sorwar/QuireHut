@@ -472,6 +472,14 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let status = project.status();
                 let visited = project.changed(&status);
                 tabs.readers.turn(id, visited);
+                if visited {
+                    let site = status.url.as_ref().and_then(site_prefs::normalized_host);
+                    let tab = tabs.readers.slots.iter_mut().find(|t| t.id == id && !t.private && !t.local_project());
+                    if let (Some(site), Some(tab)) = (site, tab) {
+                        let zoom = site_prefs.zoom(&site);
+                        tab.arrive(site, zoom);
+                    }
+                }
                 let Some(t) = tabs.readers.slots.iter().find(|t| t.id == id) else {
                     return;
                 };
@@ -509,7 +517,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     return;
                 }
                 host.window.set_title(&tabs.title(false));
-                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"failed":status.failure.is_some(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
+                let mut update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"failed":status.failure.is_some(),"nav":nav.snapshot(&tabs),"zoom":tabs.readers.active().zoom,"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
                 if connected {
                     tabs.studio_snapshot(&mut update);
                 }
@@ -860,7 +868,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     && matches!(&cmd, readers::Command::Saved(key) if matches!(key.as_str(), "history-off" | "clear-history"));
                 #[cfg(all(target_os = "linux", feature = "project-preview"))]
                 let previous = tabs.readers.active().id;
+                #[cfg(feature = "project-preview")]
+                let zoomed = matches!(cmd, readers::Command::Zoom(_)) && tabs.selected == Some(Page::Web);
                 library_notice = nav.controls(cmd, &mut tabs, &mut library).err().or(library.note.take());
+                #[cfg(feature = "project-preview")]
+                if zoomed {
+                    let tab = tabs.readers.active();
+                    let zoom = tab.zoom;
+                    let site = tab.url().as_ref().and_then(site_prefs::normalized_host).filter(|site| tab.zooms_with(site));
+                    if let Some(site) = site {
+                        let _ = site_prefs.set_zoom(&site, zoom);
+                        for other in tabs.readers.slots.iter_mut().filter(|t| t.zooms_with(&site)) {
+                            other.set_zoom(zoom);
+                        }
+                    }
+                }
                 // Only the active page can forward keys. A pane click already
                 // put focus in the right place, including inside an editor.
                 #[cfg(all(target_os = "linux", feature = "project-preview"))]

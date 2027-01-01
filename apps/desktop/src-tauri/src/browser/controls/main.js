@@ -54,10 +54,7 @@ function render(next, failed) {
   byId('findButton').hidden = !web || !(live || project) || siteSelection;
   byId('printButton').hidden = !web || !live || siteSelection;
   if (!sameTab || byId('findButton').hidden) closeFind();
-  byId('zoomIn').disabled = next.zoom >= 300;
-  byId('zoomOut').disabled = next.zoom <= 50;
-  byId('scale').textContent = (next.zoom ?? 100) + '%';
-  byId('scale').setAttribute('aria-label', 'Reset zoom, currently ' + byId('scale').textContent);
+  showZoom(next.zoom ?? 100);
   byId('back').disabled = !web || project || !nav.back;
   byId('forward').disabled = !web || project || !nav.forward;
   const external = byId('external');
@@ -186,7 +183,13 @@ function render(next, failed) {
   }
   reportChrome();
 }
-window.updatePage = ({id, nav, saved, sitePrefs, title, audible, failed, studioSource, studioState}) => {
+function showZoom(zoom) {
+  byId('zoomIn').disabled = zoom >= 300;
+  byId('zoomOut').disabled = zoom <= 50;
+  byId('scale').textContent = zoom + '%';
+  byId('scale').setAttribute('aria-label', 'Reset zoom, currently ' + byId('scale').textContent);
+}
+window.updatePage = ({id, nav, zoom, saved, sitePrefs, title, audible, failed, studioSource, studioState}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) {
@@ -199,6 +202,10 @@ window.updatePage = ({id, nav, saved, sitePrefs, title, audible, failed, studioS
   state.nav = nav;
   Object.assign(state, {studioSource, studioState});
   renderArticle(page);
+  if (zoom) {
+    state.zoom = zoom;
+    showZoom(zoom);
+  }
   if (sitePrefs) {
     const previous = state.sitePrefs;
     state.sitePrefs = sitePrefs;
