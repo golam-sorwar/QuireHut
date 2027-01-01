@@ -220,6 +220,11 @@ impl Project {
         backend::active().probe(url).is_supported()
     }
 
+    /// Whether this system can show websites at all.
+    pub fn live_possible() -> bool {
+        Url::parse("https://example.org/").is_ok_and(|url| Self::supported(&url))
+    }
+
     pub fn enable_writing(&self, enabled: bool) {
         self.session.set_writing_enabled(enabled);
     }

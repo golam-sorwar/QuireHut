@@ -94,8 +94,16 @@ impl Review {
     }
 }
 
+/// A website that opens as soon as the current command is done.
+struct Next {
+    url: Url,
+    /// A link that the person opened beside the page, which stays in front.
+    beside: bool,
+}
+
 #[derive(Default)]
 pub struct Navigation {
+    next: Option<Next>,
     serial: u64,
     pending: Option<Review>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -177,7 +185,7 @@ impl Navigation {
             // Resolve sign-in against the history at that entry, not a later
             // page. Only a completed read may move the tab's current position.
             let current = std::mem::replace(&mut tab.index, target);
-            self.review(Intent::Read(url), Some(target), tab);
+            self.go(url, Some(target), tab);
             tab.index = current;
         }
     }
@@ -283,16 +291,70 @@ impl Navigation {
         }
         let t = tabs.readers.active();
         let index = (t.url() == Some(&url)).then_some(t.index);
-        let intent = if url.scheme() == "http" {
-            Intent::External(url)
+        if url.scheme() == "http" {
+            self.review(Intent::External(url), index, t);
         } else {
-            Intent::Read(url)
-        };
-        self.review(intent, index, t);
+            self.go(url, index, t);
+        }
         tabs.resources = false;
         tabs.library_open = false;
         tabs.selected = None;
     }
+    /// Opens a website, or asks first where this system can only read pages.
+    fn go<V>(&mut self, url: Url, index: Option<usize>, source: &Tab<V>) {
+        if super::project::Project::supported(&url) {
+            self.cancel();
+            self.next = Some(Next { url, beside: false });
+        } else {
+            self.review(Intent::Read(url), index, source);
+        }
+    }
+
+    /// Opens the website that the last command asked for. A site that the person always opens elsewhere is
+    /// reviewed instead.
+    pub fn open_next(
+        &mut self,
+        tabs: &mut Tabs<WebView>,
+        host: &super::Host,
+        proxy: &EventLoopProxy<Action>,
+        elsewhere: impl FnOnce(&Url) -> bool,
+    ) {
+        let Some(Next { url, beside }) = self.next.take() else {
+            return;
+        };
+        if elsewhere(&url) {
+            self.review(Intent::External(url), None, tabs.readers.active());
+            tabs.show_controls();
+            return;
+        }
+        if !beside && tabs.readers.active().project.as_ref().is_some_and(|p| p.browse(&url)) {
+            tabs.reveal();
+            return;
+        }
+        let source = tabs.readers.active().id;
+        if beside || tabs.readers.active().loaded() {
+            tabs.start(tabs.private());
+        }
+        let tab = tabs.readers.active_mut();
+        match super::project::Project::open(host, &url, proxy.clone(), tab.id) {
+            Ok(project) => {
+                if tab.zoom != 100 {
+                    project.zoom(f64::from(tab.zoom) / 100.);
+                }
+                tab.project = Some(project);
+                tab.suspended = false;
+                tabs.reveal();
+                if beside {
+                    tabs.tab("select-tab", source);
+                }
+            }
+            Err(_) => {
+                self.message = "Websites can’t open here because the system web engine or its protection is missing.";
+                tabs.show_controls();
+            }
+        }
+    }
+
     pub fn link_review(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.new_tab)
     }
@@ -513,11 +575,22 @@ impl Navigation {
                     if let Some(p) = self.pending.as_mut() {
                         p.sensitive_search = false;
                         self.serial = self.serial.wrapping_add(1);
+                        let url = p.url.clone();
+                        if super::project::Project::supported(&url) {
+                            self.go(url, None, tabs.readers.active());
+                        }
                     }
                 }
             }
             Request::Submit(input, engine) => {
-                let intent = super::address::submitted(&input, &engine);
+                let intent = if super::project::Project::live_possible() {
+                    match super::address::browse(&input, &engine) {
+                        Intent::Read(url) => return self.go(url, None, tabs.readers.active()),
+                        other => other,
+                    }
+                } else {
+                    super::address::submitted(&input, &engine)
+                };
                 let current = tabs.readers.active();
                 // Only an explicit submit from a public engine tab may reuse its store.
                 // Keep the original view alive until the user chooses the destination.
@@ -527,19 +600,20 @@ impl Navigation {
                 if !tabs.in_reader() || (current.project.is_some() && !reuse) {
                     tabs.start(tabs.private());
                 }
+                // `browse` names a search only when its words look private.
+                let asks = matches!(intent, Intent::Search(_)) && super::project::Project::live_possible();
                 self.review(intent, None, tabs.readers.active());
+                if let Some(review) = self.pending.as_mut().filter(|_| asks) {
+                    review.sensitive_search = true;
+                }
                 if let Some(review) = self.pending.as_mut().filter(|_| reuse) {
                     review.session = Some(tabs.readers.active().id);
                 }
             }
             #[cfg(feature = "project-preview")]
             Request::Link(_, _, url) => {
-                // Retain the source until confirmation. Browse and Reader both
-                // allocate a new tab with the source's private setting.
-                self.review(Intent::Read(url), None, tabs.readers.active());
-                if let Some(review) = self.pending.as_mut() {
-                    review.new_tab = true;
-                }
+                self.cancel();
+                self.next = Some(Next { url, beside: true });
             }
             Request::Follow(document, link) => {
                 tabs.readers.focus_document(document);
@@ -686,10 +760,8 @@ impl Navigation {
         }
         // Expose the full trusted surface for confirmation or errors. No
         // transient prompt is ever drawn over a live website.
-        if self.pending.is_some() || !self.message.is_empty() {
-            tabs.selected = None;
-            tabs.resources = false;
-            tabs.library_open = false;
+        if self.reviewing() {
+            tabs.show_controls();
         }
     }
 }

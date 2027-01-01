@@ -215,34 +215,14 @@ impl<V> Tabs<V> {
                 Some("download")
             }
             Action::Reader(readers::Command::Tab("close-tab", id))
-                if self.readers.slots.iter().any(|t| t.id == *id && t.project.is_some()) =>
+                if self.readers.slots.iter().any(|t| t.id == *id && t.local_project()) =>
             {
-                Some(
-                    if self
-                        .readers
-                        .slots
-                        .iter()
-                        .any(|t| t.id == *id && t.project.as_ref().is_some_and(|p| p.live()))
-                    {
-                        "site"
-                    } else {
-                        "project"
-                    },
-                )
+                Some("project")
             }
-            Action::Reload if self.selected == Some(Page::Web) && self.readers.active().project.is_some() => {
+            Action::Reload if self.selected == Some(Page::Web) && self.readers.active().local_project() => {
                 Some("reload-site")
             }
-            Action::Exit
-                if self
-                    .readers
-                    .slots
-                    .iter()
-                    .any(|t| t.project.as_ref().is_some_and(|p| p.live())) =>
-            {
-                Some("sites")
-            }
-            Action::Exit if self.readers.slots.iter().any(|t| t.project.is_some()) => Some("projects"),
+            Action::Exit if self.readers.slots.iter().any(readers::Tab::local_project) => Some("projects"),
             Action::Exit => Some(if self.dirty.contains(&true) { "all" } else { "window" }),
             Action::Close(page) if self.dirty.get(*page as usize) == Some(&true) => Some("tab"),
             Action::Reload if self.selected.and_then(|page| self.dirty.get(page as usize)) == Some(&true) => {
@@ -272,6 +252,13 @@ impl<V> Tabs<V> {
         self.selected = Some(page);
         self.resources = false;
         Ok(())
+    }
+
+    /// Shows the controls alone, for a question or a message.
+    pub fn show_controls(&mut self) {
+        self.selected = None;
+        self.resources = false;
+        self.library_open = false;
     }
 
     pub fn close(&mut self, page: Page) {

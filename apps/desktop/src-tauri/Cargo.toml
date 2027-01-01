@@ -22,6 +22,7 @@ project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "
 [dependencies]
 ff-broker = { path = "../../../crates/broker" }
 ff-core = { path = "../../../crates/core" }
+web-engine = { path = "../../../crates/web-engine" }
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true

@@ -728,6 +728,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::RecoveryOn | Action::RecoveryOff(_) | Action::Prepare(_) | Action::ReviewClose(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
         }
+        let remembers = !tabs.private();
+        nav.open_next(&mut tabs, &host, &proxy, |url| remembers && site_prefs.is_always_external(url));
         // The saved choice for a site holds however its review began.
         if let Some(url) = nav.pending_url() {
             let external = !tabs.private() && site_prefs.is_always_external(url);

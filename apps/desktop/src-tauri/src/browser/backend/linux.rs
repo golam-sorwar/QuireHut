@@ -1,6 +1,6 @@
 use super::{
-    public_destination, public_navigation, BackendCapabilities, BackendError, Intent, IsolationMode, NativeSession,
-    NativeSessionBackend, ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_destination, BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend,
+    ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
@@ -11,7 +11,7 @@ use crate::browser::{
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
     public_proxy::PublicProxy,
-    reader, Action, Host, Result,
+    Action, Host, Result,
 };
 use gtk::prelude::*;
 use std::{
@@ -20,10 +20,11 @@ use std::{
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
+use web_engine::site_policy::{decide, Verdict, Visit};
 use webkit2gtk::{
     DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NavigationType, NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt,
+    NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt,
     UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt,
     WebView, WebViewExt, WebsiteDataManagerExt,
 };
@@ -86,7 +87,7 @@ impl NativeSessionBackend for LinuxBackend {
                 "bwrap or xdg-dbus-proxy is missing or not executable",
             ));
         }
-        if !permitted(url) && public_destination(url).is_none() {
+        if !permitted(url) && !public_destination(url) {
             return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
         }
         ProbeResult::Supported(Self::CAPABILITIES)
@@ -115,7 +116,6 @@ impl NativeSessionBackend for LinuxBackend {
 pub(super) struct Session {
     mode: SessionMode,
     start: Url,
-    search: Rc<SearchApproval>,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
@@ -133,64 +133,34 @@ pub(super) struct Session {
     darkened: RefCell<Vec<String>>,
 }
 
-// Only a reviewed load_uri may start a sensitive search. WebKit asks twice:
-// once before sending the request and again before showing its response.
-#[derive(Default)]
-struct SearchApproval {
-    request: Cell<Option<Url>>,
-    response: Cell<Option<Url>>,
-}
-
-impl SearchApproval {
-    fn reviewed_load(&self, url: &Url) -> bool {
-        self.clear();
-        let Some(intent) = public_destination(url) else {
-            return false;
-        };
-        if let Intent::Search(url) = intent {
-            self.request.set(Some(url));
-        }
-        true
-    }
-
-    fn clear(&self) {
-        self.request.set(None);
-        self.response.set(None);
-    }
-
-    fn action(&self, uri: &str, method: Option<&str>, kind: NavigationType, redirect: bool) -> bool {
-        self.response.set(None);
-        let Some(url) = self.request.take() else { return false };
-        if redirect || kind != NavigationType::Other || method != Some("GET") || uri != url.as_str() {
-            return false;
-        }
-        self.response.set(Some(url));
-        true
-    }
-
-    fn response(&self, request: &str, response: &str, main: bool) -> bool {
-        main && self
-            .response
-            .take()
-            .is_some_and(|url| request == url.as_str() && response == request)
-    }
-}
-
+/// Whether a page or a frame inside it may go to an address. WebKit does not say which of the two asks, so this
+/// uses the rules for frames. A page without encryption is caught when its answer arrives.
 fn within(origin: &Url, uri: &str) -> bool {
-    uri.len() <= 4096
-        && Url::parse(uri).is_ok_and(|url| match origin.scheme() {
-            "https" => public_navigation(&url),
-            "http" => url.origin() == origin.origin() && permitted(&url),
-            _ => false,
-        })
+    Url::parse(uri).is_ok_and(|url| match origin.scheme() {
+        "https" => decide(&url, Visit::default()) == Verdict::Open,
+        "http" => url.origin() == origin.origin() && permitted(&url),
+        _ => false,
+    })
+}
+
+/// The encrypted address of a page that a site opened without encryption.
+fn secure(uri: &str) -> Option<Url> {
+    let visit = Visit {
+        main: true,
+        ..Visit::default()
+    };
+    match decide(&Url::parse(uri).ok()?, visit) {
+        Verdict::Secure(url) => Some(url),
+        _ => None,
+    }
 }
 
 // A same-document change can contain a sign-in fragment. Report the actual
-// location for handoff checks; this is not permission to navigate to it.
+// location; this is not permission to keep it or to hand it over.
 fn current_uri(page: &WebView) -> Option<Url> {
     page.uri()
         .and_then(|u| Url::parse(&u).ok())
-        .filter(|u| reader::allowed(u) || permitted(u))
+        .filter(|u| u.scheme() == "https" || permitted(u))
 }
 
 impl Session {
@@ -238,8 +208,8 @@ impl Session {
         settings.set_media_playback_requires_user_gesture(true);
         settings.set_enable_media_stream(false);
         settings.set_enable_webrtc(false);
-        settings.set_enable_webgl(false);
-        settings.set_enable_fullscreen(false);
+        settings.set_enable_webgl(live);
+        settings.set_enable_fullscreen(live);
         settings.set_javascript_can_access_clipboard(false);
         settings.set_javascript_can_open_windows_automatically(false);
         settings.set_allow_modal_dialogs(false);
@@ -272,7 +242,9 @@ impl Session {
             popup(page, action.is_user_gesture());
             None
         });
-        view.connect_enter_fullscreen(|_| true);
+        if live {
+            settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
+        }
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         if let Some(relay) = &public {
@@ -298,10 +270,11 @@ impl Session {
         view.connect_show_notification(|_, _| true);
         let start = url.join("/")?;
         let origin = start.clone();
-        let search = Rc::new(SearchApproval::default());
-        let approval = search.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
+        let upgraded = RefCell::new(None::<Url>);
+        let failed = Rc::new(Cell::new(false));
+        let insecure = failed.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
             let approved = match kind {
@@ -325,15 +298,12 @@ impl Session {
                         let download = transfers
                             .as_ref()
                             .is_some_and(|d| d.navigation(page, &mut action, &uri, method.as_deref()));
-                        let reviewed =
-                            approval.action(&uri, method.as_deref(), action.navigation_type(), action.is_redirect());
-                        reviewed || download || within(&origin, &uri)
+                        download || within(&origin, &uri)
                     }),
                 PolicyDecisionType::Response => {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(page, policy) {
-                            approval.clear();
                             return true;
                         }
                     }
@@ -344,9 +314,22 @@ impl Session {
                         let Some(uri) = policy.response().and_then(|r| r.uri()) else {
                             return false;
                         };
-                        let reviewed = approval.response(&request, &uri, policy.is_main_frame_main_resource());
+                        if live && policy.is_main_frame_main_resource() {
+                            if let Some(url) = secure(&uri) {
+                                // A site that sends its encrypted address back here has no secure page.
+                                if upgraded.replace(Some(url.clone())).as_ref() == Some(&url) {
+                                    upgraded.replace(None);
+                                    insecure.set(true);
+                                } else {
+                                    page.load_uri(url.as_str());
+                                }
+                                return false;
+                            }
+                            upgraded.replace(None);
+                        }
                         policy.is_mime_type_supported()
-                            && (reviewed || within(&origin, &request) && (uri == request || within(&origin, &uri)))
+                            && within(&origin, &request)
+                            && (uri == request || within(&origin, &uri))
                     })
                 }
                 _ => false,
@@ -354,7 +337,6 @@ impl Session {
             if approved {
                 decision.use_();
             } else {
-                approval.clear();
                 // Retire any unspent click without cancelling an ongoing save.
                 let retire = kind == PolicyDecisionType::NavigationAction
                     || decision
@@ -378,7 +360,6 @@ impl Session {
                 let _ = tx.send_event(Action::Matches(id, 0));
             });
         }
-        let failed = Rc::new(Cell::new(false));
         let error = failed.clone();
         let committed = Rc::new(RefCell::new(None));
         let visited = Rc::new(Cell::new(false));
@@ -390,11 +371,7 @@ impl Session {
         let active_picker = picker.clone();
         let active_guard = guard.clone();
         let warning = blocked.clone();
-        let approval = search.clone();
         view.connect_load_changed(move |page, event| {
-            if event != webkit2gtk::LoadEvent::Started {
-                approval.clear();
-            }
             match event {
                 webkit2gtk::LoadEvent::Started => {
                     if let Some(picker) = &active_picker {
@@ -446,15 +423,11 @@ impl Session {
             }
             notify()
         });
-        if live && !search.reviewed_load(url) {
-            return Err("This destination is unavailable.".into());
-        }
         host.body.pack_start(&view, true, true, 0);
         view.load_uri(url.as_str());
         Ok(Self {
             mode,
             start,
-            search,
             view,
             writing,
             picker,
@@ -515,18 +488,9 @@ impl Session {
         }
     }
     pub(super) fn navigate(&self, step: Movement) {
-        self.search.clear();
         match step {
             Movement::Back => self.view.go_back(),
             Movement::Forward => self.view.go_forward(),
-            // A script can rewrite its current URL without a new load. Reload
-            // is not a destination review, even when the toolbar requested it.
-            Movement::Reload
-                if self.mode == SessionMode::PublicBrowse
-                    && !self.view.uri().is_some_and(|uri| within(&self.start, &uri)) =>
-            {
-                self.blocked.set(true)
-            }
             Movement::Reload => self.view.reload(),
             Movement::Stop => self.view.stop_loading(),
         }
@@ -541,7 +505,6 @@ impl Session {
     pub(super) fn show(&self, visible: bool) {
         if self.view.is_visible() != visible {
             if !visible {
-                self.search.clear();
                 self.guard.stay();
                 if let Some(downloads) = &self.downloads {
                     downloads.hide();
@@ -577,7 +540,7 @@ impl NativeSession for Session {
             .ascii_serialization()
     }
     fn navigate(&self, url: &Url) -> bool {
-        if self.mode != SessionMode::PublicBrowse || !self.search.reviewed_load(url) {
+        if self.mode != SessionMode::PublicBrowse || !public_destination(url) {
             return false;
         }
         self.view.load_uri(url.as_str());
@@ -674,7 +637,6 @@ impl NativeSession for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.search.clear();
         self.guard.stay();
         if let Some(picker) = &self.picker {
             picker.cancel();
@@ -702,66 +664,40 @@ mod tests {
     }
 
     #[test]
-    fn public_navigation_and_redirects_must_pass_the_opening_checks() {
+    fn a_page_opens_ordinary_addresses_and_never_this_computer_or_the_network() {
         let origin = Url::parse("https://example.org/class").unwrap();
-        assert!(within(&origin, "https://other.example.org/lesson?part=2"));
-        assert!(within(&origin, "https://www.google.com/search?q=class+notes"));
-        for denied in [
+        for open in [
+            "https://other.example.org/lesson?part=2",
             "https://www.google.com/search?q=backup+codes",
-            "https://www.google.com/search?lang=en&q=backup+codes",
-            "https://www.google.com/search?%71=backup+codes",
-            "https://example.org/?ticket=sample",
-            "https://example.org/?%73tate=sample",
-            "https://example.org/#private",
-            "https://user@example.org/",
+            "https://example.org/?ticket=sample&state=1",
+            "https://example.org/wiki/Rust#History",
+            "https://example.org/@name",
+            "https://example.org/session",
+            "https://example.org/commit/690d8a23690d8a23690d8a23690d8a23690d8a23",
             "https://other.example.org:8443/",
+            "about:srcdoc",
+        ] {
+            assert!(within(&origin, open), "{open}");
+        }
+        for denied in [
             "http://localhost:8000/",
+            "https://localhost/",
+            "https://printer/",
+            "https://nas.local/",
             "https://127.0.0.1/",
+            "https://127.1/",
+            "https://[::1]/",
+            "https://192.168.1.1/",
             "file:///tmp/file",
             "qhcontrols://localhost/",
         ] {
             assert!(!within(&origin, denied), "{denied}");
         }
-    }
-
-    #[test]
-    fn a_reviewed_search_allows_one_exact_request_and_main_response() {
-        let url = Url::parse("https://www.google.com/search?q=backup+codes").unwrap();
-        let other = "https://www.google.com/search?q=recovery+phrase";
-        let uri = url.as_str();
-        let approval = SearchApproval::default();
-        let load = || approval.action(uri, Some("GET"), NavigationType::Other, false);
-        assert!(!load());
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!approval.response(uri, uri, false));
-        assert!(approval.response(uri, uri, true));
-        assert!(!approval.response(uri, uri, true));
-        assert!(!load());
-        for (request, method, kind, redirect) in [
-            (other, "GET", NavigationType::Other, false),
-            (uri, "POST", NavigationType::Other, false),
-            (uri, "GET", NavigationType::Other, true),
-            (uri, "GET", NavigationType::LinkClicked, false),
-            (uri, "GET", NavigationType::Reload, false),
-            (uri, "GET", NavigationType::BackForward, false),
-        ] {
-            assert!(approval.reviewed_load(&url));
-            assert!(!approval.action(request, Some(method), kind, redirect));
-            assert!(!load());
-            assert!(!approval.response(uri, uri, true));
-        }
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!approval.response(uri, other, true));
-        assert!(!approval.response(uri, uri, true));
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!load());
-        assert!(!approval.response(uri, uri, true));
-        assert!(approval.reviewed_load(&url));
-        approval.clear();
-        assert!(!load());
+        assert_eq!(
+            secure("http://example.org/a").unwrap().as_str(),
+            "https://example.org/a"
+        );
+        assert!(secure("http://localhost:8000/").is_none());
     }
 
     #[test]
