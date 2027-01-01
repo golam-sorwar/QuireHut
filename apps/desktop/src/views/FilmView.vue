@@ -99,6 +99,46 @@ const captionCues = ref<CaptionCue[]>([]);
 const captionStyle = ref<'plain' | 'box' | 'soft' | 'outline'>('plain');
 const captionPlace = ref<'bottom' | 'top'>('bottom');
 const captionSize = ref<'small' | 'medium' | 'large'>('medium');
+const CAPTION_KEY = 'quirehut.film.captions';
+function saveCaptions() {
+  try {
+    localStorage.setItem(
+      CAPTION_KEY,
+      JSON.stringify({
+        cues: captionCues.value,
+        style: captionStyle.value,
+        place: captionPlace.value,
+        size: captionSize.value,
+      }),
+    );
+  } catch {
+    /* ignore */
+  }
+}
+function loadCaptions() {
+  try {
+    const raw = localStorage.getItem(CAPTION_KEY);
+    if (!raw) return;
+    const v = JSON.parse(raw) as {
+      cues?: CaptionCue[];
+      style?: string;
+      place?: string;
+      size?: string;
+    };
+    if (Array.isArray(v.cues)) {
+      captionCues.value = v.cues.filter(
+        (c) => c && typeof c.start === 'number' && typeof c.end === 'number' && typeof c.text === 'string',
+      ) as CaptionCue[];
+    }
+    if (v.style === 'box' || v.style === 'soft' || v.style === 'outline' || v.style === 'plain') {
+      captionStyle.value = v.style;
+    }
+    if (v.place === 'top' || v.place === 'bottom') captionPlace.value = v.place;
+    if (v.size === 'small' || v.size === 'medium' || v.size === 'large') captionSize.value = v.size;
+  } catch {
+    /* ignore */
+  }
+}
 const exportFormat = ref<ExportFormat>('mp4');
 const exportQuality = ref<ExportQuality>('balanced');
 const filmShape = ref<FilmShape>('16:9');
@@ -309,6 +349,8 @@ function buildFilm() {
   });
 
   const sounds = soundClips.map((c) => {
+    const i = clips.value.indexOf(c);
+    const at = i >= 0 ? (startsArr[i] ?? 0) : 0;
     const startMs = Math.max(0, Math.round((c.start || 0) * 1000));
     const end = clipEnd(c);
     const endMs = end > 0 ? Math.max(startMs + 40, Math.round(end * 1000)) : 0;
@@ -316,7 +358,7 @@ function buildFilm() {
       input: indexOf(c.handle),
       from: startMs,
       to: endMs,
-      at: 0,
+      at: Math.round(at * 1000),
       volume: Math.max(0, Math.min(1, c.volume ?? 1)),
       fadeIn: Math.round((c.fadeIn ?? 0) * 1000),
       fadeOut: Math.round((c.fadeOut ?? 0) * 1000),
@@ -336,7 +378,13 @@ function buildFilm() {
       titles,
       overlays: [],
       sounds,
-      subtitles: [],
+      subtitles: captionCues.value
+        .filter((c) => c.text.trim() && c.end > c.start)
+        .map((c) => ({
+          text: c.text,
+          from: Math.round(c.start * 1000),
+          to: Math.round(c.end * 1000),
+        })),
       loud: false,
     },
     inputs,
@@ -751,6 +799,7 @@ function saveNow() {
   } catch {
     /* ignore */
   }
+  saveCaptions();
 }
 
 function onDrop(event: DragEvent) {
@@ -774,7 +823,21 @@ watch(
   project,
   (p) => {
     window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => saveDraft(p), 300);
+    saveTimer = window.setTimeout(() => {
+      try {
+        saveDraft(p);
+      } catch {
+        /* ignore */
+      }
+    }, 300);
+  },
+  { deep: true },
+);
+
+watch(
+  [captionCues, captionStyle, captionPlace, captionSize],
+  () => {
+    saveCaptions();
   },
   { deep: true },
 );
@@ -799,6 +862,10 @@ watch(
   },
 );
 
+function saveIfLeaving() {
+  if (document.visibilityState === 'hidden') saveNow();
+}
+
 onMounted(() => {
   running.set(props.id, () => exportStarting.value || underWay(exportJob.value));
   const saved = loadProject();
@@ -808,6 +875,7 @@ onMounted(() => {
     currentId.value = saved.selected ?? saved.clips[0]?.id ?? null;
     notice.value = 'A video project was restored.';
   }
+  loadCaptions();
   if (props.files.length) {
     addClipFiles(props.files);
   }
@@ -815,8 +883,9 @@ onMounted(() => {
   window.addEventListener('keydown', onKey);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
-  resizeLane();
   window.addEventListener('resize', resizeLane);
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', saveIfLeaving);
 });
 
 onUnmounted(() => {
@@ -830,6 +899,8 @@ onUnmounted(() => {
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
   window.removeEventListener('resize', resizeLane);
+  window.removeEventListener('pagehide', saveNow);
+  document.removeEventListener('visibilitychange', saveIfLeaving);
 });
 
 const canUndo = computed(() => history.value.past.length > 0);

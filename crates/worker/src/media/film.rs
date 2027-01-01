@@ -508,6 +508,7 @@ pub fn make(
 
     // Title image inputs
     let mut title_files: Vec<(usize, f64, f64, film::TitleKind, film::Place)> = Vec::new();
+    let mut title_tmps: Vec<std::path::PathBuf> = Vec::new();
     for (ti, t) in film.titles.iter().enumerate() {
         if t.text.trim().is_empty() {
             continue;
@@ -521,6 +522,7 @@ pub fn make(
         cmd.args(["-loop", "1", "-t", &format!("{total:.3}")])
             .arg("-i")
             .arg(&file);
+        title_tmps.push(file);
         title_files.push((idx, from, to, t.kind, t.place));
     }
 
@@ -970,18 +972,30 @@ pub fn make(
     cmd.args(["-f", target.mux, "-y"]).arg(&out);
 
     progress("encoding", 0, Some(100));
-    let ok = execute(cmd, "making film", total, &|_, done, _| {
+    let run = execute(cmd, "making film", total, &|_, done, _| {
         progress(
             "encoding",
             ((done as f64 / total.max(0.1)) * 100.0).min(99.0) as u32,
             Some(100),
         );
-    })?;
+    });
+    for p in &title_tmps {
+        let _ = fs::remove_file(p);
+    }
+    let ok = run?;
     if !ok {
         return Err(FfError::damaged("the film could not be made"));
     }
     if !out.exists() {
         return Err(FfError::damaged("the film could not be made"));
+    }
+
+    let mut warnings = Vec::new();
+    if film.clips.iter().any(|c| c.into.kind != film::TransitionKind::None) {
+        warnings.push(ff_core::Warning::new("transitions-not-applied", ""));
+    }
+    if film.subtitles.iter().any(|s| !s.text.trim().is_empty()) {
+        warnings.push(ff_core::Warning::new("subtitles-not-applied", ""));
     }
 
     let bytes = fs::metadata(&out)?.len();
@@ -1007,7 +1021,205 @@ pub fn make(
             width: Some(width),
             height: Some(height),
             bytes,
+            warnings,
             ..Default::default()
         },
     }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ff_core::protocol::{Input, Work};
+    use std::process::Command;
+
+    fn have_ffmpeg() -> bool {
+        super::super::engine("ffmpeg").is_ok()
+    }
+
+    fn make_clip(dir: &Path, name: &str, dur: f32) -> PathBuf {
+        let p = dir.join(name);
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=160x96:r=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                &format!("{dur}"),
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        p
+    }
+
+    #[test]
+    fn export_warns_when_transitions_are_not_applied() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let a = make_clip(dir.path(), "a.mp4", 0.4);
+        let b = make_clip(dir.path(), "b.mp4", 0.4);
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let work = Work {
+            inputs: vec![
+                Input {
+                    path: a,
+                    name: "a.mp4".into(),
+                    password: Default::default(),
+                },
+                Input {
+                    path: b,
+                    name: "b.mp4".into(),
+                    password: Default::default(),
+                },
+            ],
+            steps: vec![],
+            out: out.clone(),
+            threads: 1,
+        };
+        let film = film::Film {
+            clips: vec![
+                film::Clip {
+                    input: 0,
+                    to: 400,
+                    into: film::Transition {
+                        kind: film::TransitionKind::Fade,
+                        seconds: 0.3,
+                    },
+                    ..Default::default()
+                },
+                film::Clip {
+                    input: 1,
+                    to: 400,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let made = make(&work, &film, "mp4", Some(1), None, &|_, _, _| {}).unwrap();
+        assert_eq!(made.len(), 1);
+        assert!(made[0]
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w.code == "transitions-not-applied"));
+        let leftovers: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("title"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn random_films_keep_duration_and_tracks() {
+        if !have_ffmpeg() {
+            return;
+        }
+        if Command::new("ffprobe").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let a = make_clip(dir.path(), "a.mp4", 0.4);
+        let b = make_clip(dir.path(), "b.mp4", 0.3);
+        let c = make_clip(dir.path(), "c.mp4", 0.5);
+        let inputs = vec![a, b, c];
+        let cases = [
+            (vec![(0u32, 0u64, 400u64, 1.0f32)], 0.4f64),
+            (vec![(0, 0, 200, 1.0), (1, 0, 300, 1.0)], 0.5f64),
+            (vec![(0, 0, 400, 2.0), (2, 100, 500, 1.0)], 0.6f64),
+            (vec![(1, 0, 300, 0.5), (0, 0, 200, 1.0)], 0.8f64),
+            (vec![(2, 0, 0, 1.0)], 0.5f64),
+        ];
+        for (i, (clips, expected)) in cases.iter().enumerate() {
+            let out = dir.path().join(format!("out{i}"));
+            fs::create_dir_all(&out).unwrap();
+            let work = Work {
+                inputs: inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(n, p)| Input {
+                        path: p.clone(),
+                        name: format!("{n}.mp4"),
+                        password: Default::default(),
+                    })
+                    .collect(),
+                steps: vec![],
+                out: out.clone(),
+                threads: 1,
+            };
+            let film = film::Film {
+                clips: clips
+                    .iter()
+                    .map(|(input, from, to, speed)| film::Clip {
+                        input: *input,
+                        from: *from,
+                        to: *to,
+                        speed: *speed,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let made = make(&work, &film, "mp4", Some(1), None, &|_, _, _| {}).unwrap();
+            let file = &made[0].file;
+            let probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(file)
+                .output()
+                .unwrap();
+            let dur: f64 = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+            assert!((dur - expected).abs() < 0.35, "case {i}: dur {dur} expected {expected}");
+            let streams = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(file)
+                .output()
+                .unwrap();
+            let kinds = String::from_utf8_lossy(&streams.stdout);
+            assert!(kinds.contains("video"), "case {i}: missing video");
+            assert!(kinds.contains("audio"), "case {i}: missing audio");
+            let leftovers: Vec<_> = fs::read_dir(&out)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("title"))
+                .collect();
+            assert!(leftovers.is_empty(), "case {i}: leftover temp files");
+        }
+    }
 }

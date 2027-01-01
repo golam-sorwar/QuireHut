@@ -399,6 +399,8 @@ const detailed: Record<string, string> = {
   'html-no-pages': 'A web page has no pages, so margins, headers, footers and page numbers are left out',
   'markdown-no-look': 'Only the source and its files leave, without page settings',
   'svg-drawings-only': 'Only drawings leave. Text, tables and formulas do not',
+  'transitions-not-applied': 'Transitions were left out of this video. The clips were joined one after another',
+  'subtitles-not-applied': 'Subtitles were left out of this video. Save them as a subtitle file instead',
 };
 export function note(w: Warning): string {
   if (w.code === 'media-repaired') return `Saved without converting: ${w.detail}`;
