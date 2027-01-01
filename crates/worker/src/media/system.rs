@@ -16,6 +16,7 @@ use std::{
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(any(target_os = "macos", windows, test))]
 fn is_hevc_codec(codec: &str) -> bool {
     matches!(codec, "hevc" | "h265")
 }
@@ -170,7 +171,19 @@ fn available_bytes(dir: &Path) -> Option<u64> {
         };
         Some(s.f_bavail as u64 * block)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut available = 0u64;
+        // SAFETY: `path` is null-terminated and `available` lives for the duration of the call.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut available), None, None) }
+            .ok()
+            .map(|()| available)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
         None
@@ -325,6 +338,7 @@ pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<Pa
         match windows_mf::prepare(source, to, progress) {
             Ok(out) => return Ok(out),
             Err(FfError::SystemDecoderMissing) => return Err(FfError::SystemDecoderMissing),
+            Err(e) if source.hdr || source.deep => return Err(e),
             Err(_) => {
                 // Fall back to a system FFmpeg copy when Media Foundation can't make one.
             }
@@ -621,7 +635,7 @@ mod windows_mf {
     use super::*;
     use windows::core::{GUID, PCWSTR};
     use windows::Win32::Media::MediaFoundation::*;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
     pub fn can_read(codec: &str) -> bool {
         is_hevc_codec(codec)
@@ -643,7 +657,7 @@ mod windows_mf {
             return false;
         }
         let h = e.code();
-        h == MF_E_UNSUPPORTED_BYTESTREAM
+        h == MF_E_UNSUPPORTED_BYTESTREAM_TYPE
             || h == MF_E_TOPO_CODEC_NOT_FOUND
             || h == MF_E_INVALIDMEDIATYPE
             || h == windows::Win32::Foundation::E_NOTIMPL
@@ -661,6 +675,16 @@ mod windows_mf {
         ((hi as u64) << 32) | lo as u64
     }
 
+    fn unpack_u64(v: u64) -> (u32, u32) {
+        ((v >> 32) as u32, v as u32)
+    }
+
+    fn video_bitrate(width: u32, height: u32, fps: f64) -> u32 {
+        let rate = if fps > 0.0 && fps.is_finite() { fps } else { 30.0 };
+        let bits = (width as f64) * (height as f64) * rate * 0.2;
+        bits.round().clamp(12_000_000.0, 120_000_000.0) as u32
+    }
+
     unsafe fn set_attr_size(attrs: &IMFAttributes, key: *const GUID, w: u32, h: u32) -> windows::core::Result<()> {
         attrs.SetUINT64(key, pack_u64(w, h))
     }
@@ -674,15 +698,20 @@ mod windows_mf {
         height: u32,
         fps_num: u32,
         fps_den: u32,
+        fps: f64,
+        rotation: Option<u32>,
     ) -> windows::core::Result<IMFMediaType> {
         let ty: IMFMediaType = MFCreateMediaType()?;
         ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-        ty.SetUINT32(&MF_MT_AVG_BITRATE, 8_000_000)?;
+        ty.SetUINT32(&MF_MT_AVG_BITRATE, video_bitrate(width, height, fps))?;
         ty.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         set_attr_size(&ty, &MF_MT_FRAME_SIZE, width.max(2), height.max(2))?;
         set_attr_ratio(&ty, &MF_MT_FRAME_RATE, fps_num.max(1), fps_den.max(1))?;
         set_attr_ratio(&ty, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+        if let Some(deg) = rotation {
+            ty.SetUINT32(&MF_MT_VIDEO_ROTATION, deg)?;
+        }
         Ok(ty)
     }
 
@@ -725,8 +754,8 @@ mod windows_mf {
         Ok(ty)
     }
 
-    unsafe fn frame_rate(source: &Source) -> (u32, u32) {
-        let fps = source.fps.unwrap_or(30.0);
+    fn frame_rate(source: &Source) -> (u32, u32) {
+        let fps = source.fps;
         if fps > 0.0 && fps.is_finite() {
             let den = 1001u32;
             let num = (fps * den as f64).round().max(1.0) as u32;
@@ -737,6 +766,11 @@ mod windows_mf {
     }
 
     pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+        if source.hdr || source.deep {
+            return Err(FfError::invalid(
+                "This HDR video can’t be converted on Windows yet. Choose Original as the quality.",
+            ));
+        }
         check_space(source, to)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let out = to.join(format!("prepared-{n}.mp4"));
@@ -773,16 +807,38 @@ mod windows_mf {
             let in_path = to_wide(&source.path)?;
             let out_path = to_wide(&out)?;
 
-            let reader_attrs: IMFAttributes = MFCreateAttributes().map_err(|e| map_err(e, &codec))?;
+            let mut reader_attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut reader_attrs, 1).map_err(|e| map_err(e, &codec))?;
+            let reader_attrs = reader_attrs
+                .ok_or_else(|| FfError::invalid("this video could not be prepared for editing on this computer"))?;
             reader_attrs
                 .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
                 .map_err(|e| map_err(e, &codec))?;
             let reader: IMFSourceReader = MFCreateSourceReaderFromURL(PCWSTR(in_path.as_ptr()), Some(&reader_attrs))
                 .map_err(|e| map_err(e, &codec))?;
 
+            let native_video = reader
+                .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+                .ok();
+            let rotation = native_video
+                .as_ref()
+                .and_then(|native| native.GetUINT32(&MF_MT_VIDEO_ROTATION).ok())
+                .filter(|&deg| matches!(deg, 90 | 180 | 270));
+            let (width, height) = native_video
+                .as_ref()
+                .and_then(|native| native.GetUINT64(&MF_MT_FRAME_SIZE).ok())
+                .map(unpack_u64)
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .unwrap_or({
+                    if matches!(rotation, Some(90 | 270)) {
+                        (source.height as u32, source.width as u32)
+                    } else {
+                        (source.width as u32, source.height as u32)
+                    }
+                });
+
             let (fps_num, fps_den) = frame_rate(source);
-            let v_in = make_video_input_type(source.width as u32, source.height as u32, fps_num, fps_den)
-                .map_err(|e| map_err(e, &codec))?;
+            let v_in = make_video_input_type(width, height, fps_num, fps_den).map_err(|e| map_err(e, &codec))?;
             reader
                 .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &v_in)
                 .map_err(|e| map_err(e, &codec))?;
@@ -801,11 +857,10 @@ mod windows_mf {
                     map_err(e, &codec)
                 })?;
 
-            let v_out =
-                make_video_output_type(source.width as u32, source.height as u32, fps_num, fps_den).map_err(|e| {
-                    let _ = fs::remove_file(&out);
-                    map_err(e, &codec)
-                })?;
+            let v_out = make_video_output_type(width, height, fps_num, fps_den, source.fps, rotation).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                map_err(e, &codec)
+            })?;
             let v_stream = writer.AddStream(&v_out).map_err(|e| {
                 let _ = fs::remove_file(&out);
                 map_err(e, &codec)
@@ -833,63 +888,72 @@ mod windows_mf {
                 map_err(e, &codec)
             })?;
 
-            loop {
-                let mut flags: u32 = 0;
-                let mut timestamp: i64 = 0;
-                let mut sample: Option<IMFSample> = None;
-                reader
-                    .ReadSample(
-                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        Some(&mut timestamp),
-                        Some(&mut sample),
-                    )
-                    .map_err(|e| {
-                        let _ = writer.Finalize();
-                        let _ = fs::remove_file(&out);
-                        map_err(e, &codec)
-                    })?;
+            let mut video_done = false;
+            let mut audio_done = a_stream_idx.is_none();
+            let mut video_ts: i64 = i64::MIN;
+            let mut audio_ts: i64 = i64::MIN;
 
-                if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
-                    break;
-                }
-                if let Some(s) = sample {
-                    if let Some(p) = progress_permille(timestamp.max(0) as u64, source.duration) {
-                        progress("preparing", p, Some(1000));
-                    }
-                    writer.WriteSample(v_stream, &s).map_err(|e| {
-                        let _ = writer.Finalize();
-                        let _ = fs::remove_file(&out);
-                        map_err(e, &codec)
-                    })?;
-                }
-            }
-
-            if let Some(a_idx) = a_stream_idx {
-                loop {
+            while !video_done || !audio_done {
+                let read_video = !video_done && (audio_done || video_ts <= audio_ts);
+                if read_video {
                     let mut flags: u32 = 0;
+                    let mut timestamp: i64 = 0;
+                    let mut sample: Option<IMFSample> = None;
+                    reader
+                        .ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                            0,
+                            None,
+                            Some(&mut flags),
+                            Some(&mut timestamp),
+                            Some(&mut sample),
+                        )
+                        .map_err(|e| {
+                            let _ = writer.Finalize();
+                            let _ = fs::remove_file(&out);
+                            map_err(e, &codec)
+                        })?;
+
+                    if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
+                        video_done = true;
+                    } else if let Some(s) = sample {
+                        video_ts = video_ts.max(timestamp);
+                        // Media Foundation timestamps are in 100 ns units; progress expects microseconds.
+                        if let Some(p) = progress_permille(timestamp.max(0) as u64 / 10, source.duration) {
+                            progress("preparing", p, Some(1000));
+                        }
+                        writer.WriteSample(v_stream, &s).map_err(|e| {
+                            let _ = writer.Finalize();
+                            let _ = fs::remove_file(&out);
+                            map_err(e, &codec)
+                        })?;
+                    } else if (flags as i32 & MF_SOURCE_READERF_STREAMTICK.0) != 0 {
+                        video_ts = video_ts.max(timestamp);
+                    }
+                } else if let Some(a_idx) = a_stream_idx {
+                    let mut flags: u32 = 0;
+                    let mut timestamp: i64 = 0;
                     let mut sample: Option<IMFSample> = None;
                     let r = reader.ReadSample(
                         MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
                         0,
                         None,
                         Some(&mut flags),
-                        None,
+                        Some(&mut timestamp),
                         Some(&mut sample),
                     );
-                    if r.is_err() {
-                        break;
-                    }
-                    if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
-                        break;
-                    }
-                    if let Some(s) = sample {
+                    if r.is_err() || (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
+                        audio_done = true;
+                    } else if let Some(s) = sample {
+                        audio_ts = audio_ts.max(timestamp);
                         if writer.WriteSample(a_idx, &s).is_err() {
-                            break;
+                            audio_done = true;
                         }
+                    } else if (flags as i32 & MF_SOURCE_READERF_STREAMTICK.0) != 0 {
+                        audio_ts = audio_ts.max(timestamp);
                     }
+                } else {
+                    audio_done = true;
                 }
             }
 
