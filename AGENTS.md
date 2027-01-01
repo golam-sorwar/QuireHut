@@ -99,7 +99,7 @@ Test by risk, not for a number.
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus, packaging, the Browser and the API Studio gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `measure-tools`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `caches`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `caches`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -107,7 +107,7 @@ Do not add a crate, a top-level folder or a dependency when an existing one will
 
 ### Adding an operation
 
-In this order, so the editor, batches, recipes and CLI all get it:
+Always in this order, so the editor, batches, recipes and the command line all get it:
 
 1. Describe it as data in `crates/core/src/ops.rs`.
 2. Write the work in `crates/pdf`, `crates/imaging` or `crates/convert`. Let it refuse what it cannot do, and test it.
