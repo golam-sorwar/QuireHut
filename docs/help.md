@@ -895,7 +895,7 @@ If you disable Browser in **Settings → Manage Features**, QuireHut removes **B
 1. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
 2. Close Browser before installing the update.
 
-Reader Mode of earlier versions is gone. Websites now open as they are. Your bookmarks and saved tabs stay.
+Your bookmarks and saved tabs stay when you update.
 
 Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The edits use rules on this computer.
 
@@ -1012,6 +1012,8 @@ Use Control on Linux and Windows, and Command on a Mac. They also work while a w
 | Shift+A | Find an open tab |
 | Shift+S | Open or close the split view |
 | 1 through 8 or 9 | Select a numbered tab or the last tab |
+
+On a Mac, press ⌘[ to go back or ⌘] to go forward. To use the trackpad, turn on **Swipe between pages** in **System Settings → Trackpad → More Gestures**.
 
 In **Find in page**, press Enter for the next match and Shift+Enter for the one before. Escape closes it. [All Browser shortcuts](shortcuts.md#browser)
 

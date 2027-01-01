@@ -26,7 +26,7 @@ Browser now opens websites as they are. It is a **Preview** and starts off. Turn
 
 **What does not work:** video calls, passkeys on a Mac, and films with copy protection. Nobody has tried to sign in to a Google account. Many addresses are saved without their last part for privacy, so a bookmark of a video opens the start page of its site.
 
-Reader Mode is gone. Your bookmarks, saved tabs and drafts stay.
+Your bookmarks, saved tabs and drafts stay when you update.
 
 ## Download
 

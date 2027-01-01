@@ -238,6 +238,8 @@ An installer never replaces a newer version on a Mac. On other systems a person 
 
 ## Browser and writing preview
 
+On a Mac, use the download link on the page. The right-click menu cannot safely download a linked file or image. Browser never puts background tabs to sleep automatically because it cannot always tell whether they contain unsaved work. Save your work before choosing **Put to sleep**.
+
 Public releases open websites on Linux and on macOS 14 or later. `packaging/browser.json` records `live` for both and `reader` for Windows. Release builds reject `browser-fixtures`, and `project-preview` for a system that is not `live`. This is a Preview.
 
 **[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important drafts and articles sent to Markdown Studio as files, then close Browser. Draft recovery cannot restore temporary Browser drafts from either version. Bookmarks, saved tab addresses, preferences and the saved Browser enable/disable choice carry over automatically across updates and sync the registry version.

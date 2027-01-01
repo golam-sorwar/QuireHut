@@ -101,7 +101,7 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Switch to tab 1–8 / last tab | ⌘1–⌘8 / ⌘9 | Ctrl+1–Ctrl+8 / Ctrl+9 |
 | Next / previous tab | Ctrl+Tab / Ctrl+⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Move focus across tabs | ← / → / Home / End | ← / → / Home / End |
-| Back / forward | The arrows in the toolbar | Alt+← / Alt+→ |
+| Back / forward | ⌘[ / ⌘] | Alt+← / Alt+→ |
 | Reload page | ⌘R | Ctrl+R or F5 |
 | Reload everything afresh | ⌘⇧R | Ctrl+Shift+R |
 | Find in page (or filter tabs and bookmarks) | ⌘F | Ctrl+F |

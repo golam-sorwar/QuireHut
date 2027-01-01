@@ -13,7 +13,8 @@
 - Send the text of the page you see to Markdown Studio. Nothing is loaded again for it.
 - Browser asks before it closes a page with unsaved changes or a running download, also when you quit QuireHut.
 - More shortcuts in Browser, which also work while a website has the keyboard. On a Mac, bookmarks and history moved from ⌘H to ⌘Y, and ⌘H hides the window again.
-- Reader Mode and the automatic unloading of its pages are gone. Bookmarks, saved tabs and drafts stay.
+- On a Mac, press ⌘[ to go back or ⌘] to go forward. Browser also uses the system setting for swiping between pages.
+- Bookmarks, saved tabs and drafts stay. Only tabs you choose go to sleep.
 - Not yet possible: video calls, passkeys on a Mac and films with copy protection. Signing in to a Google account was not tried.
 - On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from the system. The download does not contain them. Browser says what is missing.
 
