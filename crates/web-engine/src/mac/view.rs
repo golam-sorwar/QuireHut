@@ -329,6 +329,9 @@ impl EngineView for MacView {
         let this = self.page.ivars();
         this.shown.set(visible);
         this.view.setHidden(!(visible && this.ready.get()));
+        if !visible {
+            self.page.end_panel();
+        }
     }
 
     fn zoom(&self, factor: f64) {

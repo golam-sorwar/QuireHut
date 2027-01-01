@@ -150,6 +150,10 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 let missed = url.as_ref().and_then(|url| url.host_str().map(str::to_owned));
                 let known = url.filter(|_| matches!(reason, Failure::Other | Failure::NoSecureConnection));
                 let known = known.and_then(|url| page.profile.proxy.failure(&url));
+                // The engine may have moved on to the address that failed. That is no new page.
+                page.settle();
+                page.visited.set(false);
+                page.front();
                 page.failed.set(Some(known.unwrap_or(reason)));
                 page.missed.replace(missed);
                 page.notify();
@@ -159,6 +163,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             if let Some(page) = page(view) {
                 page.failed.set(Some(Failure::Stopped));
                 page.missed.take();
+                page.front();
                 page.notify();
             }
         }
@@ -354,6 +359,13 @@ impl Page {
         let here = || self.view.state().url.is_some_and(|url| url.scheme() == "https");
         self.ever.set(self.ever.get() || here());
         self.ever.get()
+    }
+
+    /// A message about a page is only seen while its half of a split view is the current one.
+    fn front(&self) {
+        if self.shown.get() {
+            let _ = self.channel.send_event(Action::Pane(self.id));
+        }
     }
 
     fn notify(&self) {

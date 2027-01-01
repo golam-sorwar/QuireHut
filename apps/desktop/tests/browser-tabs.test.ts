@@ -875,19 +875,19 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['visit:duckduckgo:東京 বাংলা 서울']);
   });
 
-  it('reviews links without reusing the original sign-in or starting a request on display', () => {
+  it('reviews an address without starting a request on display', () => {
     const { el, reader, nav, sent, click, render, key } = setup();
     const review = 'https://other.example.org/class';
-    const proposal = { ...nav, interactive: true, review, serial: 21, newTab: true };
+    const proposal = { ...nav, review, serial: 21 };
     const source = { ...reader, live: true };
     render({ active: null, readers: [source], nav: proposal });
-    expect(el('#question').textContent).toBe('Open link in a new tab?');
+    expect(el('#question').textContent).toBe('Open this address?');
     expect(el('#destination').textContent).toBe(review);
     expect(sent).toEqual([]);
     key('Escape', false);
     expect(sent).toEqual(['cancel']);
     render({ active: null, readers: [{ ...source, private: true }], nav: { ...proposal, serial: 23 } });
-    expect(el('#question').textContent).toBe('Open link in a new private tab?');
+    expect(el('#question').textContent).toBe('Open this address?');
     click('#outside');
     expect(sent).toEqual(['cancel']);
     render({ active: 'Web', readers: [source], nav });
@@ -1733,7 +1733,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     const { el, nav, render } = setup();
     render({
       active: null,
-      nav: { ...nav, review: 'https://example.org/docs', interactive: true, canHandoff: true, serial: 5 },
+      nav: { ...nav, review: 'https://example.org/docs', canHandoff: true, serial: 5 },
     });
     expect(el('#review').hidden).toBe(false);
     expect(el('#reviewSummary').textContent).toContain('shares your request');
@@ -1751,7 +1751,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
   it('defaults to not sending a sensitive search and requires a new review before opening it', () => {
     const { dom, el, click, nav, render, sent, address } = setup();
     const review = 'https://example.org/search?q=sample%3Dfictional';
-    const search = { ...nav, review, interactive: true, reuse: true, canHandoff: true, sensitiveSearch: true, serial: 31 };
+    const search = { ...nav, review, canHandoff: true, sensitiveSearch: true, serial: 31 };
     render({ active: null, nav: search });
     expect(el('#destination').textContent).toBe(review);
     expect(el('#question').textContent).toContain('secret');

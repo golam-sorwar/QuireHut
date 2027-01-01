@@ -112,16 +112,15 @@ function render(next, failed) {
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('question').setAttribute('aria-describedby', byId('warning').hidden ? 'destination reviewSummary' : 'destination warning reviewSummary');
-  const newTab = review && !nav.external && nav.newTab === true;
   byId('localMode').hidden = !localReview;
-  byId('webDisclosure').hidden = localReview || newTab || nav.handoff;
-  byId('signInHelp').hidden = newTab || !nav.canHandoff || nav.handoff;
+  byId('webDisclosure').hidden = localReview || nav.handoff;
+  byId('signInHelp').hidden = !nav.canHandoff || nav.handoff;
   byId('outsideOnly').hidden = !nav.handoff;
   const outside = byId('outside');
   outside.hidden = !review || !nav.canHandoff || localReview || (nav.external && !nav.handoff && !offline);
   outside.querySelector('span').textContent = nav.handoff || offline ? 'Open in default browser' : 'Review in default browser…';
   byId('question').textContent = localReview ? 'Open this local project?' : nav.external || offline ? 'Open in your default browser?' :
-    newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
+    'Open this address?';
   byId('local').hidden = !localReview;
   const summary = byId('reviewSummary');
   const cancelReview = byId('cancelReview');

@@ -59,6 +59,11 @@ pub(super) struct Project {
     start: Url,
     session: Box<dyn NativeSession>,
     last_site: std::cell::RefCell<Option<Url>>,
+    /// Where a tab goes that has not shown a page yet. It may never arrive.
+    asked: std::cell::RefCell<Option<Url>>,
+    /// A pop-up starts without a page and keeps the last site of its opener until it has one.
+    #[cfg(feature = "project-preview")]
+    arrived: std::cell::Cell<bool>,
     #[cfg(feature = "project-preview")]
     profile: Option<Shared>,
 }
@@ -238,7 +243,16 @@ impl Project {
     }
 
     pub fn browse(&self, url: &Url) -> bool {
-        self.live() && self.session.navigate(url)
+        let goes = self.live() && self.session.navigate(url);
+        if goes {
+            self.asked.replace(Some(url.clone()));
+        }
+        goes
+    }
+
+    /// The website in view, or the one that was asked for while there is none.
+    pub fn url(&self) -> Option<Url> {
+        self.status().url.or_else(|| self.asked.borrow().clone())
     }
 
     pub fn supported(url: &Url) -> bool {
@@ -286,7 +300,8 @@ impl Project {
     #[cfg(feature = "project-preview")]
     pub fn changed(&self, status: &Status) -> bool {
         // Same-document navigation can leave a sign-in route without another load.
-        if self.live() {
+        self.arrived.set(self.arrived.get() || status.url.is_some());
+        if self.live() && self.arrived.get() {
             remember_site(&mut self.last_site.borrow_mut(), status);
         }
         self.session.changed()
@@ -373,6 +388,9 @@ impl Project {
             start: self.start.clone(),
             session: backend::active().adopt(view)?,
             last_site: self.last_site.clone(),
+            asked: Default::default(),
+            #[cfg(feature = "project-preview")]
+            arrived: Default::default(),
             profile: self.profile.clone(),
         })
     }
@@ -428,6 +446,9 @@ impl Project {
             start: url.join("/")?,
             session,
             last_site: Default::default(),
+            asked: Some(url.clone()).into(),
+            #[cfg(feature = "project-preview")]
+            arrived: Default::default(),
             #[cfg(feature = "project-preview")]
             profile,
         })
@@ -440,6 +461,9 @@ impl Project {
             start: url.clone(),
             session: Box::new(fake::Page(std::cell::RefCell::new(url.clone()))),
             last_site: Default::default(),
+            asked: Default::default(),
+            #[cfg(feature = "project-preview")]
+            arrived: Default::default(),
             #[cfg(feature = "project-preview")]
             profile: None,
         };

@@ -329,7 +329,8 @@ pub(super) struct Session {
     /// The guard stops with the last view that holds this.
     _maker: Maker,
     failed: Rc<Cell<Option<Failure>>>,
-    missed: Rc<RefCell<Option<String>>>,
+    /// The address that did not open.
+    missed: Rc<RefCell<Option<Url>>>,
     blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
     visited: Rc<Cell<bool>>,
@@ -368,10 +369,6 @@ fn current_uri(page: &WebView) -> Option<Url> {
 }
 
 /// The site of an address that did not open.
-fn host(address: &str) -> Option<String> {
-    Url::parse(address).ok()?.host_str().map(str::to_owned)
-}
-
 impl Session {
     fn open(host: &Host, spec: &SessionSpec, channel: EventLoopProxy<Action>) -> Result<Self> {
         if !LinuxBackend.probe(&spec.url).is_supported() {
@@ -606,7 +603,8 @@ impl Session {
         let origin = maker.start.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
-        let upgraded = RefCell::new(None::<Url>);
+        let upgraded = Rc::new(RefCell::new(None::<Url>));
+        let upgrade = upgraded.clone();
         let failed = Rc::new(Cell::new(None));
         let refused = failed.clone();
         let missed = Rc::new(RefCell::new(None));
@@ -639,7 +637,7 @@ impl Session {
                                     .ok()
                                     .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
                                 refused.set(Some(known.unwrap_or(Failure::Other)));
-                                site.replace(host(&uri));
+                                site.replace(Url::parse(&uri).ok());
                             }
                             return true;
                         }
@@ -657,7 +655,7 @@ impl Session {
                                 if upgraded.replace(Some(url.clone())).as_ref() == Some(&url) {
                                     upgraded.replace(None);
                                     refused.set(Some(Failure::NoSecureConnection));
-                                    site.replace(host(&uri));
+                                    site.replace(Url::parse(&uri).ok());
                                 } else {
                                     page.load_uri(url.as_str());
                                 }
@@ -733,16 +731,30 @@ impl Session {
         let changed = notify.clone();
         let guard_of = maker.profile.clone();
         let site = missed.clone();
-        view.connect_load_failed(move |_, _, address, failure| {
+        view.connect_load_failed(move |page, _, address, failure| {
             // Cancelled by the person, by a newer address or because the answer became a download.
             if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
                 && !failure.matches(webkit2gtk::NetworkError::Cancelled)
             {
-                let reason = Url::parse(address)
+                let known = Url::parse(address)
                     .ok()
                     .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
-                error.set(Some(reason.unwrap_or(Failure::Offline)));
-                site.replace(host(address));
+                let mut reason = known.unwrap_or(Failure::Other);
+                let last = upgrade.take();
+                // The guard refuses a page without encryption, so the encrypted one is tried. A site that sends that
+                // one back here has none.
+                if let Some(url) = secure(address).filter(|url| last.as_ref() != Some(url)) {
+                    if reason == Failure::NoSecureConnection {
+                        upgrade.replace(Some(url.clone()));
+                        page.load_uri(url.as_str());
+                        return true;
+                    }
+                }
+                if last.is_some_and(|url| url.as_str() == address) && reason != Failure::NotFound {
+                    reason = Failure::NoSecureConnection;
+                }
+                error.set(Some(reason));
+                site.replace(Url::parse(address).ok());
             }
             changed();
             true
@@ -753,7 +765,7 @@ impl Session {
         let site = missed.clone();
         view.connect_load_failed_with_tls_errors(move |_, address, _, _| {
             error.set(Some(Failure::Certificate));
-            site.replace(host(address));
+            site.replace(Url::parse(address).ok());
             changed();
             true
         });
@@ -843,14 +855,25 @@ impl Session {
             back: self.view.can_go_back(),
             forward: self.view.can_go_forward(),
             failure: self.failed.get(),
-            missed: self.missed.borrow().clone(),
+            missed: self.missed.borrow().as_ref().and_then(Url::host_str).map(str::to_owned),
             blocked: self.blocked.get(),
             title: self.view.title().unwrap_or_default().chars().take(200).collect(),
             progress: self.view.estimated_load_progress(),
             playing: self.view.is_playing_audio(),
         }
     }
+    /// WebKitGTK goes back to the page before when it reloads after a failure.
+    fn retry(&self) -> Option<Url> {
+        let reason = self.failed.get()?;
+        self.missed
+            .borrow()
+            .clone()
+            .filter(|_| !crate::browser::navigation::refused(reason))
+    }
     pub(super) fn navigate(&self, step: Movement) {
+        if let (Movement::Reload | Movement::ReloadFresh, Some(url)) = (&step, self.retry()) {
+            return self.view.load_uri(url.as_str());
+        }
         match step {
             Movement::Back => self.view.go_back(),
             Movement::Forward => self.view.go_forward(),
