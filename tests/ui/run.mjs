@@ -5535,6 +5535,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     }
     await view().getByRole('button', { name: 'Keep 0:08.00 to 0:09.50' }).waitFor();
     await view().getByText('0:08.02', { exact: true }).waitFor();
+    await press('All settings');
     await view().getByRole('combobox', { name: 'Save as' }).selectOption('webm');
     await press('Try 5 seconds');
     await view()

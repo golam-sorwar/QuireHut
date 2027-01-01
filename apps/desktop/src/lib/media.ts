@@ -985,6 +985,29 @@ export const videoChoices: VideoChoice[] = [
   { id: 'gif', label: 'GIF', hint: 'Short silent clip that loops', values: { format: 'gif', preset: 'balanced' } },
 ];
 
+/** Default values for fields that ready video choices set. */
+export const videoChoiceDefaults = { crop: 'none', preset: 'balanced', format: 'mp4' } as const;
+
+/** Reset choice-controlled fields before applying a choice, keeping user-typed times and options. */
+export function applyVideoChoice(current: Values, choice: VideoChoice): Values {
+  if (choice.values === 'audio') return current;
+  const next: Values = { ...current, ...videoChoiceDefaults };
+  for (const [k, v] of Object.entries(choice.values)) {
+    if (v !== undefined) next[k] = v;
+  }
+  return next;
+}
+
+/** Whether the form still matches the fields controlled by a ready video choice. */
+export function matchesVideoChoice(current: Values, choice: VideoChoice): boolean {
+  if (choice.values === 'audio') return false;
+  const expected: Values = { ...videoChoiceDefaults };
+  for (const [k, v] of Object.entries(choice.values)) {
+    if (v !== undefined) expected[k] = v;
+  }
+  return (Object.keys(videoChoiceDefaults) as (keyof typeof videoChoiceDefaults)[]).every((k) => current[k] === expected[k]);
+}
+
 export const mediaTools: Tool[] = [
   {
     id: 'film',

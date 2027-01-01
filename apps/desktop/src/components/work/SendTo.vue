@@ -23,12 +23,13 @@ import {
   tableText,
   type Transfer,
   type Destination,
+  type ExtraDestination,
 } from '@/lib/sendTo';
 import { openAsNewSheet } from '@/spreadsheet/starting';
 import { incomingLines } from '@/words/clean';
 import { apiInput, arrivals, arrive, reminderInput, rememberOrigin, toWord, waiting, type RunInput } from '@/lib/sendTo/route';
 import { takeFromNote } from '@/lib/sendTo/undoNote';
-const props = defineProps<Transfer & { noteShortcut?: boolean }>();
+const props = defineProps<Transfer & { noteShortcut?: boolean; more?: ExtraDestination[] }>();
 const linkOnly = ref(false);
 const shown = ref(false),
   busy = ref(false),
@@ -262,6 +263,11 @@ async function update() {
     busy.value = false;
   }
 }
+function runMore(item: ExtraDestination) {
+  if (busy.value || owner !== activeId.value) return;
+  shown.value = false;
+  item.run();
+}
 async function run(target: Destination, asLink = false, choice?: keyof typeof rowChoices) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
   error.value = '';
@@ -416,7 +422,7 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
 </script>
 <template>
   <button
-    v-if="options.length"
+    v-if="options.length || more?.length"
     type="button"
     title="Send to"
     aria-label="Send to"
@@ -496,6 +502,19 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
               <small v-if="dest === 'spreadsheet' && found" class="clip">{{
                 'The table ' + (found.headers.filter(Boolean).join(', ') || 'of this note')
               }}</small></span
+            >
+          </button>
+          <button
+            v-for="item in more"
+            :key="item.id"
+            type="button"
+            :disabled="busy"
+            class="btn quiet destination"
+            @click="runMore(item)"
+          >
+            <AppIcon :name="item.icon" :size="18" />
+            <span
+              >{{ item.label }}<small v-if="item.hint">{{ item.hint }}</small></span
             >
           </button>
         </template>

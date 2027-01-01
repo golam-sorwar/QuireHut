@@ -56,7 +56,8 @@ import {
   pageSelectionSummary,
   type MergePageSlot,
 } from '@/lib/mergePages';
-import { videoChoices } from '@/lib/media';
+import { applyVideoChoice, matchesVideoChoice, videoChoices } from '@/lib/media';
+import type { ExtraDestination } from '@/lib/sendTo';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
@@ -70,18 +71,41 @@ const files = ref<OpenedFile[]>([...props.files]),
   advanced = ref(false);
 const isVideoTool = computed(() => props.tool.id === 'convert-video');
 const settingsOpen = ref(props.tool.id !== 'convert-video' || Object.keys(props.values).length > 0);
+const chosen = ref('');
+const videoSendTo = computed<ExtraDestination[]>(() =>
+  props.tool.group === 'Video Tools' && props.tool.id !== 'film' && usable.value.length
+    ? [
+        {
+          id: 'film',
+          label: 'Video editor',
+          hint: 'Put clips together, trim them and save one video',
+          icon: 'video',
+          run: () => void openTool('film', usable.value),
+        },
+      ]
+    : [],
+);
 function pickChoice(choice: (typeof videoChoices)[number]) {
   if (choice.values === 'audio') {
     void openTool('convert-audio', usable.value);
     return;
   }
-  const next: Values = { ...values.value };
-  for (const [k, v] of Object.entries(choice.values)) {
-    if (v !== undefined) next[k] = v;
+  values.value = applyVideoChoice(values.value, choice);
+  chosen.value = choice.id;
+  if (choice.id === 'cut') {
+    void nextTick(() => {
+      root.value?.querySelector<HTMLInputElement>('input[type="range"][aria-label="Start"]')?.focus();
+    });
   }
-  if (choice.id !== 'gif' && next.format === 'gif') next.format = 'mp4';
-  values.value = next;
 }
+watch(
+  () => [values.value.crop, values.value.preset, values.value.format],
+  () => {
+    if (!chosen.value) return;
+    const active = videoChoices.find((c) => c.id === chosen.value);
+    if (!active || !matchesVideoChoice(values.value, active)) chosen.value = '';
+  },
+);
 const usable = computed(() => files.value.filter((f) => f.handle && !f.error));
 const omitted = computed(() => files.value.filter((f) => !f.handle || f.error));
 const leftOut = ref<OpenedFile[]>([]);
@@ -491,22 +515,12 @@ onUnmounted(() => {
         tall: weighing,
       }"
     >
-      <header>
-        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px">
-          <div>
-            <h1>{{ tool.name }}</h1>
-            <p class="muted">{{ tool.summary }}</p>
-          </div>
-          <button
-            v-if="tool.group === 'Video Tools' && tool.id !== 'film' && usable.length"
-            type="button"
-            class="btn quiet"
-            style="flex: none; margin-top: 4px"
-            @click="openTool('film', usable)"
-          >
-            Send to → Video editor
-          </button>
+      <header :class="{ 'with-send': media && current }">
+        <div>
+          <h1>{{ tool.name }}</h1>
+          <p class="muted">{{ tool.summary }}</p>
         </div>
+        <SendTo v-if="media && current" :key="'send-' + current.handle" :file="current" :more="videoSendTo" />
       </header>
       <FileList
         v-if="!tool.blank && !(media && current && usable.length === 1)"
@@ -568,7 +582,6 @@ onUnmounted(() => {
             <option v-for="(item, i) in usable" :key="item.handle" :value="i">{{ item.name }}</option>
           </select>
         </label>
-        <SendTo :key="'send-' + current.handle" :file="current" />
         <div :class="tool.id === 'video-subtitles' ? 'caption-layout' : ''">
           <ClipPreview
             v-model="values"
@@ -666,7 +679,14 @@ onUnmounted(() => {
         <div v-if="isVideoTool" class="choices" role="group" aria-label="What do you want to do?">
           <p class="label">What do you want to do?</p>
           <div class="choice-grid">
-            <button v-for="choice in videoChoices" :key="choice.id" type="button" class="choice" @click="pickChoice(choice)">
+            <button
+              v-for="choice in videoChoices"
+              :key="choice.id"
+              type="button"
+              class="choice"
+              :aria-pressed="choice.values === 'audio' ? undefined : chosen === choice.id"
+              @click="pickChoice(choice)"
+            >
               <span class="choice-name">{{ choice.label }}</span>
               <span class="choice-hint">{{ choice.hint }}</span>
             </button>
@@ -690,7 +710,7 @@ onUnmounted(() => {
           </p>
           <template v-for="f in visible" :key="f.key"
             ><ToolField
-              v-if="isVideoTool || !f.advanced || advanced"
+              v-if="!f.advanced || advanced"
               v-model="values[f.key]!"
               :field="f"
               :problem="tried ? wrong[f.key] : undefined"
@@ -703,7 +723,7 @@ onUnmounted(() => {
             :blocked="Object.keys(wrong).length > 0"
           />
           <button
-            v-if="!isVideoTool && tool.fields.some((f) => f.advanced)"
+            v-if="tool.fields.some((f) => f.advanced)"
             type="button"
             class="link start"
             :aria-expanded="advanced"
@@ -718,12 +738,12 @@ onUnmounted(() => {
             </ol></template
           >
           <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
-          <TrackPlan
-            v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
-            :file="current"
-            :step="asked?.step ?? null"
-          />
         </template>
+        <TrackPlan
+          v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
+          :file="current"
+          :step="asked?.step ?? null"
+        />
         <label v-if="tool.id === 'sign'" class="field">
           <span class="label">Confirmation</span>
           <span class="row"
@@ -799,6 +819,78 @@ onUnmounted(() => {
 header {
   display: grid;
   gap: 4px;
+}
+header.with-send {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap-3);
+}
+header.with-send > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+header.with-send :deep(.send) {
+  margin-top: 2px;
+}
+.choices {
+  display: grid;
+  gap: var(--gap-2);
+}
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-2);
+}
+.choice {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  transition:
+    background var(--fast),
+    border-color var(--fast),
+    box-shadow var(--slow),
+    translate var(--slow) var(--ease);
+}
+.choice:hover {
+  border-color: color-mix(in srgb, var(--action) 45%, var(--line));
+  box-shadow: var(--shadow-1);
+  translate: 0 -1px;
+}
+.choice:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.choice[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--tint-ink);
+  border-color: var(--action);
+}
+:global([data-theme='contrast']) .choice[aria-pressed='true'] {
+  border-color: var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  font-weight: 600;
+}
+.choice-name {
+  font-size: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.choice-hint {
+  color: var(--muted);
+  font-size: var(--text-s);
+  line-height: 1.3;
+}
+.choice[aria-pressed='true'] .choice-hint {
+  color: var(--tint-ink);
 }
 .steps {
   display: grid;
