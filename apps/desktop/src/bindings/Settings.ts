@@ -49,4 +49,8 @@ pins: Array<string>,
 /**
  * `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
  */
-homeSet: string, spreadsheetNameSeen: boolean, careWarningChoice?: boolean, careLoginReminder?: boolean, careFolderChoice?: boolean, careProtectedChoice?: boolean, careAutoReleaseDays?: number, careSaveMap?: boolean, };
+homeSet: string, spreadsheetNameSeen: boolean, 
+/**
+ * Only a new profile has not seen the welcome. A file without this entry comes from an earlier version.
+ */
+welcomeSeen: boolean, careWarningChoice?: boolean, careLoginReminder?: boolean, careFolderChoice?: boolean, careProtectedChoice?: boolean, careAutoReleaseDays?: number, careSaveMap?: boolean, };

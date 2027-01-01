@@ -1,4 +1,6 @@
 ; Shared hooks for both the full offline and standard Windows installers so both install the exact same QuireHut.
+!include "${TAURIDIR}\installer-scene.nsh"
+
 ; The application was called FolioFern Studio until version 0.2.0, and Windows would keep that one beside this one.
 ; Its own uninstaller removes it. Settings, history and unsaved work stand elsewhere and are left alone.
 !macro QUIREHUT_REPLACE_FOLIOFERN

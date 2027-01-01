@@ -227,6 +227,9 @@ pub struct Settings {
     pub home_set: String,
     #[serde(default)]
     pub spreadsheet_name_seen: bool,
+    /// Only a new profile has not seen the welcome. A file without this entry comes from an earlier version.
+    #[serde(default = "seen")]
+    pub welcome_seen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_warning_choice: Option<bool>,
@@ -301,10 +304,14 @@ impl Default for Settings {
             pins: Vec::new(),
             home_set: "fresh".into(),
             spreadsheet_name_seen: true,
+            welcome_seen: false,
         }
     }
 }
 
+fn seen() -> bool {
+    true
+}
 fn kept_home() -> String {
     "kept".into()
 }
@@ -458,6 +465,14 @@ pub(crate) fn preferences(path: &Path) -> Option<Settings> {
     }
     known.check().ok()?;
     Some(known)
+}
+
+/// The choices a start begins with. A damaged file still shows that the application is not new here.
+pub(crate) fn at_start(path: &Path) -> Settings {
+    preferences(path).unwrap_or_else(|| Settings {
+        welcome_seen: path.exists(),
+        ..Settings::default()
+    })
 }
 
 pub(crate) fn save_preferences(path: &Path, settings: &Settings) -> Result<()> {
@@ -733,9 +748,18 @@ mod tests {
         assert_eq!(s.home_set, "kept");
         assert!(!s.spreadsheet_name_seen);
         assert!(Settings::default().spreadsheet_name_seen);
+        assert!(s.welcome_seen && !Settings::default().welcome_seen);
         assert!(s.pins.is_empty());
         assert_eq!(Settings::default().home_set, "fresh");
         assert!(Settings::default().pins.is_empty());
+    }
+    #[test]
+    fn only_a_profile_without_a_settings_file_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!at_start(&path).welcome_seen);
+        fs::write(&path, "{").unwrap();
+        assert!(at_start(&path).welcome_seen);
     }
     #[test]
     fn an_old_settings_file_opens_with_default_capture_settings() {

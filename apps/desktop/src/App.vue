@@ -17,6 +17,7 @@ import type { IconName } from '@/lib/icons';
 import { updates, openUpdates } from '@/lib/updates';
 import { native, onCaptureAction, onCardAction, onOverlayRefused, windowDo } from '@/lib/bridge';
 import { dispatchCaptureAction, overlayProblem } from '@/lib/capture';
+import WelcomeDialog from '@/components/WelcomeDialog.vue';
 import { carried, editors, send } from '@/lib/carry';
 import { combo, hint, label, modals, useShortcuts } from '@/lib/shortcuts';
 import {
@@ -42,6 +43,7 @@ import {
   settings,
   show,
   tabs,
+  welcome,
   type Tab,
 } from '@/lib/store';
 import { toolById } from '@/lib/tools';
@@ -624,6 +626,7 @@ const pinOpen = (id: string) =>
     </TransitionGroup>
     <CommandPalette v-if="palette" />
     <PasswordDialog />
+    <WelcomeDialog v-if="welcome" @close="welcome = false" />
     <ModalDialog
       v-if="leaving"
       :title="leaving.unsaved.length ? 'Close without saving?' : 'Stop working files?'"

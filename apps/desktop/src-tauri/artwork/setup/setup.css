@@ -1,0 +1,45 @@
+/* Written by scripts/installer-art.py. */
+.scene { min-width: 213px; min-height: 408px; background-size: 213px 408px; background-repeat: no-repeat; }
+.scene.back { background-image: url("setup-back.png"); }
+.scene.sun { background-image: url("setup-sun.png"); }
+.welcome .scene.sun { animation: welcome-sun 1500ms ease-out 0ms 1 both; }
+.scene.far { background-image: url("setup-far.png"); }
+.scene.document { background-image: url("setup-document.png"); }
+.welcome .scene.document { animation: welcome-document 900ms ease-out 900ms 1 both; }
+.finish .scene.document { opacity: 0; }
+.finish .scene.document { animation: finish-document 750ms ease-in-out 150ms 1 both; }
+.scene.video { background-image: url("setup-video.png"); }
+.welcome .scene.video { animation: welcome-video 900ms ease-out 1040ms 1 both; }
+.finish .scene.video { opacity: 0; }
+.finish .scene.video { animation: finish-video 750ms ease-in-out 280ms 1 both; }
+.scene.photo { background-image: url("setup-photo.png"); }
+.welcome .scene.photo { animation: welcome-photo 900ms ease-out 1180ms 1 both; }
+.finish .scene.photo { opacity: 0; }
+.finish .scene.photo { animation: finish-photo 750ms ease-in-out 410ms 1 both; }
+.scene.near { background-image: url("setup-near.png"); }
+.scene.front { background-image: url("setup-front.png"); }
+.scene.name { background-image: url("setup-name.png"); }
+.scene.roof-dark { background-image: url("setup-roof-dark.png"); }
+.welcome .scene.roof-dark { animation: welcome-roof-dark 750ms ease-out 150ms 1 both; }
+.scene.roof-light { background-image: url("setup-roof-light.png"); }
+.welcome .scene.roof-light { animation: welcome-roof-light 750ms ease-out 260ms 1 both; }
+.scene.base { background-image: url("setup-base.png"); }
+.welcome .scene.base { animation: welcome-base 750ms ease-out 370ms 1 both; }
+.scene.ribbon { background-image: url("setup-ribbon.png"); }
+.welcome .scene.ribbon { animation: welcome-ribbon 750ms ease-out 480ms 1 both; }
+.scene.done { background-image: url("setup-done.png"); }
+.scene.done { opacity: 0; }
+.finish .scene.done { opacity: 1; }
+.finish .scene.done { animation: finish-done 450ms ease-out 1150ms 1 both; }
+@keyframes welcome-sun { from { background-position: 0px 60px; opacity: 0; } 70% { background-position: 0px -3px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes welcome-document { from { background-position: 0px 109px; opacity: 0; } 70% { background-position: 0px -5px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes finish-document { from { background-position: 0px 0px; opacity: 1; } to { background-position: 57px -151px; opacity: 0; } }
+@keyframes welcome-video { from { background-position: 0px 109px; opacity: 0; } 70% { background-position: 0px -5px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes finish-video { from { background-position: 0px 0px; opacity: 1; } to { background-position: -58px -153px; opacity: 0; } }
+@keyframes welcome-photo { from { background-position: 0px 109px; opacity: 0; } 70% { background-position: 0px -5px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes finish-photo { from { background-position: 0px 0px; opacity: 1; } to { background-position: 0px -142px; opacity: 0; } }
+@keyframes welcome-roof-dark { from { background-position: -81px -57px; opacity: 0; } 70% { background-position: 4px 3px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes welcome-roof-light { from { background-position: 81px -57px; opacity: 0; } 70% { background-position: -4px 3px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes welcome-base { from { background-position: -81px 68px; opacity: 0; } 70% { background-position: 4px -3px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes welcome-ribbon { from { background-position: 86px 78px; opacity: 0; } 70% { background-position: -4px -4px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }
+@keyframes finish-done { from { background-position: 0px 21px; opacity: 0; } 70% { background-position: 0px -1px; opacity: 1; } to { background-position: 0px 0px; opacity: 1; } }

@@ -31,7 +31,9 @@ import {
   windowDo,
   windowStays,
   type RecoveredWork,
+  native,
 } from './bridge';
+import { mac } from './shortcuts';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -94,6 +96,7 @@ const defaults: Settings = {
   pins: [],
   homeSet: 'kept',
   spreadsheetNameSeen: true,
+  welcomeSeen: true,
 };
 export const settings = reactive<Settings>({ ...defaults });
 export const capabilities = ref<Capabilities | null>(null);
@@ -1284,13 +1287,27 @@ export async function start(): Promise<void> {
         { label: 'Open Settings', run: () => show('settings') },
       ),
   );
-  void refreshHistory();
+  void refreshHistory().then(() => greet());
   rememberTabs();
   await refreshLeftovers().catch(report);
   await tellRestoredNames();
   await refreshTransfers().catch(report);
   capabilities.value = await call('capabilities').catch(() => null);
 }
+/** The welcome of a new installation on a Mac. The other systems show theirs in their setup. */
+export const welcome = ref(false);
+/** Shows the welcome once, unless a file was opened at the same time or the app has been used before. */
+export async function greet(here = native && mac): Promise<void> {
+  if (!here || settings.welcomeSeen) return;
+  welcome.value = !occupied() && !history.value.length;
+  // Nobody asked for this to be saved, so a failure is no news. The welcome can then come back once more.
+  await saveSettings({ welcomeSeen: true }, undefined, () => {});
+}
+/** A file is on its way, a question waits, or something else than Home is in front. */
+const occupied = () => active.value.kind !== 'home' || opening.size > 0 || dialogPending();
+watch(occupied, (now) => {
+  if (now) welcome.value = false;
+});
 /** Says what a rename that was cut off got back at this start. It stays until it is dismissed. */
 export async function tellRestoredNames(): Promise<void> {
   const names = await call('restoredNames').catch(() => null);
