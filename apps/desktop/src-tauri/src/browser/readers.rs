@@ -63,7 +63,11 @@ impl Tab {
             None => self.address.clone(),
         }
     }
-    /// The address, when it may be kept as it is.
+    /// The address for opening the website again while the Browser runs. A sign-in only works once.
+    fn again(&self) -> Option<Url> {
+        self.url().filter(|url| !super::project::sign_in(url))
+    }
+    /// The address, when it may be kept on the disk as it is.
     fn restorable(&self) -> Option<Url> {
         let url = self.url().filter(|_| !self.private)?;
         library::clean(&url).filter(|clean| *clean == url)
@@ -76,7 +80,8 @@ impl Tab {
                 .project
                 .as_ref()
                 .is_some_and(|p| p.live() && !p.downloading() && !p.status().playing)
-            && self.restorable().is_some()
+            && !self.private
+            && self.again().is_some()
     }
     /// Ends the page and remembers where it was. What a person typed into it is gone.
     fn sleep(&mut self, address: Option<Url>) {
@@ -85,7 +90,10 @@ impl Tab {
         self.suspended = true;
     }
     pub fn show(&mut self, project: Project) {
-        self.profile = project.kept();
+        // A local project has a session of its own. The tab stays in its profile for the next website.
+        if project.live() {
+            self.profile = project.kept();
+        }
         self.project = Some(project);
         self.address = None;
         self.suspended = false;
@@ -463,11 +471,10 @@ impl<V> Tabs<V> {
     #[cfg(feature = "project-preview")]
     pub fn sleep_profile(&mut self, profile: Id, first: bool) {
         for tab in self.readers.slots.iter_mut().filter(|t| !t.private) {
-            if tab.profile == Some(profile) || first && tab.profile.is_none() {
-                if let Some(project) = tab.project.as_ref().filter(|p| p.live()) {
-                    let address = project.duplicate_url();
-                    tab.sleep(address);
-                }
+            let member = tab.profile == Some(profile) || first && tab.profile.is_none();
+            if member && tab.project.as_ref().is_some_and(Project::live) {
+                let address = tab.again();
+                tab.sleep(address);
             }
         }
         if self.selected == Some(Page::Web) {
@@ -577,8 +584,8 @@ impl<V> Tabs<V> {
             }
             "duplicate-tab" if current || !t.private => {
                 let url = match &t.project {
-                    Some(project) => project.duplicate_url()?,
-                    None => t.url()?,
+                    Some(project) if !project.live() => project.duplicate_url()?,
+                    _ => t.again()?,
                 };
                 let (private, profile) = (t.private, t.profile);
                 self.start(private);
@@ -842,7 +849,8 @@ mod tests {
             tabs.readers.active_mut().visit(Url::parse(url).unwrap());
             tabs.tab("select-tab", 1);
             tabs.tab("suspend-tab", id);
-            assert!(tabs.readers.slots.last().unwrap().loaded());
+            // A sleeping tab keeps its address in memory only. Closing it forgets this one.
+            assert_eq!(tabs.readers.slots.last().unwrap().loaded(), private);
             tabs.tab("close-tab", id);
             assert!(!tabs.readers.can_reopen());
         }
@@ -863,7 +871,7 @@ mod tests {
     #[test]
     fn manual_suspend_and_wake_preserve_metadata_and_never_suspend_active_or_private() {
         let mut tabs = Tabs::<()>::default();
-        let a = Url::parse("https://docs.example.org/a").unwrap();
+        let a = Url::parse("https://docs.example.org/wiki/Ink?page=2").unwrap();
         let b = Url::parse("https://wiki.example.org/b").unwrap();
         tabs.readers.active_mut().visit(a.clone());
         tabs.readers.active_mut().zoom = 120;
