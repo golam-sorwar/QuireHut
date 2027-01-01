@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Setup has a new look. On Windows, and in the setup window for Linux, the logo comes together at the start, and your files move in on the last page. It rests after two seconds and stays still if your system is set to show less motion. On a Mac, the window for dragging is a still picture, now sharp on Retina displays, and the same scene welcomes you once when you first open QuireHut.
+- The setup window for Linux shows how far the copy is.
+
 ## 1.7.0 · Websites in Browser, as a Preview
 
 - When you save one letter per person on the same drive, an interruption no longer leaves an unfinished copy in the folder.
