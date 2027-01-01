@@ -992,7 +992,7 @@ pub fn make(
                 smallest_bytes: bytes,
                 width,
                 height,
-                quality: Some(q as u16),
+                quality: Some(q),
                 dpi: None,
             });
         }
