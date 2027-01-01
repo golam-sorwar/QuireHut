@@ -1,267 +1,28 @@
-//! A single, explicitly approved HTTPS read. The engine receives a new inert
-//! document. It never navigates to the source or sees its response headers.
-use super::public_proxy::destinations;
+//! Turns the page on the screen into Markdown. The text is rebuilt from a short list of safe elements first, so
+//! nothing of the page can act, and no word of it becomes markup.
+use super::address::allowed;
 use dom_query::{Document, NodeRef};
-use reqwest::{header, Client, StatusCode};
-use std::error::Error;
-use std::io::{self, ErrorKind};
-use std::time::Duration;
 use tauri::Url;
 
 // Bound the HTML parser's input, nesting, and expansion from relative links.
-const MAX_BYTES: usize = 1024 * 1024;
-const MAX_TAGS: usize = 8192;
+const MAX_BYTES: usize = web_engine::LONGEST_SOURCE;
+const MAX_TAGS: usize = 200_000;
+const MAX_DEPTH: usize = 250;
 const TABLE_EXPANSION: usize = 8;
-const OVER_LIMIT: &str = "This page exceeds the 1 MiB limit for Reader Mode. Try your default browser.";
-const TOO_LARGE: &str = "This page is too complex for Reader Mode. Try your default browser.";
-const UNSUPPORTED: &str = "Text view supports UTF-8 web pages and plain text.";
-const BLOCKED: &str = "Destination blocked. Choose a public HTTPS address without credentials or a custom port.";
-const DNS_FAILED: &str = "Could not look up the site name. Check the address and your connection.";
-const REFUSED: &str = "The connection was refused. Check the address or try again later.";
-const OFFLINE: &str = "You may be offline. Check your network connection and try again.";
-const TIMEOUT: &str = "The request timed out. Check your connection or try again later.";
-const UNAVAILABLE: &str = "Could not reach this site securely. Check the address and your connection.";
+const TOO_LARGE: &str = "This page is too large for Markdown Studio. Nothing was sent.";
+const NO_TEXT: &str = "This page has no readable text. Nothing was sent.";
 
-pub fn allowed(url: &Url) -> bool {
-    if url.scheme() != "https"
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.as_str().len() > 4096
-    {
-        return false;
-    }
-    let Some(domain) = url.domain() else {
-        return false;
-    };
-    let Some((_, suffix)) = domain.rsplit_once('.') else {
-        return false;
-    };
-    domain.len() <= 253
-        && domain.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-        && suffix.len() >= 2
-        && !matches!(
-            suffix,
-            "localhost"
-                | "local"
-                | "home"
-                | "lan"
-                | "internal"
-                | "corp"
-                | "localdomain"
-                | "intranet"
-                | "private"
-                | "onion"
-                | "arpa"
-                | "alt"
-                | "invalid"
-                | "test"
-                | "example"
-        )
-        && !url.query_pairs().any(|(key, _)| {
-            matches!(
-                key.to_ascii_lowercase().as_str(),
-                "token"
-                    | "access_token"
-                    | "id_token"
-                    | "refresh_token"
-                    | "api_key"
-                    | "apikey"
-                    | "key"
-                    | "password"
-                    | "secret"
-                    | "authorization"
-                    | "code"
-                    | "signature"
-                    | "session"
-            )
-        })
+/// The title and the Markdown of a page.
+pub(super) fn text(url: &Url, source: &str) -> Result<(String, String), &'static str> {
+    let markdown = html_to_markdown(url, &render(url, source)?);
+    let site = super::library::clean(url).and_then(|url| url.host_str().map(str::to_owned));
+    // The heading of a page whose address may not be kept can be private too.
+    let title = site.map_or_else(|| UNNAMED.to_owned(), |site| studio_title(&markdown, &site));
+    Ok((title, markdown))
 }
 
-// Even a name mismatch in the HTTP stack must not trigger a second DNS lookup.
-struct NoFallback;
-impl reqwest::dns::Resolve for NoFallback {
-    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async { Err(io::Error::from(ErrorKind::PermissionDenied).into()) })
-    }
-}
-
-fn network_error(kind: ErrorKind) -> Option<&'static str> {
-    match kind {
-        ErrorKind::TimedOut => Some(TIMEOUT),
-        ErrorKind::NetworkDown
-        | ErrorKind::NetworkUnreachable
-        | ErrorKind::HostUnreachable
-        | ErrorKind::NotConnected => Some(OFFLINE),
-        ErrorKind::PermissionDenied => Some(BLOCKED),
-        _ => None,
-    }
-}
-
-fn lookup_error(error: io::Error) -> &'static str {
-    network_error(error.kind()).unwrap_or(DNS_FAILED)
-}
-
-// The HTTP client wraps socket errors. Never display a URL or a server's error text.
-fn transport_error(error: reqwest::Error) -> &'static str {
-    if error.is_timeout() {
-        return TIMEOUT;
-    }
-    let mut cause = error.source();
-    while let Some(err) = cause {
-        if let Some(io) = err.downcast_ref::<io::Error>() {
-            if io.kind() == ErrorKind::ConnectionRefused {
-                return REFUSED;
-            }
-            if let Some(message) = network_error(io.kind()) {
-                return message;
-            }
-        }
-        cause = err.source();
-    }
-    UNAVAILABLE
-}
-
-fn request(url: &Url) -> reqwest::Request {
-    use header::HeaderValue;
-    let mut request = reqwest::Request::new(reqwest::Method::GET, url.clone());
-    let headers = request.headers_mut();
-    headers.insert(
-        header::USER_AGENT,
-        HeaderValue::from_static(concat!(
-            "QuireHutReader/",
-            env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/golam-sorwar/QuireHut)"
-        )),
-    );
-    headers.insert(header::ACCEPT, HeaderValue::from_static("text/html, text/plain"));
-    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-    request
-}
-
-pub async fn read(mut url: Url) -> Result<String, &'static str> {
-    if !allowed(&url) {
-        return Err(BLOCKED);
-    }
-    url.set_fragment(None);
-    let domain = url.domain().ok_or(BLOCKED)?;
-    // The final dot avoids searching local DNS suffixes. Resolve exactly once
-    // and pin the approved answers while preserving the original TLS name.
-    let name = format!("{domain}.");
-    let answers = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((name.as_str(), 443)))
-        .await
-        .map_err(|_| TIMEOUT)?
-        .map_err(lookup_error)?;
-    let addresses = destinations(answers).map_err(|kind| lookup_error(kind.into()))?;
-    let client = Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .no_gzip()
-        .no_deflate()
-        .no_brotli()
-        .no_zstd()
-        .referer(false)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .dns_resolver(NoFallback)
-        .resolve_to_addrs(domain, &addresses)
-        .connect_timeout(Duration::from_secs(7))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| UNAVAILABLE)?;
-    let res = client.execute(request(&url)).await.map_err(transport_error)?;
-    if !res.remote_addr().is_some_and(|peer| addresses.contains(&peer)) {
-        return Err(BLOCKED);
-    }
-    page(&url, res).await
-}
-
-async fn page(url: &Url, mut res: reqwest::Response) -> Result<String, &'static str> {
-    if res.status().is_redirection() {
-        let target = res
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| ticket(url, s))
-            .ok_or("This site requested a redirect that text view cannot open.")?;
-        return Ok(format!("{START}<h1>Redirect requested</h1><p>This site points to another address. Review it before continuing.</p><a href=\"{target}\">Review destination</a>{END}"));
-    }
-    match res.status() {
-        StatusCode::OK => {}
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err("The site refused access to Reader Mode. Try your default browser.");
-        }
-        StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            return Err("A proxy sign-in was requested. Reader Mode connects directly. Try your default browser.");
-        }
-        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => return Err(TIMEOUT),
-        _ => return Err("The site did not return a readable page."),
-    }
-    let plain = plain_text(res.headers())?;
-    if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
-        return Err(OVER_LIMIT);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(transport_error)? {
-        if chunk.len() > MAX_BYTES - bytes.len() {
-            return Err(OVER_LIMIT);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    render(url, std::str::from_utf8(&bytes).map_err(|_| UNSUPPORTED)?, plain)
-}
-
-fn plain_text(headers: &header::HeaderMap) -> Result<bool, &'static str> {
-    if headers.contains_key(header::CONTENT_DISPOSITION)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.get_all(header::CONTENT_TYPE).iter().count() != 1
-    {
-        return Err(UNSUPPORTED);
-    }
-    let value = headers[header::CONTENT_TYPE].to_str().map_err(|_| UNSUPPORTED)?;
-    let mut parts = value.split(';').map(str::trim);
-    let mime = parts.next().ok_or(UNSUPPORTED)?;
-    for part in parts {
-        let (key, value) = part.split_once('=').ok_or(UNSUPPORTED)?;
-        if !key.trim().eq_ignore_ascii_case("charset")
-            || !matches!(
-                value.trim().trim_matches('"').to_ascii_lowercase().as_str(),
-                "utf-8" | "us-ascii"
-            )
-        {
-            return Err(UNSUPPORTED);
-        }
-    }
-    match mime.to_ascii_lowercase().as_str() {
-        "text/plain" => Ok(true),
-        "text/html" => Ok(false),
-        _ => Err(UNSUPPORTED),
-    }
-}
-
-const START: &str = r#"<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
-<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-:root{color-scheme:light dark;--ink:#1b263b;--link:#0d5c36;--paper:#fcfdfc;--soft:#ecf4ef}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}}
-:root[data-theme=dark]{color-scheme:dark;--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=contrast]{color-scheme:light;--ink:#000;--link:#00452f;--paper:#fff;--soft:#eee}
-body{margin:0 auto;padding:clamp(16px,5vw,56px);max-width:70ch;font:17px/1.65 system-ui,sans-serif;overflow-wrap:anywhere;color:var(--ink);background:var(--paper)}
-h1,h2,h3,h4,h5,h6{line-height:1.24;letter-spacing:-.02em;margin:1.4em 0 .45em}
-main>:first-child{margin-top:0}
-a{color:var(--link);text-underline-offset:.2em}a:focus-visible{outline:2px solid;outline-offset:3px}
-pre,code,blockquote{background:var(--soft);border-radius:6px;white-space:pre-wrap}
-pre,blockquote{padding:1em;margin:1em 0}code{font-size:.9em}table{display:block;overflow:auto;border-collapse:collapse}
-th,td{text-align:start;padding:.4em;border:1px solid var(--soft)}
-</style></head><body><main dir="auto">"#;
+const UNNAMED: &str = "Web page";
+const START: &str = "<!doctype html><html><body><main>";
 const END: &str = "</main></body></html>";
 
 // Remove controls from decoded text before Markdown escaping and fence selection.
@@ -286,8 +47,7 @@ fn escape(text: &str, out: &mut String) -> bool {
     })
 }
 
-// Use an inert scheme so even a speculative connection cannot contact a
-// linked site. The native handler blocks navigation and asks for approval.
+// An own scheme marks the links that passed the rules for addresses that may be kept.
 fn ticket(base: &Url, href: &str) -> Option<String> {
     if href.len() > 4096 || href.trim().is_empty() || href.chars().any(char::is_control) {
         return None;
@@ -308,7 +68,7 @@ fn ticket(base: &Url, href: &str) -> Option<String> {
         }
     }
     let dest = Some(dest).filter(allowed)?;
-    let mut link = Url::parse("qh-reader://open/").ok()?;
+    let mut link = Url::parse("qh-link://open/").ok()?;
     link.query_pairs_mut().append_pair("url", dest.as_str());
     Some(link.into())
 }
@@ -382,7 +142,7 @@ fn append_rows(
             let end = if down == 0 { rows.len() } else { index + down };
             covered.resize(covered.len().max(col + across), 0);
             if covered[col..col + across].iter().any(|&last| last > index) {
-                return Err("Reader Mode cannot show overlapping table cells. Try your default browser.");
+                return Err("A table on this page has overlapping cells. Nothing was sent.");
             }
             covered[col..col + across].fill(end);
             append(cell, base, out, depth + 2, visible)?;
@@ -400,7 +160,7 @@ fn append(
     depth: usize,
     visible: &mut bool,
 ) -> Result<(), &'static str> {
-    if depth > 80 || out.len() > MAX_BYTES * 2 {
+    if depth > MAX_DEPTH || out.len() > MAX_BYTES * 2 {
         return Err(TOO_LARGE);
     }
     if node.is_text() {
@@ -423,7 +183,7 @@ fn append(
             }
         }
         // Formatted cell text reads preformatted content as text without its tags.
-        "br" if node.ancestors_it(Some(80)).any(|n| n.has_name("pre")) => {
+        "br" if node.ancestors_it(Some(MAX_DEPTH)).any(|n| n.has_name("pre")) => {
             out.push('\n');
             return Ok(());
         }
@@ -470,65 +230,52 @@ fn append(
     Ok(())
 }
 
-fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
-    if text.len() > MAX_BYTES {
-        return Err(OVER_LIMIT);
+fn render(base: &Url, text: &str) -> Result<String, &'static str> {
+    if text.len() > MAX_BYTES || text.matches('<').count() > MAX_TAGS {
+        return Err(TOO_LARGE);
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = String::from(START);
-    if plain {
-        out.push_str("<pre>\n");
-        if !escape(text, &mut out) {
-            return Err("This page has no readable text.");
-        }
-        out.push_str("</pre>");
-    } else {
-        if text.matches('<').count() > MAX_TAGS {
-            return Err(TOO_LARGE);
-        }
-        let doc = Document::from(text);
-        let body = doc.select_single("body");
-        let mut story = body.select("main, [role=main]");
-        if story.length() == 0 {
-            story = body.select("article");
-        }
-        let mut visible = false;
-        // Do not choose between stories or expose text inside an excluded parent.
-        if let [root] = story.nodes() {
-            if !root.ancestors_it(Some(81)).any(|parent| excluded(&parent)) {
-                // MediaWiki puts language menus and page controls inside the main landmark.
-                if root.has_class("mw-body") {
-                    let content = story.select("#mw-content-text");
-                    let sections = story.children();
-                    let menus = sections
-                        .filter("header")
-                        .children()
-                        .filter("nav, .vector-dropdown")
-                        .add_selection(&sections.filter(".vector-page-toolbar, .vector-column-end"));
-                    if content.length() == 1
-                        && !menus.is_selection(&content)
-                        && !menus.is_selection(&content.ancestors(None))
-                    {
-                        menus.remove();
-                    }
+    let doc = Document::from(text);
+    let body = doc.select_single("body");
+    let mut story = body.select("main, [role=main]");
+    if story.length() == 0 {
+        story = body.select("article");
+    }
+    let mut visible = false;
+    // Do not choose between stories or expose text inside an excluded parent.
+    if let [root] = story.nodes() {
+        if !root.ancestors_it(Some(MAX_DEPTH + 1)).any(|parent| excluded(&parent)) {
+            // MediaWiki puts language menus and page controls inside the main landmark.
+            if root.has_class("mw-body") {
+                let content = story.select("#mw-content-text");
+                let sections = story.children();
+                let menus = sections
+                    .filter("header")
+                    .children()
+                    .filter("nav, .vector-dropdown")
+                    .add_selection(&sections.filter(".vector-page-toolbar, .vector-column-end"));
+                if content.length() == 1
+                    && !menus.is_selection(&content)
+                    && !menus.is_selection(&content.ancestors(None))
+                {
+                    menus.remove();
                 }
-                let depth = root.ancestors_it(Some(81)).take_while(|p| !p.is("body")).count() + 1;
-                append(root, base, &mut out, depth, &mut visible)?;
             }
+            let depth = root
+                .ancestors_it(Some(MAX_DEPTH + 1))
+                .take_while(|p| !p.is("body"))
+                .count()
+                + 1;
+            append(root, base, &mut out, depth, &mut visible)?;
         }
-        if !visible {
-            out.truncate(START.len());
-            append(
-                body.nodes().first().ok_or(UNSUPPORTED)?,
-                base,
-                &mut out,
-                0,
-                &mut visible,
-            )?;
-        }
-        if !visible {
-            return Err("Reader Mode found no readable text for this article. Try your default browser.");
-        }
+    }
+    if !visible {
+        out.truncate(START.len());
+        append(body.nodes().first().ok_or(NO_TEXT)?, base, &mut out, 0, &mut visible)?;
+    }
+    if !visible {
+        return Err(NO_TEXT);
     }
     if out.len() > MAX_BYTES * 2 {
         return Err(TOO_LARGE);
@@ -536,9 +283,6 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     out.push_str(END);
     Ok(out)
 }
-
-/// The same limits as in the document itself, sent as a header as well.
-pub(super) const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 
 /// An article heading can contain private details that do not belong in a filename.
 pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
@@ -589,7 +333,7 @@ pub(super) fn html_to_markdown(url: &Url, html: &str) -> String {
     if main.select("h1").length() == 0 {
         out.push_str("# ");
         append_text(
-            source.as_ref().and_then(Url::host_str).unwrap_or("Reader article"),
+            source.as_ref().and_then(Url::host_str).unwrap_or(UNNAMED),
             &mut out,
             false,
         );
@@ -747,7 +491,7 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
             let raw_href = node.attr("href").map(|v| v.trim().to_owned()).unwrap_or_default();
             let href = Url::parse(&raw_href)
                 .ok()
-                .filter(|u| u.scheme() == "qh-reader")
+                .filter(|u| u.scheme() == "qh-link")
                 .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()))
                 .unwrap_or(raw_href);
             // Keep the label, but never silently redirect a link by dropping its query.
@@ -919,124 +663,6 @@ mod tests {
         Url::parse("https://example.org/docs/start").unwrap()
     }
 
-    fn response(status: StatusCode, body: impl Into<reqwest::Body>) -> reqwest::Response {
-        tauri::http::Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(body)
-            .unwrap()
-            .into()
-    }
-
-    #[test]
-    fn the_reader_identifies_itself_without_sending_session_headers() {
-        let req = request(&base());
-        let headers = req.headers();
-        assert_eq!(req.method(), reqwest::Method::GET);
-        assert_eq!(
-            headers[header::USER_AGENT].to_str().unwrap(),
-            format!(
-                "QuireHutReader/{} (+https://github.com/golam-sorwar/QuireHut)",
-                env!("CARGO_PKG_VERSION")
-            )
-        );
-        assert_eq!(headers[header::ACCEPT_ENCODING], "identity");
-        for key in [
-            header::COOKIE,
-            header::AUTHORIZATION,
-            header::PROXY_AUTHORIZATION,
-            header::REFERER,
-        ] {
-            assert!(!headers.contains_key(key));
-        }
-    }
-
-    #[tokio::test]
-    async fn the_one_mib_limit_counts_bytes_even_when_the_size_is_unknown() {
-        let exact = "é".repeat(512 * 1024);
-        let fixed = response(StatusCode::OK, exact.clone());
-        assert_eq!(fixed.content_length(), Some(1_048_576));
-        assert!(page(&base(), fixed).await.unwrap().contains(&exact));
-        let over = response(StatusCode::OK, format!("{exact}x"));
-        assert_eq!(page(&base(), over).await, Err(OVER_LIMIT));
-
-        let (first, rest) = exact.as_bytes().split_at(1);
-        for extra in [false, true] {
-            let mut chunks = vec![Ok::<_, io::Error>(first.to_vec()), Ok(rest.to_vec())];
-            if extra {
-                chunks.push(Ok(vec![b'x']));
-            }
-            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
-            let streamed = response(StatusCode::OK, body);
-            assert_eq!(streamed.content_length(), None);
-            let result = page(&base(), streamed).await;
-            if extra {
-                assert_eq!(result, Err(OVER_LIMIT));
-            } else {
-                assert!(result.unwrap().contains(&exact));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn lookup_and_transport_failures_never_expose_the_underlying_error() {
-        assert_eq!(lookup_error(ErrorKind::NotFound.into()), DNS_FAILED);
-        assert_eq!(lookup_error(ErrorKind::ConnectionRefused.into()), DNS_FAILED);
-        assert_eq!(lookup_error(ErrorKind::NetworkDown.into()), OFFLINE);
-        assert_eq!(lookup_error(ErrorKind::TimedOut.into()), TIMEOUT);
-        for (kind, expected) in [
-            (ErrorKind::ConnectionRefused, REFUSED),
-            (ErrorKind::NetworkUnreachable, OFFLINE),
-            (ErrorKind::HostUnreachable, OFFLINE),
-            (ErrorKind::TimedOut, TIMEOUT),
-            (ErrorKind::PermissionDenied, BLOCKED),
-            (ErrorKind::InvalidData, UNAVAILABLE),
-        ] {
-            let chunks = [Ok("partial"), Err(io::Error::new(kind, "private details"))];
-            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
-            assert_eq!(page(&base(), response(StatusCode::OK, body)).await, Err(expected));
-        }
-    }
-
-    #[tokio::test]
-    async fn site_refusals_and_timeouts_do_not_render_the_error_page() {
-        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
-            let reason = page(&base(), response(status, "private details")).await.unwrap_err();
-            assert!(reason.contains("site refused access"));
-        }
-        let proxy = response(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "private details");
-        let reason = page(&base(), proxy).await.unwrap_err();
-        assert!(reason.contains("proxy") && reason.contains("direct"), "{reason}");
-        assert!(!reason.contains("private details"));
-        for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::GATEWAY_TIMEOUT] {
-            assert_eq!(page(&base(), response(status, "private details")).await, Err(TIMEOUT));
-        }
-    }
-
-    #[test]
-    fn only_public_https_names_can_reach_resolution() {
-        assert!(allowed(&base()));
-        for value in [
-            "https://127.1",
-            "https://[::1]",
-            "https://example.org:8443",
-            "https://example.org./",
-            "https://localhost",
-            "https://mail.local",
-            "https://dev.internal",
-            "https://a.home.arpa",
-            "https://user:pass@example.org",
-            "https://example.org/a?access%5ftoken=secret",
-            "http://example.org",
-            "tauri://localhost",
-            "file:///tmp",
-            "javascript:void(0)",
-            "https://8.8.8.8",
-        ] {
-            assert!(!allowed(&Url::parse(value).unwrap()), "{value}");
-        }
-    }
-
     #[test]
     fn output_contains_only_inert_links_and_safe_text() {
         let html = render(
@@ -1046,10 +672,8 @@ mod tests {
             <script>secret</script><img src="local"><form>secret</form><iframe src="x"></iframe>
             <a href="javascript:void(0)">Script</a><a href="file:///tmp">File</a><a href="https://127.1/">Local</a>
             <a href="ref?x=1&amp;y=2" ping="hidden">Next</a>"#,
-            false,
         )
         .unwrap();
-        assert!(html.contains("default-src 'none'"));
         assert!(html.contains("<h1>সবার জন্য</h1>"));
         assert!(html.contains("&lt;script&gt; text &amp; symbols"));
         for bad in [
@@ -1069,18 +693,17 @@ mod tests {
         let links = doc.select("a");
         assert_eq!(links.nodes().len(), 1);
         let link = Url::parse(&links.attr("href").unwrap()).unwrap();
-        assert_eq!(link.scheme(), "qh-reader");
+        assert_eq!(link.scheme(), "qh-link");
         assert_eq!(
             link.query_pairs().next().unwrap().1,
             "https://example.org/docs/ref?x=1&y=2"
         );
-        assert!(!render(&base(), "<style>x</style>", true).unwrap().contains("<style>x"));
     }
 
     #[test]
     fn a_link_loses_its_place_in_a_page_and_one_to_the_same_page_stays_text() {
         let text = "<a href=\"#top\">up</a> <a href=\"start#two\">two</a> <a href=\"other#token=abc\">other</a>";
-        let html = render(&base(), text, false).unwrap();
+        let html = render(&base(), text).unwrap();
         let doc = Document::from(html.as_str());
         let links = doc.select("a");
         assert_eq!(links.nodes().len(), 1);
@@ -1093,14 +716,14 @@ mod tests {
     #[test]
     fn reader_prefers_one_article_landmark_without_losing_unmarked_or_multiple_stories() {
         let page = "<nav>Languages</nav><main><h1>বাংলা</h1><p>Article</p></main><footer>Contact</footer>";
-        let html = render(&base(), page, false).unwrap();
+        let html = render(&base(), page).unwrap();
         assert!(html.contains("<h1>বাংলা</h1><p>Article</p>"));
         assert!(!html.contains("Languages") && !html.contains("Contact"));
         let wiki = r#"<main class="mw-body"><header><nav>Contents</nav><h1 id="firstHeading">قراءة</h1>
             <div class="vector-dropdown mw-portlet-lang">Languages</div></header>
             <div class="vector-page-toolbar">Tools</div><div class="vector-column-end">Appearance</div>
             <div id="mw-content-text"><p>كتاب</p><a href="/more">More</a></div></main>"#;
-        let html = render(&base(), wiki, false).unwrap();
+        let html = render(&base(), wiki).unwrap();
         let doc = Document::from(html.as_str());
         assert_eq!(
             doc.select("main").text().split_whitespace().collect::<String>(),
@@ -1114,49 +737,31 @@ mod tests {
             "<p>One</p><main><script>hidden()</script></main><p>Two</p>",
             "<form><main><h1>hidden</h1></main></form><p>One</p><p>Two</p>",
         ] {
-            let html = render(&base(), body, false).unwrap();
+            let html = render(&base(), body).unwrap();
             assert!(html.contains("One") && html.contains("Two") && !html.contains("hidden"));
         }
     }
 
     #[test]
-    fn attachments_encodings_and_pathological_documents_fail_closed() {
-        assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
+    fn empty_and_pathological_pages_are_refused() {
+        assert!(render(&base(), "<script>text()</script><div> </div>").is_err());
         for page in [
             "<main hidden><p>Lost</p></main><nav>Sign in</nav>",
             "<nav>About</nav><main><script>draw()</script></main><footer>Contact</footer>",
         ] {
-            assert!(render(&base(), page, false).is_err_and(|reason| reason.contains("no readable text")));
+            assert!(render(&base(), page).is_err_and(|reason| reason.contains("no readable text")));
         }
-        for plain in [true, false] {
-            for text in [
-                "",
-                "\n \t",
-                "\u{feff}\u{3000}",
-                "\u{7f}\t\u{1f}",
-                "\u{200b}\u{200f}\u{2060}",
-            ] {
-                assert!(render(&base(), text, plain).is_err_and(|reason| reason.contains("no readable text")));
-            }
+        for text in [
+            "",
+            "\n \t",
+            "\u{feff}\u{3000}",
+            "\u{7f}\t\u{1f}",
+            "\u{200b}\u{200f}\u{2060}",
+        ] {
+            assert!(render(&base(), text).is_err_and(|reason| reason.contains("no readable text")));
         }
-        let mut h = header::HeaderMap::new();
-        assert!(plain_text(&h).is_err());
-        h.insert(header::CONTENT_TYPE, "text/html; charset=UTF-8".parse().unwrap());
-        assert_eq!(plain_text(&h), Ok(false));
-        h.insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
-        assert!(plain_text(&h).is_err());
-        h.remove(header::CONTENT_ENCODING);
-        h.insert(header::CONTENT_TYPE, "application/pdf".parse().unwrap());
-        assert!(plain_text(&h).is_err());
-        h.insert(header::CONTENT_TYPE, "text/plain".parse().unwrap());
-        assert_eq!(plain_text(&h), Ok(true));
-        h.insert(header::CONTENT_DISPOSITION, "attachment".parse().unwrap());
-        assert!(plain_text(&h).is_err());
-        assert_eq!(render(&base(), &"<div>".repeat(90), false).unwrap_err(), TOO_LARGE);
-        assert_eq!(
-            render(&base(), &"<br>".repeat(MAX_TAGS + 1), false).unwrap_err(),
-            TOO_LARGE
-        );
+        assert_eq!(render(&base(), &"<div>".repeat(MAX_DEPTH + 10)).unwrap_err(), TOO_LARGE);
+        assert_eq!(render(&base(), &"<br>".repeat(MAX_TAGS + 1)).unwrap_err(), TOO_LARGE);
     }
 
     #[test]
@@ -1165,7 +770,6 @@ mod tests {
         let html = render(
             &url,
             "<html><body><h1>Real Guide Title</h1><p>Read <a href=\"https://example.org/docs\">the docs</a>.</p><ol><li>First</li><li>Second</li></ol><table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>1</td></tr></table><script>alert(1)</script></body></html>",
-            false,
         )
         .unwrap();
         let md = html_to_markdown(&url, &html);
@@ -1181,7 +785,7 @@ mod tests {
     }
 
     fn studio(body: &str) -> String {
-        let html = render(&base(), body, false).unwrap();
+        let html = render(&base(), body).unwrap();
         html_to_markdown(&base(), &html)
     }
 
@@ -1189,11 +793,8 @@ mod tests {
     fn preformatted_examples_keep_their_lines_and_spacing_in_studio() {
         let text = "\n  এক\n\n```\n# Sample output\n\tآخر  \n\n";
         let example = "<pre>\n\n  <b>এক</b><br><code><br>```<br># Sample output<br>\tآخر  </code>\n\n</pre>";
-        for (body, plain) in [(example, false), (text, true)] {
-            let html = render(&base(), body, plain).unwrap();
-            let md = html_to_markdown(&base(), &html);
-            assert!(md.ends_with(&format!("````\n{text}````")), "{md:?}");
-        }
+        let md = studio(example);
+        assert!(md.ends_with(&format!("````\n{text}````")), "{md:?}");
         let md = studio(&format!("{example}<h1>Real guide</h1><p>After</p>"));
         assert_eq!(studio_title(&md, "example.org"), "Real guide");
         assert!(md.ends_with("````\n\n# Real guide\n\nAfter"));
@@ -1222,7 +823,7 @@ mod tests {
         let body = "<table><tr><th>Day<th>Low<th>High<tbody>\
             <tr><td rowspan=0>月<td>১<td>২<tr><td>৩<td>৪\
             <tbody><tr><td colspan=2>Week<td>৫</table>";
-        let html = render(&base(), body, false).unwrap();
+        let html = render(&base(), body).unwrap();
         let doc = Document::from(html.as_str());
         for row in doc.select("tr").nodes() {
             assert_eq!(row.element_children().len(), 3);
@@ -1231,10 +832,10 @@ mod tests {
         assert!(md.ends_with("| 月 | ১ | ২ |\n|  | ৩ | ৪ |\n| Week |  | ৫ |"), "{md}");
         for span in ["colspan=999999999999999999999", "colspan=1000 rowspan=0"] {
             let body = format!("<table><tr><td {span}>One<td>Two</table>");
-            assert_eq!(render(&base(), &body, false), Err(TOO_LARGE));
+            assert_eq!(render(&base(), &body), Err(TOO_LARGE));
         }
         let crossed = "<table><tr><td>A<td rowspan=2>B<tr><td colspan=2>C</table>";
-        assert!(render(&base(), crossed, false).is_err_and(|reason| reason.contains("overlapping")));
+        assert!(render(&base(), crossed).is_err_and(|reason| reason.contains("overlapping")));
     }
 
     #[test]
@@ -1353,7 +954,6 @@ mod tests {
         let html = render(
             &url,
             r#"<a href="/invite/hidden">Join</a> <a href="/book?ref=hidden">Book</a> <a href="/guide">Guide</a>"#,
-            false,
         )
         .unwrap();
         let md = html_to_markdown(&url, &html);
@@ -1439,16 +1039,34 @@ mod tests {
         let html = render(
             &url,
             "<html><head><title>Guide | Example</title></head><body><h1>Real Guide Title</h1><p>Body</p></body></html>",
-            false,
         )
         .unwrap();
         let md = html_to_markdown(&url, &html);
         assert_eq!(studio_title(&md, "example.org"), "Real Guide Title");
         let untitled = html_to_markdown(
             &url,
-            &render(&url, "<html><body><h2>Section</h2><p>Body</p></body></html>", false).unwrap(),
+            &render(&url, "<html><body><h2>Section</h2><p>Body</p></body></html>").unwrap(),
         );
         assert_eq!(studio_title(&untitled, "example.org"), "example.org");
         assert_eq!(studio_title("", "example.org"), "example.org");
+    }
+
+    #[test]
+    fn a_title_leaves_out_private_sites_and_headings() {
+        for (input, heading, title) in [
+            ("https://123456.example.org/", "", "Web page"),
+            ("https://idp.example.org/", "", "Web page"),
+            ("https://idp.example.org/", "Account details", "Web page"),
+            ("https://example.org/guide?ref=sample", "", "example.org"),
+            ("https://example.org/", "Recovery code 123456", "example.org"),
+            ("https://example.org/", "One-time code 1234", "example.org"),
+            ("https://example.org/", "Reset code AT4Z", "example.org"),
+            ("https://example.org/", "Guide to maps", "Guide to maps"),
+        ] {
+            let html = format!("<main><h1>{heading}</h1><p>Body</p></main>");
+            let (found, markdown) = text(&Url::parse(input).unwrap(), &html).unwrap();
+            assert_eq!(found, title);
+            assert!(markdown.contains(heading) && markdown.ends_with("Body"));
+        }
     }
 }

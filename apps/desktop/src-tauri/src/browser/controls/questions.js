@@ -12,8 +12,12 @@ const asks = {
   notifications: {title:site => site + ' wants to show notifications', yes:'Allow', no:'Don’t allow'}
 };
 let questions = [];
+// Questions asked since each tab's page last started loading. From the third on, the person can stop them.
+const asked = new Map();
 window.askPage = question => {
   if (!asks[question.kind]) return send('answer:' + question.tab + ':' + question.id + ':no');
+  asked.set(question.tab, (asked.get(question.tab) ?? 0) + 1);
+  question.count = asked.get(question.tab);
   questions.push(question);
   if (questions.length === 1) showQuestion();
 };
@@ -36,6 +40,7 @@ function showQuestion() {
   byId('askNo').hidden = !ask.no;
   byId('askNo').textContent = ask.no ?? '';
   byId('askYes').textContent = ask.yes;
+  byId('askStop').hidden = question.count < 3 || question.kind === 'leave';
   reportChrome();
   // A request for access must not catch a key that was meant for something else.
   (ask.name ? askName : ask.value ? askValue : ask.no && question.kind !== 'confirm' ? byId('askNo') : byId('askYes')).focus();
@@ -49,15 +54,22 @@ function answerQuestion(yes) {
   send('answer:' + question.tab + ':' + question.id + ':' + reply);
   showQuestion();
 }
-// The engine already answered No for a page that went away.
+// A page that is no longer in view gets No, because it waits for an answer.
 function forgetQuestions(gone) {
-  const left = questions.filter(question => !gone(question));
-  if (left.length === questions.length) return;
-  questions = left;
+  const lost = questions.filter(gone);
+  if (!lost.length) return;
+  questions = questions.filter(question => !lost.includes(question));
+  for (const question of lost) send('answer:' + question.tab + ':' + question.id + ':no');
   showQuestion();
 }
 byId('askYes').onclick = () => answerQuestion(true);
 byId('askNo').onclick = () => answerQuestion(false);
+byId('askStop').onclick = () => {
+  const question = questions[0];
+  if (!question || byId('askStop').hidden) return;
+  send('mute-questions:' + question.tab);
+  answerQuestion(false);
+};
 askBar.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') answerQuestion(false);

@@ -1,5 +1,3 @@
-const policy = byId('policy');
-const budget = byId('budget');
 const sessionEditor = byId('sessionEditor');
 const sessionName = byId('sessionName');
 const resetSession = byId('resetSession');
@@ -12,8 +10,9 @@ function editableSession(id) {
   if (reader?.loaded && (reader.live || reader.local) &&
       sessionVisible(reader, state.readers.some(tab => tab.current && tab.private))) return reader;
 }
+const running = download => download?.phase === 'receiving' || download?.phase === 'verifying';
 function sessionBusy(reader) {
-  return ['choosing','receiving','verifying'].includes(reader.download?.phase);
+  return Array.isArray(reader.downloads) && reader.downloads.some(running);
 }
 function endSessionEdit() {
   const id = sessionEditor.dataset.id;
@@ -36,7 +35,9 @@ function manageSession(id) {
   const reader = editableSession(id);
   if (!reader || sessionEditor.open) return;
   sessionEditor.dataset.id = id;
-  byId('sessionTitle').querySelector('span').textContent = (reader.private ? 'Private' : 'Temporary') + ' session ' + id;
+  byId('sessionTitle').querySelector('span').textContent = reader.live ? 'Tab ' + id : (reader.private ? 'Private' : 'Temporary') + ' session ' + id;
+  // The cookies of a website belong to its profile, which is erased from the profile menu.
+  resetSession.parentElement.hidden = !!reader.live;
   byId('sessionOrigin').textContent = reader.origin || reader.title;
   sessionName.placeholder = 'Session ' + id;
   sessionName.value = reader.label || '';
@@ -83,11 +84,14 @@ byId('saveSession').onclick = () => {
   send('label-tab:' + reader.id + ':' + label);
 };
 const downloadButton = byId('downloadButton');
-const downloadLabels = {choosing:'Save as…', receiving:'Downloading', verifying:'Verifying', done:'Saved', failed:'Failed', cancelled:'Cancelled'};
+const downloadPanel = byId('downloads');
+const downloadLabels = {receiving:'Downloading', verifying:'Checking', done:'Done', failed:'Failed', cancelled:'Cancelled'};
 const downloadRows = new Map();
+// Downloads seen since this window opened. A new one opens the panel once.
+const seenDownloads = new Set();
 let displaySize;
 function downloadName(download) {
-  return download.name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'') || 'Download';
+  return plain(download.name) || 'Download';
 }
 function downloadSize(bytes) {
   const units = ['B','KiB','MiB','GiB','TiB'];
@@ -99,144 +103,159 @@ function downloadSize(bytes) {
   displaySize ??= new Intl.NumberFormat(undefined, {maximumFractionDigits:1});
   return displaySize.format(bytes) + ' ' + units[unit];
 }
-function newDownloadRow(id) {
+// A private tab's downloads show only while it is in front, and no others then.
+function visibleDownloads() {
+  const readers = state?.readers ?? [];
+  const current = readers.find(reader => reader.current);
+  const list = [];
+  if (state?.siteSelection) return list;
+  for (const reader of readers) {
+    if (!reader.live || !Array.isArray(reader.downloads) || ((current?.private || reader.private) && reader !== current)) continue;
+    for (const download of reader.downloads) {
+      if (download && Object.hasOwn(downloadLabels, download.phase)) list.push({tab:reader.id, download});
+    }
+  }
+  return list;
+}
+function newDownloadRow(key) {
   const row = element('div',null,'transfer');
   const name = element('strong');
   name.dir = 'auto';
-  const origin = element('small');
+  const detail = element('small');
+  const origin = element('span');
   origin.dir = 'ltr';
   const phase = element('span');
   phase.setAttribute('role','status');
   const size = element('span');
-  const info = element('small');
-  info.append(phase,size);
+  detail.append(origin, ' · ', phase, size);
   const progress = element('progress');
   const message = element('p');
+  const tools = element('div',null,'tools');
   const action = element('button');
-  row.append(name,origin,info,progress,message,action);
-  byId('transfers').append(row);
-  const parts = {row,name,origin,phase,size,progress,message,action};
-  downloadRows.set(id,parts);
+  const dismiss = element('button', 'Dismiss');
+  tools.append(action, dismiss);
+  row.append(name,detail,progress,message,tools);
+  const parts = {row,name,origin,phase,size,progress,message,action,dismiss};
+  downloadRows.set(key,parts);
   return parts;
 }
-// A transfer stays with its originating tab. Reuse its controls on updates
-// so keyboard focus and the user's edits elsewhere in the toolbar survive.
-function renderDownloadButton(active) {
-  const phase = active ? downloadLabels[active.phase] : '';
-  let label = phase;
-  if (active?.phase === 'receiving') {
-    label = active.total > active.bytes ? Math.floor(active.bytes / active.total * 100) + '%' : downloadSize(active.bytes);
+function renderDownloadButton(list) {
+  const active = list.filter(({download}) => running(download));
+  const failed = list.some(({download}) => download.phase === 'failed');
+  let bytes = 0, total = 0, known = active.length > 0;
+  for (const {download} of active) {
+    bytes += Number(download.bytes) || 0;
+    if (download.total > 0 && download.phase === 'receiving') total += download.total;
+    else known = false;
   }
-  downloadButton.hidden = !label;
-  downloadButton.classList.toggle('failed',active?.phase === 'failed');
-  downloadButton.querySelector('span').textContent = label;
-  const detail = phase === label ? phase : phase + ' · ' + label;
-  downloadButton.title = label ? 'View download in Resources · ' + detail + ' · ' + downloadName(active) : '';
-  downloadButton.setAttribute('aria-label',downloadButton.title || 'View download in Resources');
+  const share = known && total ? Math.min(100, Math.floor(bytes / total * 100)) : null;
+  downloadButton.hidden = !list.length;
+  downloadButton.classList.toggle('running', active.length > 0);
+  downloadButton.classList.toggle('failed', failed && !active.length);
+  const meter = downloadButton.querySelector('.meter');
+  meter.hidden = !active.length;
+  meter.classList.toggle('unknown', share === null);
+  meter.firstElementChild.style.width = share === null ? '' : share + '%';
+  const label = 'Downloads' + (active.length ? ' · ' + (share === null ? active.length + ' running' : share + '%') :
+    failed ? ' · one failed' : '');
+  downloadButton.title = label + ' (' + modKey + 'J)';
+  downloadButton.setAttribute('aria-label', label);
 }
-function renderDownloads(changed) {
-  const current = state.readers?.find(reader => reader.current);
-  if (!changed || changed === current) {
-    renderDownloadButton(current?.live && !byId('zoom').hidden && !state.siteSelection ? current.download : null);
-  }
-  if (!state.resources && !downloadRows.size) return;
-  const visible = new Set();
-  if (state.resources) for (const reader of state.readers ?? []) {
-    const {download, id} = reader;
-    if (!reader.live || !download || !Object.hasOwn(downloadLabels,download.phase)) continue;
-    if ((current?.private || reader.private) && reader !== current) continue;
-    visible.add(id);
-    if (changed && changed !== reader) continue;
-    const ui = downloadRows.get(id) ?? newDownloadRow(id);
-    const {phase,bytes,total} = download;
-    const pending = sessionBusy(reader);
+function renderDownloads() {
+  const list = visibleDownloads();
+  renderDownloadButton(list);
+  const keys = new Set();
+  let previous = null;
+  const transfers = byId('transfers');
+  const focused = downloadPanel.contains(document.activeElement) ? document.activeElement : null;
+  for (const {tab, download} of list.slice().reverse()) {
+    const key = tab + ':' + download.id;
+    keys.add(key);
+    const ui = downloadRows.get(key) ?? newDownloadRow(key);
+    const {phase, bytes, total} = download;
     const name = downloadName(download);
-    const status = downloadLabels[phase];
     ui.name.textContent = name;
-    ui.origin.textContent = download.origin;
-    if (ui.phase.textContent !== status) ui.phase.textContent = status;
-    ui.size.textContent = phase === 'choosing' ? '' : ' · ' + downloadSize(bytes) + (total > 0 ? ' of ' + downloadSize(total) : '');
+    ui.origin.textContent = plain(download.origin).replace(/^https:\/\//, '') || 'Unknown site';
+    if (ui.phase.textContent !== downloadLabels[phase]) ui.phase.textContent = downloadLabels[phase];
+    ui.size.textContent = phase === 'cancelled' || phase === 'failed' ? '' :
+      ' · ' + downloadSize(Number(bytes) || 0) + (phase === 'receiving' && total > 0 ? ' of ' + downloadSize(total) : '');
     ui.progress.hidden = phase !== 'receiving';
     ui.progress.setAttribute('aria-label','Download progress · ' + name);
-    if (total > 0 && bytes <= total) {
+    if (phase === 'receiving' && total > 0 && bytes <= total) {
       ui.progress.max = total;
       ui.progress.value = bytes;
     } else ui.progress.removeAttribute('value');
-    ui.message.classList.toggle('failed',phase === 'failed');
-    ui.message.textContent = [download.message, phase === 'failed' ? 'Click the original link again to retry.' : ''].filter(Boolean).join(' ');
+    ui.message.textContent = [plain(download.message), phase === 'failed' ? 'Try the link on the page again.' : ''].filter(Boolean).join(' ');
     ui.message.hidden = !ui.message.textContent;
-    ui.action.dataset.action = (pending ? 'cancel-download:' : 'dismiss-download:') + id;
-    ui.action.textContent = pending ? 'Cancel' : 'Dismiss';
-    ui.action.setAttribute('aria-label',ui.action.textContent + ' download · ' + name);
+    const done = phase === 'done';
+    ui.action.hidden = !running(download) && !done;
+    ui.action.textContent = done ? 'Show in folder' : 'Cancel';
+    ui.action.setAttribute('aria-label', ui.action.textContent + ' · ' + name);
+    ui.dismiss.hidden = running(download);
+    ui.dismiss.setAttribute('aria-label','Dismiss · ' + name);
+    // A hidden control carries no command.
+    if (ui.action.hidden) delete ui.action.dataset.action;
+    else ui.action.dataset.action = (done ? 'show-download:' : 'cancel-download:') + key;
+    if (ui.dismiss.hidden) delete ui.dismiss.dataset.action;
+    else ui.dismiss.dataset.action = 'dismiss-download:' + key;
+    if ((previous ? previous.nextElementSibling : transfers.firstElementChild) !== ui.row) {
+      if (previous) previous.after(ui.row);
+      else transfers.prepend(ui.row);
+    }
+    previous = ui.row;
   }
-  for (const [id,ui] of downloadRows) {
-    if (visible.has(id)) continue;
-    if (document.activeElement === ui.action && state.resources) tabFilter.focus({preventScroll:true});
+  for (const [key,ui] of downloadRows) {
+    if (keys.has(key)) continue;
     ui.row.remove();
-    downloadRows.delete(id);
+    downloadRows.delete(key);
   }
-  byId('downloads').hidden = !visible.size;
+  byId('noDownloads').hidden = list.length > 0;
+  // Keep the keyboard in the panel when the focused control goes away.
+  if (focused && (!focused.isConnected || focused.closest('[hidden]'))) {
+    (downloadPanel.querySelector('button:not([hidden])') ?? downloadButton).focus({preventScroll:true});
+  }
+  if (popup === downloadPanel) positionPopup();
+  const fresh = list.some(({tab, download}) => !seenDownloads.has(tab + ':' + download.id));
+  for (const {tab, download} of list) seenDownloads.add(tab + ':' + download.id);
+  // The button draws attention to a new file. An open panel would take the next click from the page.
+  downloadButton.classList.toggle('fresh', fresh || (downloadButton.classList.contains('fresh') && list.some(({download}) => running(download))));
 }
-window.downloadChanged = ({id, download}) => {
+function toggleDownloads() {
+  if (popup === downloadPanel) return closePopup(true);
+  openPopup(downloadPanel, downloadButton.hidden ? moreTools : downloadButton);
+  if (!downloadPanel.contains(document.activeElement)) {
+    const heading = byId('downloadHeading');
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+  }
+}
+downloadButton.onclick = toggleDownloads;
+window.downloadChanged = ({id, downloads}) => {
   const owner = state?.readers?.find(reader => reader.id === id);
   if (!owner?.live || (owner.private && !owner.current)) return;
-  owner.download = download;
+  owner.downloads = Array.isArray(downloads) ? downloads : [];
   if (sessionEditor.dataset.id === id) syncSession();
-  if (owner.current || state.resources) renderDownloads(owner);
+  renderDownloads();
 };
-function renderPolicy(next) {
+function renderMemory(next) {
   if (!next.resources) return;
-  const mode = next.policy ?? 'balanced';
-  policy.value = mode;
-  byId('modeName').textContent = policy.selectedOptions[0]?.textContent;
-  const help = {
-    keep:'Pages stay loaded until you unload or close them.',
-    balanced:'Aim for 5 loaded tabs. Eligible pages can unload after 15 minutes of inactivity.',
-    save:'Aim for 2 loaded tabs. Eligible pages can unload after 3 minutes of inactivity.'
-  };
-  byId('policyHelp').textContent = help[mode];
-  const idleInput = byId('idleMinutes');
-  byId('idleLabel').hidden = byId('idleHelp').hidden = mode === 'keep';
-  if (document.activeElement !== idleInput) idleInput.value = String(next.idleMinutes ?? 0);
-  byId('budgetLabel').hidden = byId('budgetHelp').hidden = !next.budgetSupported || mode === 'keep';
-  if (document.activeElement !== budget) budget.value = String(next.budget ?? 0);
-  byId('memory').hidden = !next.budgetSupported;
-  byId('memory').textContent = next.memory == null ? 'Memory reading unavailable' :
-    'Browser processes · ' + next.memory + ' MiB (PSS)' +
-    (mode !== 'keep' && next.budget > 0 && next.memory > next.budget ? ' · above soft budget' : '');
+  byId('memory').hidden = typeof next.memory !== 'number';
+  byId('memory').textContent = byId('memory').hidden ? '' : 'Browser uses ' + next.memory + ' MiB';
   byId('resourceNotice').hidden = !next.resourceNotice;
   byId('resourceNotice').textContent = next.resourceNotice ?? '';
 }
-policy.onchange = () => send('policy:' + policy.value);
-budget.onchange = () => {
-  if (!budget.reportValidity()) return;
-  send('budget:' + budget.valueAsNumber);
-};
-budget.onkeydown = event => {
-  if (event.key === 'Enter' && budget.reportValidity()) budget.blur();
-};
-const idleInput = byId('idleMinutes');
-idleInput.onchange = () => {
-  if (!idleInput.reportValidity()) return;
-  const mins = idleInput.value === '' ? 0 : idleInput.valueAsNumber;
-  if (!Number.isInteger(mins) || mins < 0 || mins > 240) return;
-  idleInput.value = String(mins);
-  send('idle:' + mins);
-};
-idleInput.onkeydown = event => {
-  if (event.key === 'Enter' && idleInput.reportValidity()) idleInput.blur();
-};
 // Native pressure and history events may arrive during an edit or a rewrite.
 // Never replay a navigation review or reset input fields on a passive update.
 window.updateResources = next => {
   if (!state || next.resources !== state.resources || next.active !== state.active) return;
-  // A resource tick cannot navigate to a different article revision.
+  // A resource tick cannot move to a different page revision.
   if (state.studioSource && next.studioSource && state.studioSource !== next.studioSource) return;
   const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
   state.readers = next.readers;
   if (changed) {
     renderTabs(state);
     renderDownloads();
+    renderProfiles();
   }
   const transferChanged = next.studioSource !== state.studioSource || next.studioState !== state.studioState;
   if (transferChanged || (changed && state.studioSource)) {
@@ -246,12 +265,12 @@ window.updateResources = next => {
     const current = state.readers.find(reader => reader.current);
     const wasHidden = sendStudio.hidden;
     renderArticle(current);
-    if (wasHidden !== sendStudio.hidden || (transferChanged && (!sendStudio.hidden || (approvalAllowed && !byId('review').hidden)))) {
+    if (wasHidden !== sendStudio.hidden || (transferChanged && !sendStudio.hidden)) {
       renderNotices(current?.private, false);
       reportChrome();
     }
   }
-  renderPolicy(next);
+  renderMemory(next);
 };
 // The two visible tabs by name, left one first.
 function renderSplit() {
@@ -260,7 +279,7 @@ function renderSplit() {
   const other = state.split && readers.find(reader => reader.id === state.split);
   const visible = Boolean(other) && state.active === 'Web' && !state.resources && !state.libraryOpen;
   byId('splitBar').hidden = !visible;
-  const names = visible ? [current?.title || 'Current tab', other.title || 'Other tab'] : [];
+  const names = visible ? [hostOf(current?.title) || 'Current tab', hostOf(other.title) || 'Other tab'] : [];
   if (state.splitLeft === state.split) names.reverse();
   const text = visible ? 'Split view: ' + names.join(' and ') : '';
   const status = byId('splitStatus');
@@ -287,18 +306,12 @@ function renderSiteTools(privateTab) {
 }
 let ownerNotice = '';
 const sendStudio = byId('sendStudio');
-let approvalAllowed = false;
+const sendingStates = ['pending', 'reading'];
 function renderArticle(current) {
-  const {studioSource, studioState, nav} = state;
-  // Native offers an unloaded article only on review of its original URL.
-  const review = !state.active && !current?.loaded && studioState && !byId('review').hidden &&
-    approvalAllowed && !nav.shortened && !nav.sensitiveSearch && address.value === nav.review;
-  const available = studioState !== 'closed' && !ownerNotice && !state.resources && !state.libraryOpen && current &&
-    !current.private && !current.live && !current.local && studioSource?.startsWith(current.id + ':') &&
-    ((state.active === 'Web' && current.loaded) || review);
-  const pending = studioState === 'pending';
-  // Waiting pauses Reader Mode. Editing the address withdraws approval altogether.
-  byId('read').disabled = !approvalAllowed || byId('read').hidden || pending;
+  const {studioSource, studioState} = state;
+  const available = studioState !== 'closed' && !ownerNotice && !state.resources && !state.libraryOpen && !state.siteSelection &&
+    current && !current.private && !current.local && current.loaded && state.active === 'Web' && !!studioSource?.startsWith(current.id + ':');
+  const pending = sendingStates.includes(studioState);
   const show = studioState === 'opened' || studioState === 'durable';
   if ((!available || pending) && document.activeElement === sendStudio) closePopup(true);
   sendStudio.hidden = !available;
@@ -321,17 +334,18 @@ window.ownerDisconnected = () => {
   reportChrome();
 };
 function renderNotices(privateTab, failed) {
-  const article = state.studioState === 'closed' ? 'The Studio document closed. Reload the article to send a fresh copy.' : !sendStudio.hidden && {
+  const article = state.studioState === 'closed' ? 'The Studio document closed. Reload the page to send a new copy.' : !sendStudio.hidden && {
     pending:'Sending to Markdown Studio…',
-    retry:'Markdown Studio did not confirm the article. Choose Retry under More.',
+    reading:'Sending to Markdown Studio…',
+    retry:'Markdown Studio did not confirm the page. Choose Retry under More.',
     opened:'Opened in Markdown Studio. Save your document before closing.',
     durable:'Opened in Markdown Studio. A recovery copy is available.'
   }[state.studioState];
-  const waiting = state.studioState === 'pending' && approvalAllowed && !byId('read').hidden && 'Waiting for Markdown Studio…';
-  const text = privateTab ? '' : [!ownerNotice && (article || waiting || state.studioNotice), state.sessionNotice, state.libraryNotice, state.sitePrefs?.notice].filter(Boolean).join(' ');
+  const text = [!privateTab && !ownerNotice && (article || state.studioNotice), !privateTab && state.sessionNotice,
+    !privateTab && state.libraryNotice, !privateTab && state.sitePrefs?.notice, state.profileNotice, profileMessage].filter(Boolean).join(' ');
   const message = failed ? 'This page could not open. Close the window and try again.' : state.nav.message;
   byId('message').textContent = [message, text].filter(Boolean).join(' ');
-  // A live or Reader page hides <main>. Keep notices above the native page.
+  // A page in front hides <main>. Keep notices above the native page.
   const status = byId('studioStatus');
   status.textContent = [ownerNotice, document.querySelector('main').hidden && text].filter(Boolean).join(' ');
   status.hidden = !status.textContent;
@@ -502,4 +516,169 @@ byId('alwaysExternal').onchange = () => {
   const host = state?.sitePrefs?.currentHost;
   if (!host || byId('handoffBar').hidden || byId('alwaysExternal').disabled) return;
   send((byId('alwaysExternal').checked ? 'always-external-on:' : 'always-external-off:') + host);
+};
+// Profiles keep their own cookies and sign-ins. Their names are shown only as text.
+const profileButton = byId('profileButton');
+const profilePanel = byId('profiles');
+const profileEditor = byId('profileEditor');
+const profileName = byId('profileName');
+const eraseDialog = byId('eraseDialog');
+const profileColours = {blue:'Blue', green:'Green', orange:'Orange', purple:'Purple', red:'Red', grey:'Grey'};
+let profileMessage = '';
+let addingProfile = null;
+let erasing = null;
+for (const [value, name] of Object.entries(profileColours)) {
+  const choice = element('input');
+  choice.type = 'radio';
+  choice.name = 'profileColour';
+  choice.value = value;
+  choice.dataset.colour = value;
+  choice.setAttribute('aria-label', name);
+  choice.title = name;
+  byId('profileColours').append(choice);
+}
+function profileList() {
+  return Array.isArray(state?.profiles) ? state.profiles.filter(entry => entry && typeof entry.id === 'string') : [];
+}
+function profileLabel(entry) {
+  return plain(entry?.name).trim() || 'Profile';
+}
+function showAvatar(node, entry) {
+  node.dataset.letter = Array.from(profileLabel(entry))[0]?.toLocaleUpperCase() ?? '';
+  node.dataset.colour = Object.hasOwn(profileColours, entry?.colour) ? entry.colour : 'grey';
+}
+function renderProfiles() {
+  const profiles = profileList();
+  const current = state.readers?.find(reader => reader.current);
+  const privateTab = !!current?.private;
+  const live = state.live === true;
+  const shown = profiles.find(entry => entry.id === (current?.live ? current.profile : null)) ??
+    profiles.find(entry => entry.id === state.profile) ?? profiles[0];
+  profileButton.hidden = !live || (!privateTab && profiles.length < 2);
+  profileButton.classList.toggle('private', privateTab);
+  showAvatar(profileButton.querySelector('.avatar'), shown);
+  const name = privateTab ? 'Private tab' : 'Profile · ' + profileLabel(shown);
+  profileButton.title = name;
+  profileButton.setAttribute('aria-label', name);
+  byId('addProfileItem').hidden = !live || !profileButton.hidden;
+  if (profileButton.hidden && popup === profilePanel) closePopup();
+  const who = profilePanel.querySelector('.who');
+  who.classList.toggle('private', privateTab);
+  showAvatar(who.querySelector('.avatar'), shown);
+  who.querySelector('h2').textContent = privateTab ? 'Private tab' : profileLabel(shown);
+  who.querySelector('p').textContent = privateTab ? 'Cookies and site data go when you close your private tabs. Files you download stay.' :
+    'Sign-ins and site data of this profile stay on this computer until you erase them.';
+  // Rebuild only when the list changes, so the keyboard stays where it is.
+  const list = byId('profileList');
+  const key = JSON.stringify(profiles.map(entry => [entry.id, profileLabel(entry), entry.colour]));
+  if (list.dataset.key !== key) {
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+    list.dataset.key = key;
+    list.replaceChildren();
+    for (const entry of profiles) {
+      const label = profileLabel(entry);
+      const row = element('div', null, 'profileRow');
+      const open = control('new-in-profile:' + entry.id, 'New tab in ' + label, null, label);
+      const avatar = element('span', null, 'avatar');
+      avatar.setAttribute('aria-hidden', 'true');
+      showAvatar(avatar, entry);
+      open.prepend(avatar);
+      open.querySelector('span:last-child').dir = 'auto';
+      const erase = control(null, 'Erase site data of ' + label + '…', 'trash', null, 'icon');
+      erase.dataset.profile = entry.id;
+      erase.setAttribute('aria-haspopup', 'dialog');
+      erase.onclick = () => askErase(entry.id);
+      row.append(open, erase);
+      list.append(row);
+    }
+    if (focused) list.querySelector('[data-action="' + focused + '"]')?.focus({preventScroll:true});
+  }
+  for (const node of list.querySelectorAll('[data-action]')) {
+    node.setAttribute('aria-current', String(!privateTab && node.dataset.action === 'new-in-profile:' + shown?.id));
+  }
+  byId('profileNotice').textContent = profileEditor.open ? '' : [state.profileNotice, profileMessage].filter(Boolean).join(' ');
+  if (addingProfile && profileEditor.open) {
+    if (profiles.length > addingProfile.count) {
+      // The new profile opened a tab, which waits for an address.
+      profileEditor.onclose = () => {
+        addingProfile = null;
+        focusAddress();
+      };
+      profileEditor.close();
+    }
+    else if (state.profileNotice) {
+      byId('profileError').textContent = plain(state.profileNotice);
+      byId('saveProfile').disabled = false;
+      addingProfile = null;
+      profileName.focus();
+    }
+  }
+  if (erasing && !profiles.some(entry => entry.id === erasing.id) && eraseDialog.open) eraseDialog.close();
+}
+profileButton.onclick = () => popup === profilePanel ? closePopup(true) : openPopup(profilePanel, profileButton);
+function addProfile(opener) {
+  profileName.value = '';
+  byId('profileError').textContent = '';
+  byId('saveProfile').disabled = false;
+  const used = new Set(profileList().map(entry => entry.colour));
+  const free = Object.keys(profileColours).find(colour => !used.has(colour)) ?? 'blue';
+  for (const choice of byId('profileColours').querySelectorAll('input')) choice.checked = choice.value === free;
+  showOverlay(profileEditor);
+  profileEditor.onclose = () => {
+    addingProfile = null;
+    (opener.closest('[hidden]') || !opener.isConnected ? moreTools : opener).focus();
+  };
+  profileName.focus();
+}
+byId('addProfile').onclick = () => addProfile(profileButton.hidden ? moreTools : profileButton);
+byId('addProfileItem').onclick = () => addProfile(moreTools);
+byId('cancelProfile').onclick = () => profileEditor.close();
+profileName.oninput = () => byId('profileError').textContent = '';
+profileName.onkeydown = event => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) byId('saveProfile').click();
+};
+byId('saveProfile').onclick = () => {
+  const name = profileName.value.trim();
+  const length = Array.from(name).length;
+  if (!length || length > 32 || name !== plain(name)) {
+    byId('profileError').textContent = 'Use 1 to 32 characters without hidden controls.';
+    profileName.focus();
+    return;
+  }
+  const colour = byId('profileColours').querySelector('input:checked')?.value ?? 'blue';
+  // The program answers with a snapshot that has the profile, or with a notice.
+  addingProfile = {count:profileList().length};
+  byId('saveProfile').disabled = true;
+  send('add-profile:' + JSON.stringify({name, colour}));
+};
+function askErase(id) {
+  const entry = profileList().find(item => item.id === id);
+  if (!entry) return;
+  erasing = {id, name:profileLabel(entry)};
+  byId('eraseTitle').textContent = 'Erase site data of ' + erasing.name + '?';
+  showOverlay(eraseDialog);
+  eraseDialog.onclose = () => {
+    erasing = null;
+    (profileButton.hidden ? moreTools : profileButton).focus();
+  };
+  byId('keepData').focus();
+}
+byId('keepData').onclick = () => eraseDialog.close();
+byId('eraseData').onclick = () => {
+  if (!erasing) return;
+  const {id} = erasing;
+  eraseDialog.close();
+  send('erase-profile:' + id);
+};
+window.eraseResult = ({id, worked, busy}) => {
+  const entry = profileList().find(item => item.id === id);
+  const name = entry ? profileLabel(entry) : 'this profile';
+  profileMessage = worked ? 'Site data of ' + name + ' is erased. Its tabs are asleep and signed out.' :
+    busy ? 'A download in ' + name + ' is still running. Stop it or let it finish, then erase the site data.' :
+    'Site data of ' + name + ' could not be erased. Try again.';
+  renderProfiles();
+  renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
+  reportChrome();
 };

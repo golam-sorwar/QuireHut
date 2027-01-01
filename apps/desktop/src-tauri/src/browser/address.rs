@@ -1,11 +1,10 @@
-//! Classify an explicit submission without looking up a host. Only Read and
-//! Search candidates can go to the reader, which must separately pin public DNS.
+//! Classify an explicit submission without looking up a host.
 use std::net::IpAddr;
 use tauri::Url;
 
 #[derive(Debug)]
 pub enum Intent {
-    Read(Url),
+    Open(Url),
     Search(Url),
     External(Url),
     Reject(&'static str),
@@ -19,6 +18,68 @@ const ENGINES: &[(&str, &str)] = &[
     ("google", "https://www.google.com/search"),
     ("bing", "https://www.bing.com/search"),
 ];
+
+/// An address of a public site that may be kept or handed over. Websites themselves follow `site_policy`.
+pub fn allowed(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > 4096
+    {
+        return false;
+    }
+    let Some(domain) = url.domain() else {
+        return false;
+    };
+    let Some((_, suffix)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    domain.len() <= 253
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && suffix.len() >= 2
+        && !matches!(
+            suffix,
+            "localhost"
+                | "local"
+                | "home"
+                | "lan"
+                | "internal"
+                | "corp"
+                | "localdomain"
+                | "intranet"
+                | "private"
+                | "onion"
+                | "arpa"
+                | "alt"
+                | "invalid"
+                | "test"
+                | "example"
+        )
+        && !url.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "token"
+                    | "access_token"
+                    | "id_token"
+                    | "refresh_token"
+                    | "api_key"
+                    | "apikey"
+                    | "key"
+                    | "password"
+                    | "secret"
+                    | "authorization"
+                    | "code"
+                    | "signature"
+                    | "session"
+            )
+        })
+}
 
 fn invisible(c: char) -> bool {
     c.is_control()
@@ -322,7 +383,7 @@ fn encoded_search(url: &Url) -> Option<Intent> {
         Intent::Search(candidate) if candidate.as_str() != input && !search_needs_confirmation(url) => None,
         Intent::Search(candidate) if candidate.as_str() != input => Some(PRIVATE),
         Intent::Search(candidate) if search_needs_confirmation(&candidate) => Some(Intent::Search(candidate)),
-        Intent::Search(candidate) => Some(Intent::Read(candidate)),
+        Intent::Search(candidate) => Some(Intent::Open(candidate)),
         _ => Some(PRIVATE),
     }
 }
@@ -424,7 +485,7 @@ fn website(text: &str) -> Option<Url> {
 pub fn browse(input: &str, engine: &str) -> Intent {
     let text = input.trim();
     if let Some(url) = website(text) {
-        return Intent::Read(url);
+        return Intent::Open(url);
     }
     let words = text.strip_prefix("? ").map_or(text, str::trim);
     let ordinary = match submitted(input, engine) {
@@ -449,29 +510,42 @@ pub fn browse(input: &str, engine: &str) -> Intent {
     {
         return EDIT;
     }
-    let endpoint = match engine {
-        // The address in ENGINES is the version without scripts, for reading view.
-        "duckduckgo" => "https://duckduckgo.com/",
-        "google" | "bing" => ENGINES
-            .iter()
-            .find(|(name, _)| *name == engine)
-            .map_or("", |(_, url)| url),
-        _ => return Intent::Reject("Choose a supported search engine."),
+    let Some(endpoint) = endpoint(engine) else {
+        return Intent::Reject("Choose a supported search engine.");
     };
     let Ok(mut url) = Url::parse(endpoint) else { return EDIT };
     url.query_pairs_mut().append_pair("q", words);
     if ordinary {
-        Intent::Read(url)
+        Intent::Open(url)
     } else {
         Intent::Search(url)
     }
+}
+
+fn endpoint(engine: &str) -> Option<&'static str> {
+    // The address in ENGINES is the version without scripts.
+    if engine == "duckduckgo" {
+        return Some("https://duckduckgo.com/");
+    }
+    ENGINES.iter().find(|(name, _)| *name == engine).map(|(_, url)| *url)
+}
+
+/// The words of a search that `browse` made.
+pub fn searched(url: &Url) -> Option<String> {
+    let page = url.as_str().split('?').next();
+    let known = ["duckduckgo", "google", "bing"]
+        .into_iter()
+        .any(|engine| endpoint(engine) == page);
+    url.query_pairs()
+        .find(|(key, _)| known && key == "q")
+        .map(|(_, words)| words.into_owned())
 }
 
 /// The shape a saved v1 address always had. Name rules tighten over time,
 /// so a saved list is validated without them and never becomes unreadable
 /// because a newer rule would refuse one of its entries today.
 pub(super) fn saved(input: &str) -> bool {
-    matches!(address_intent(input, "", false), Intent::Read(_))
+    matches!(address_intent(input, "", false), Intent::Open(_))
 }
 
 pub fn classify(input: &str, engine: &str) -> Intent {
@@ -563,7 +637,7 @@ fn address_intent(input: &str, engine: &str, filter_names: bool) -> Intent {
         };
     }
     if url.scheme() == "https" && url.port().is_none() {
-        Intent::Read(url)
+        Intent::Open(url)
     } else if explicit {
         Intent::External(url)
     } else {
@@ -582,7 +656,7 @@ mod tests {
             "HTTPS://example.org/docs",
             "https://EXAMPLE.ORG:443/docs",
         ] {
-            let Intent::Read(url) = classify(input, "") else {
+            let Intent::Open(url) = classify(input, "") else {
                 panic!("{input}")
             };
             assert_eq!(url.as_str(), "https://example.org/docs");
@@ -703,7 +777,7 @@ mod tests {
                 assert_eq!(url.query_pairs().next().unwrap().1, query);
                 assert!(!search_needs_confirmation(&url), "{query}");
                 assert!(
-                    matches!(classify(url.as_str(), ""), Intent::Read(_) | Intent::Search(_)),
+                    matches!(classify(url.as_str(), ""), Intent::Open(_) | Intent::Search(_)),
                     "{query}"
                 );
             }
@@ -787,7 +861,7 @@ mod tests {
                 assert!(matches!(classify(&input, ""), Intent::Reject(_)), "{input}");
             }
             let ordinary = format!("{endpoint}?lang=en&q=class+notes");
-            assert!(matches!(classify(&ordinary, ""), Intent::Read(url) if url.as_str() == ordinary));
+            assert!(matches!(classify(&ordinary, ""), Intent::Open(url) if url.as_str() == ordinary));
         }
     }
 
@@ -990,6 +1064,30 @@ mod tests {
             };
             assert!(!message.is_empty());
             assert!(matches!(submitted(input, "duckduckgo"), Intent::Reject(_)), "{input}");
+        }
+    }
+
+    #[test]
+    fn only_public_https_names_may_be_kept() {
+        assert!(allowed(&Url::parse("https://example.org/docs/start").unwrap()));
+        for value in [
+            "https://127.1",
+            "https://[::1]",
+            "https://example.org:8443",
+            "https://example.org./",
+            "https://localhost",
+            "https://mail.local",
+            "https://dev.internal",
+            "https://a.home.arpa",
+            "https://user:pass@example.org",
+            "https://example.org/a?access%5ftoken=secret",
+            "http://example.org",
+            "tauri://localhost",
+            "file:///tmp",
+            "javascript:void(0)",
+            "https://8.8.8.8",
+        ] {
+            assert!(!allowed(&Url::parse(value).unwrap()), "{value}");
         }
     }
 }

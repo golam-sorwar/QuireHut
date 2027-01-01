@@ -59,7 +59,8 @@ fn version_parts<const N: usize>(version: &str) -> Option<[u32; N]> {
     parts.next().is_none().then_some(numbers)
 }
 
-pub(crate) fn reader_available() -> bool {
+/// Whether this system can show the window of the Browser. Websites need more than that.
+pub(crate) fn available() -> bool {
     if env!("QUIREHUT_BROWSER_MODE") == "off" {
         return false;
     }
@@ -113,6 +114,31 @@ pub enum ProbeResult {
 }
 
 impl ProbeResult {
+    /// What is missing, as a sentence for the person.
+    pub fn problem(&self) -> Option<&'static str> {
+        let reason = match self {
+            #[cfg(feature = "project-preview")]
+            Self::Supported => return None,
+            Self::Unsupported(reason) => reason,
+        };
+        Some(match reason {
+            #[cfg(any(test, not(feature = "project-preview")))]
+            UnsupportedReason::PlatformUnsupported => {
+                "QuireHut can’t show websites on this system yet. Your default browser opens them."
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            UnsupportedReason::EngineTooOld { .. } => {
+                "Websites need WebKitGTK 2.40 or newer. Update your system, then open Browser again."
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            UnsupportedReason::SandboxUnavailable(why) => why,
+            #[cfg(feature = "project-preview")]
+            UnsupportedReason::UrlNotPermitted => "This address doesn’t open here.",
+            #[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+            UnsupportedReason::Engine(why) => why,
+        })
+    }
+
     pub fn is_supported(&self) -> bool {
         #[cfg(feature = "project-preview")]
         {
@@ -235,6 +261,14 @@ pub trait NativeSessionBackend {
         spec: SessionSpec,
         proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError>;
+    /// Removes everything that websites kept in a profile, and says whether that worked. Its pages are closed before.
+    #[cfg(feature = "project-preview")]
+    fn erase(
+        &self,
+        session: std::rc::Rc<super::profiles::Session>,
+        data: &std::path::Path,
+        done: Box<dyn FnOnce(bool)>,
+    );
     /// Takes over a view that the engine made for a pop-up, while it still waits.
     #[cfg(feature = "project-preview")]
     fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>>;
@@ -257,12 +291,16 @@ pub trait NativeSession {
     fn set_muted(&self, muted: bool);
     fn muted(&self) -> bool;
     fn set_writing_enabled(&self, enabled: bool);
+    /// The HTML of the page as it is now, once. Nothing when it is too long or cannot be read.
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>);
+    /// Refuses every question of this page until it loads another one.
+    #[cfg(feature = "project-preview")]
+    fn quiet(&self);
     fn downloading(&self) -> bool;
+    /// The files of this tab, oldest first.
+    fn downloads(&self) -> serde_json::Value;
     #[cfg(feature = "project-preview")]
-    fn cancel_download(&self, id: u64);
-    fn download_snapshot(&self) -> serde_json::Value;
-    #[cfg(feature = "project-preview")]
-    fn dismiss_download(&self, id: u64);
+    fn change_download(&self, id: u64, step: super::download_item::Step);
     #[cfg(feature = "project-preview")]
     fn acknowledge_download(&self);
     #[cfg(feature = "project-preview")]
@@ -273,9 +311,12 @@ pub trait NativeSession {
     fn focus_content(&self);
     #[cfg(feature = "project-preview")]
     fn link_revision_current(&self, revision: u64) -> bool;
-    /// Asks the page whether its tab may close. It then closes by `Event::Close`. False when the tab can go at once.
+    /// Asks the page whether its tab may close. It then closes by `Event::Close`.
     #[cfg(feature = "project-preview")]
-    fn close(&self) -> bool;
+    fn close(&self) -> web_engine::Closing;
+    /// The tab stays open after all. The page is asked again the next time.
+    #[cfg(feature = "project-preview")]
+    fn stay(&self);
     /// Answers a question of the page. Nothing happens when the page no longer waits for it.
     #[cfg(feature = "project-preview")]
     fn answer(&self, question: u64, answer: web_engine::Answer);

@@ -1,25 +1,27 @@
 //! The view on the screen, and what the application can do with it.
-use super::page::Page;
-use crate::{Answer, Bounds, EngineView, Event, PageAction, PageState};
+use super::{page::Page, profiles::Store, Shared};
+use crate::{Answer, Bounds, Closing, EngineView, Event, PageAction, PageState};
 use block2::RcBlock;
 use objc2::{
     define_class, msg_send,
     rc::{Retained, Weak},
     runtime::NSObjectProtocol,
-    sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+    sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSPrintInfo, NSPrintOperation, NSResponder,
     NSUserInterfaceItemIdentification, NSView,
 };
-use objc2_foundation::{ns_string, NSCopying, NSData, NSError, NSObject, NSRect, NSString, NSURL};
-use objc2_web_kit::{WKFindConfiguration, WKFindResult, WKWebView, WKWebViewConfiguration};
+use objc2_foundation::{ns_string, NSArray, NSCopying, NSData, NSError, NSObject, NSRect, NSString, NSURL};
+use objc2_web_kit::{
+    WKFindConfiguration, WKFindResult, WKInactiveSchedulingPolicy, WKPreferences, WKWebView, WKWebViewConfiguration,
+};
 use std::{path::PathBuf, ptr::null_mut, ptr::NonNull};
 use url::Url;
 
 define_class!(
-    // SAFETY: WKWebView can have subclasses. Both methods are public ones of NSView and call the original. There is no
-    // Drop.
+    // SAFETY: WKWebView can have subclasses. All three methods are public ones of NSView and call the original. There
+    // is no Drop.
     #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     pub(super) struct SiteView;
@@ -34,6 +36,20 @@ define_class!(
             // SAFETY: The method of the class above, with its own types.
             menu.is_some_and(|menu| menu.performKeyEquivalent(event))
                 || unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
+        /// The content view of the window takes every command and does nothing with it. WebKit then believes that a
+        /// shortcut was used, and never offers it to the menu. So what a page leaves alone goes past that view.
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved(&self) {
+            // SAFETY: The method of the class above, with its own types.
+            let () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            let view = objc2::Message::retain(self);
+            // AppKit names the content view once more after this call.
+            super::later(0.0, move || {
+                // SAFETY: The window holds its views, and goes after them.
+                unsafe { view.setNextResponder(view.window().as_deref().map(|window| &**window)) };
+            });
         }
 
         #[unsafe(method(willOpenMenu:withEvent:))]
@@ -90,6 +106,81 @@ impl SiteView {
         let first = self.window().and_then(|window| window.firstResponder());
         first.is_some_and(|first| std::ptr::addr_eq(Retained::as_ptr(&first), self))
     }
+}
+
+/// Parts of WebKit that connect by themselves: WebTransport takes no notice of the proxy, and a server's early hint
+/// takes none of the rule list. Says whether all that exist are off. `support` made sure of that once.
+pub(super) fn close_gaps(preferences: &WKPreferences) -> bool {
+    let class = WKPreferences::class();
+    if !class.metaclass().responds_to(sel!(_features))
+        || !class.responds_to(sel!(_setEnabled:forFeature:))
+        || !class.responds_to(sel!(_isEnabledForFeature:))
+    {
+        return false;
+    }
+    // SAFETY: The methods exist, as was just asked, with the types of WKPreferencesPrivate.h: a list of objects that
+    // each have a text as their key, and a truth value for one of them.
+    unsafe {
+        let all: Retained<NSArray<NSObject>> = msg_send![class, _features];
+        all.iter()
+            .filter(|feature| {
+                let key: Retained<NSString> = msg_send![&**feature, key];
+                let key = key.to_string();
+                key.contains("WebTransport") || key == "LinkPreconnectEarlyHintsEnabled"
+            })
+            .all(|feature| {
+                let () = msg_send![preferences, _setEnabled: false, forFeature: &*feature];
+                let on: bool = msg_send![preferences, _isEnabledForFeature: &*feature];
+                !on
+            })
+    }
+}
+
+/// For a view that the person opens. A pop-up gets its own from WebKit, which already holds all of this.
+pub(super) fn configuration(shared: &Shared, store: &Store) -> Retained<WKWebViewConfiguration> {
+    // SAFETY: Called on the main thread, as the marker shows. `support` made sure that the first private setter exists;
+    // the other two are asked for. All three take a truth value (WKPreferencesPrivate.h). Playing in place needs no
+    // setting on the Mac.
+    unsafe {
+        let config = WKWebViewConfiguration::new(shared.mtm);
+        config.setWebsiteDataStore(&store.data);
+        config.setApplicationNameForUserAgent(Some(&shared.agent));
+        let preferences = config.preferences();
+        preferences.setElementFullscreenEnabled(true);
+        // The application decides about windows that open without a click, and can say that one was blocked.
+        preferences.setJavaScriptCanOpenWindowsAutomatically(true);
+        preferences.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Throttle);
+        // WebRTC would reach this computer past the guard and past the rule list.
+        let () = msg_send![&preferences, _setPeerConnectionEnabled: false];
+        // No page gets camera, microphone or screen, so none sees that they exist. The delegate refuses them too,
+        // on systems without these settings.
+        if preferences.respondsToSelector(sel!(_setMediaDevicesEnabled:)) {
+            let () = msg_send![&preferences, _setMediaDevicesEnabled: false];
+        }
+        if preferences.respondsToSelector(sel!(_setScreenCaptureEnabled:)) {
+            let () = msg_send![&preferences, _setScreenCaptureEnabled: false];
+        }
+        close_gaps(&preferences);
+        config
+    }
+}
+
+/// What a change is reported for. The last one is not public, so older or newer systems may not have it.
+pub(super) fn watched(view: &SiteView) -> impl Iterator<Item = &'static NSString> {
+    let always = [
+        ns_string!("title"),
+        ns_string!("URL"),
+        ns_string!("loading"),
+        ns_string!("estimatedProgress"),
+        ns_string!("canGoBack"),
+        ns_string!("canGoForward"),
+        ns_string!("hasOnlySecureContent"),
+        ns_string!("fullscreenState"),
+    ];
+    let playing = view
+        .respondsToSelector(sel!(_isPlayingAudio))
+        .then_some(ns_string!("_isPlayingAudio"));
+    always.into_iter().chain(playing)
 }
 
 /// The application's hold on a page. The page ends with it.
@@ -289,5 +380,21 @@ impl EngineView for MacView {
 
     fn cancel_download(&self, id: u64) {
         self.page.cancel_download(id);
+    }
+
+    fn ask_to_close(&self) -> Closing {
+        self.page.ask_to_close()
+    }
+
+    fn keep(&self) {
+        self.page.keep();
+    }
+
+    fn darken(&self, hosts: &[String]) {
+        self.page.darken(hosts);
+    }
+
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        self.page.source(done);
     }
 }

@@ -1,12 +1,13 @@
-//! Normal reader tabs only. Store cleaned addresses, never site content.
+//! Ordinary tabs only. Store cleaned addresses, never site content.
 //! A lookup can propose a destination for review, but cannot open it.
-use super::{address, reader};
+use super::address;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(any(test, feature = "project-preview"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Url;
 
@@ -14,6 +15,7 @@ use tauri::Url;
 // and the memory needed to build a single toolbar update.
 const FILE: &str = "bookmarks-v1.txt";
 const MAX_BYTES: usize = 256 * 1024;
+#[cfg(any(test, feature = "project-preview"))]
 const RECENT: usize = 100;
 const UNAVAILABLE: &str = "Bookmarks are unavailable. Check your Browser data folder and reopen Browser.";
 const READ_ONLY: &str =
@@ -21,6 +23,9 @@ const READ_ONLY: &str =
 const CHANGED: &str = "Bookmarks changed elsewhere. Reopen Browser before saving.";
 const FULL: &str = "The bookmark list is too large to save. Remove an unused bookmark first.";
 const PRIVATE: &str = "Only public HTTPS addresses without private details can be bookmarked.";
+const SITE_SAVED: &str = "This page has a private or unusual address, so its site was bookmarked instead.";
+const SITE_THERE: &str =
+    "The site of this page is already bookmarked. The page itself has a private or unusual address.";
 const DUPLICATE: &str = "This address is already bookmarked.";
 const STALE: &str = "This item is no longer available. Choose another address.";
 
@@ -93,14 +98,14 @@ fn public_path(path: &str) -> bool {
 
 pub(super) fn clean(url: &Url) -> Option<Url> {
     // Check the original transition before stripping its query and fragment.
-    if !reader::allowed(url) || super::project::sign_in(url) || !public_path(url.path()) {
+    if !address::allowed(url) || super::project::sign_in(url) || !public_path(url.path()) {
         return None;
     }
     let mut address = url.clone();
     address.set_query(None);
     address.set_fragment(None);
     if address.domain()?.split('.').any(opaque)
-        || !matches!(address::classify(address.as_str(), ""), address::Intent::Read(_))
+        || !matches!(address::classify(address.as_str(), ""), address::Intent::Open(_))
     {
         return None;
     }
@@ -127,6 +132,8 @@ pub(super) struct Library {
     history: Vec<Entry>,
     recording: bool,
     serial: u64,
+    /// What the person should know about the last change, which succeeded.
+    pub(super) note: Option<&'static str>,
 }
 
 impl Library {
@@ -139,6 +146,7 @@ impl Library {
             history: Vec::new(),
             recording: false,
             serial: 0,
+            note: None,
         };
         if let Some(dir) = root {
             if let Ok(urls) = load(&dir) {
@@ -207,6 +215,7 @@ impl Library {
 
     /// The caller records successful ordinary loads only. Private tabs, failed
     /// requests, pending destinations and samples must never call this method.
+    #[cfg(any(test, feature = "project-preview"))]
     pub(super) fn visit(&mut self, url: &Url) {
         if !self.recording {
             return;
@@ -234,14 +243,21 @@ impl Library {
             }
             "clear-history" => self.history.clear(),
             "bookmark" => {
-                let url = current.and_then(clean).map(String::from).ok_or(PRIVATE)?;
+                let current = current.ok_or(PRIVATE)?;
+                let page = clean(current);
+                let whole = page.is_some();
+                let url = String::from(page.or_else(|| super::project::site(current)).ok_or(PRIVATE)?);
                 let mut next = self.bookmarks.clone();
+                if !whole && next.iter().any(|b| b.url == url) {
+                    return Err(SITE_THERE);
+                }
                 if let Some(index) = next.iter().position(|b| b.url == url) {
                     next.remove(index);
                 } else {
                     next.insert(0, self.entry(url));
                 }
                 self.save(next)?;
+                self.note = (!whole).then_some(SITE_SAVED);
             }
             _ => {
                 let (action, value) = command.split_once(':').ok_or(STALE)?;
@@ -451,7 +467,7 @@ fn load(dir: &Path) -> Result<Option<Vec<Url>>> {
         if url.as_str() != line
             || url.query().is_some()
             || url.fragment().is_some()
-            || !reader::allowed(&url)
+            || !address::allowed(&url)
             || url.domain().ok_or(UNAVAILABLE)?.split('.').any(opaque_v1)
             || url.path_segments().ok_or(UNAVAILABLE)?.any(opaque_v1)
             || !address::saved(line)
@@ -660,7 +676,6 @@ mod tests {
         ] {
             let item = url(address);
             assert!(clean(&item).is_none(), "{address}");
-            assert_eq!(library.handle("bookmark", Some(&item)), Err(PRIVATE));
             assert_eq!(library.handle(&format!("add-bookmark:{address}"), None), Err(PRIVATE));
             library.visit(&item);
         }
@@ -672,6 +687,44 @@ mod tests {
             assert!(library.handle(command, None).is_err());
         }
         assert!(library.history.is_empty() && !dir.exists());
+    }
+
+    #[test]
+    fn the_star_keeps_only_the_site_of_a_page_with_a_private_address() {
+        let (_home, dir) = root();
+        for address in [
+            "http://example.org/",
+            "https://127.0.0.1/",
+            "https://test.local/",
+            "file:///tmp/secret.txt",
+            "https://person:key@example.org/",
+            "https://example.org/auth/user",
+            "https://second.example.org/portal?action=login",
+            "https://second.example.org/portal?route=%2Fsign%20in",
+        ] {
+            let mut library = Library::new(Some(dir.clone()));
+            assert_eq!(
+                library.handle("bookmark", Some(&url(address))),
+                Err(PRIVATE),
+                "{address}"
+            );
+        }
+        assert!(!dir.exists());
+        for address in [
+            "https://example.org/invite/abc",
+            "https://example.org/4af061ed-1877-4e31-bb11-4628b22a1003",
+            "https://example.org/wiki/Ink?page=2#end",
+        ] {
+            let mut library = Library::new(Some(dir.clone()));
+            library.handle("bookmark", Some(&url(address))).unwrap();
+            assert_eq!(library.note.take(), Some(SITE_SAVED));
+            assert!(!library.saved(Some(&url(address))));
+            assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), "https://example.org/\n");
+            // A second click must not take the site away again.
+            assert_eq!(library.handle("bookmark", Some(&url(address))), Err(SITE_THERE));
+            library.handle("bookmark", Some(&url("https://example.org/"))).unwrap();
+            assert!(library.bookmarks.is_empty() && library.note.is_none());
+        }
     }
 
     #[test]
@@ -714,7 +767,7 @@ mod tests {
             library.handle("bookmark", Some(&url("https://example.org/new"))),
             Err(READ_ONLY)
         );
-        assert_eq!(library.handle("bookmark", Some(&legacy)), Err(PRIVATE));
+        assert_eq!(library.handle("bookmark", Some(&legacy)), Err(READ_ONLY));
         assert_eq!(library.snapshot(None), view);
         library.handle("history-on", None).unwrap();
         library.visit(&legacy);

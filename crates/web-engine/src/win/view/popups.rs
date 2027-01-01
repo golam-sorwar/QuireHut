@@ -14,6 +14,9 @@ use std::{rc::Rc, time::Duration};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Result;
 
+/// Windows that wait for a tab.
+const MOST_WAITING: usize = 8;
+
 impl View {
     pub(super) fn on_new_window(self: &Rc<Self>, args: Option<ICoreWebView2NewWindowRequestedEventArgs>) -> Result<()> {
         let Some(args) = args else { return Ok(()) };
@@ -52,6 +55,17 @@ impl View {
             // SAFETY: a COM call on the UI thread on arguments of this event.
             return unsafe { args.SetHandled(true) };
         };
+        // Each one is a window of the system, so a page gets none without a click, and never many at once.
+        if !by_click || shared.popups.borrow().len() >= MOST_WAITING {
+            self.emit(Event::Popup {
+                opener: self.id,
+                view: self.id,
+                by_click: false,
+                background: false,
+            });
+            // SAFETY: a COM call on the UI thread on arguments of this event.
+            return unsafe { args.SetHandled(true) };
+        }
         let popup = View::new(
             &shared,
             shared.popup_id(),
@@ -63,6 +77,8 @@ impl View {
             None,
             self.want.borrow().bounds,
         );
+        // Dark like the page that opened it, until the Browser says otherwise.
+        popup.darken(&self.darkened());
         let Some(env) = env::join(&shared, &popup) else {
             // SAFETY: a COM call on the UI thread on arguments of this event.
             return unsafe { args.SetHandled(true) };
@@ -121,7 +137,7 @@ impl View {
             .upgrade()
             .and_then(|shared| shared.popups.borrow_mut().remove(&self.id));
         if unclaimed.is_none() {
-            self.emit(Event::Close(self.id));
+            self.closes_itself();
         }
         drop(unclaimed);
         Ok(())

@@ -6,8 +6,6 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
-// Guard code needs the preview's libraries. The address check does not, and Reader Mode uses it too.
-#[cfg(feature = "project-preview")]
 pub(super) use guard::*;
 
 const ANSWERS: usize = 64;
@@ -44,7 +42,7 @@ fn public(ip: IpAddr) -> bool {
 }
 
 /// Every address of one answer, or nothing at all when even one of them is not public.
-pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, ErrorKind> {
+fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, ErrorKind> {
     let found: Vec<_> = addresses.take(ANSWERS + 1).collect();
     if found.is_empty() {
         return Err(ErrorKind::NotFound);
@@ -55,7 +53,6 @@ pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Resul
     Ok(found)
 }
 
-#[cfg(feature = "project-preview")]
 mod guard {
     use super::destinations;
     use futures_util::{stream::FuturesUnordered, StreamExt};
@@ -125,6 +122,8 @@ mod guard {
 
     /// The system looks a name up on a thread of its own. This is the number of those for all guards together.
     static LOOKUPS: Semaphore = Semaphore::const_new(32);
+    /// Of one guard, so that a page with slow names cannot stop the other profiles.
+    const OWN_LOOKUPS: usize = 12;
 
     pub struct PublicProxy {
         address: SocketAddr,
@@ -275,12 +274,13 @@ mod guard {
 
     impl PublicProxy {
         pub fn start() -> io::Result<Self> {
-            Self::listen(connect)
+            let own = Arc::new(Semaphore::new(OWN_LOOKUPS));
+            Self::listen(move |name, port| connect(name, port, own.clone()))
         }
 
         fn listen<F, D>(dial: F) -> io::Result<Self>
         where
-            F: Fn(String, u16) -> D + Send + Sync + Copy + 'static,
+            F: Fn(String, u16) -> D + Send + Sync + Clone + 'static,
             D: Future<Output = Result<TcpStream, Failure>> + Send + 'static,
         {
             let password = session_password()?;
@@ -306,7 +306,7 @@ mod guard {
                     tokio::select! {
                         Some(_) = clients.join_next() => (),
                         (stream, entry) = common.admit(&listener) => {
-                            clients.spawn(serve(stream, entry, common.clone(), dial));
+                            clients.spawn(serve(stream, entry, common.clone(), dial.clone()));
                         }
                     }
                 }
@@ -614,14 +614,15 @@ mod guard {
         })
     }
 
-    async fn connect(name: String, port: u16) -> Result<TcpStream, Failure> {
+    async fn connect(name: String, port: u16, own: Arc<Semaphore>) -> Result<TcpStream, Failure> {
+        let own = own.acquire_owned().await.map_err(|_| Failure::Other)?;
         let turn = LOOKUPS.acquire().await.map_err(|_| Failure::Other)?;
         // Absolute DNS name, no suffix search. Reject the entire answer set if
         // even one candidate is private. Never re-resolve by name on connection.
         let absolute = format!("{}.", name.strip_suffix('.').unwrap_or(&name));
         let answers = spawn_blocking(move || {
             // Kept here, because the thread goes on when nobody waits for it any more.
-            let _turn = turn;
+            let _turns = (own, turn);
             (absolute, port).to_socket_addrs()
         })
         .await

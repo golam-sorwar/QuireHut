@@ -1,14 +1,12 @@
-//! One download at a time for each tab. The person always chooses the place, never the page. WebKit writes to a
-//! private folder beside it, and the file gets its name when it is complete.
+//! Files that a page gives. They go to the Downloads folder, never to a place that the page chooses. WebKit writes
+//! to a private folder beside it, and a file gets its name when it is complete and was read again.
 use super::{
-    download_file::{Numbering, Staging},
-    download_item::{source, suggested, Phase, Status, INCOMPLETE, WRITE_ERROR},
+    download_file::Staging,
+    download_item::{folder, room, source, suggested, Phase, Status, INCOMPLETE, NO_FOLDER, WRITE_ERROR},
     Action,
 };
-use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
-    io::{self, ErrorKind},
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -17,17 +15,16 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
+use web_engine::{Event, ViewId};
 use webkit2gtk::{
+    glib::{clone::Downgrade, MainContext, WeakRef},
     Download, DownloadExt, PolicyDecisionExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt,
     WebContext, WebContextExt, WebView, WebViewExt,
 };
 
-const ONE: &str = "This tab saves one file at a time. Start the next one when this one is done.";
-
 struct Work {
     status: Status,
     transfer: Option<Download>,
-    dialog: Option<gtk::FileChooserNative>,
     file: Option<Staging>,
     stop: Arc<AtomicBool>,
     last: Instant,
@@ -35,9 +32,13 @@ struct Work {
 
 pub(super) struct Downloads {
     tab: u64,
+    view: WeakRef<WebView>,
     events: EventLoopProxy<Action>,
-    work: RefCell<Option<Work>>,
+    work: RefCell<Vec<Work>>,
+    last: Cell<u64>,
     pending: Cell<bool>,
+    /// The page that opened this one, until this one shows something itself.
+    opener: RefCell<Weak<Downloads>>,
 }
 
 fn attachment(value: &str) -> bool {
@@ -48,37 +49,45 @@ fn attachment(value: &str) -> bool {
 }
 
 thread_local! {
-    static OWNERS: RefCell<Vec<(gtk::glib::WeakRef<WebView>, Weak<Downloads>)>> = const { RefCell::new(Vec::new()) };
+    static OWNERS: RefCell<Vec<Weak<Downloads>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A download without a view that wants it ends here, before the engine could choose a place for it.
 pub(super) fn watch(context: &WebContext) {
     context.connect_download_started(|_, download| {
-        let owner = download.web_view().and_then(|page| {
-            OWNERS.with_borrow(|all| {
-                let (_, owner) = all.iter().find(|(view, _)| view.upgrade().as_ref() == Some(&page))?;
-                Some((page, owner.upgrade()?))
-            })
+        let page = download.web_view();
+        let owner = OWNERS.with_borrow(|all| {
+            all.iter()
+                .filter_map(Weak::upgrade)
+                .find(|owner| page.is_some() && owner.view.upgrade() == page)
         });
-        if !owner.is_some_and(|(page, owner)| owner.start(&page, download)) {
+        if !owner.is_some_and(|owner| owner.start(download)) {
             download.cancel();
         }
     });
 }
 
 impl Downloads {
-    pub fn install(view: &WebView, tab: u64, events: EventLoopProxy<Action>) -> Rc<Self> {
+    pub fn install(view: &WebView, tab: u64, events: EventLoopProxy<Action>, opener: Option<&Rc<Self>>) -> Rc<Self> {
         let state = Rc::new(Self {
             tab,
+            view: view.downgrade(),
             events,
             work: RefCell::default(),
+            last: Cell::default(),
             pending: Cell::default(),
+            opener: RefCell::new(opener.map(Rc::downgrade).unwrap_or_default()),
         });
         OWNERS.with_borrow_mut(|all| {
-            all.retain(|(view, _)| view.upgrade().is_some());
-            all.push((view.downgrade(), Rc::downgrade(&state)));
+            all.retain(|owner| owner.strong_count() > 0);
+            all.push(Rc::downgrade(&state));
         });
         state
+    }
+
+    /// The view shows a page of its own, so its files are its own too.
+    pub fn settle(&self) {
+        self.opener.take();
     }
 
     /// Turns an answer that is meant to be kept, or that the engine cannot show, into a download.
@@ -101,26 +110,20 @@ impl Downloads {
         true
     }
 
-    fn start(self: &Rc<Self>, page: &WebView, download: &Download) -> bool {
-        if !page.is_drawable() {
-            return false;
+    fn start(self: &Rc<Self>, download: &Download) -> bool {
+        // A window that was opened only for a file closes again, and the page that opened it has the file.
+        let opener = self.opener.borrow().upgrade();
+        if let Some(opener) = opener {
+            let started = opener.start(download);
+            let _ = self.events.send_event(Action::Engine(Event::Close(ViewId(self.tab))));
+            return started;
         }
-        if self.busy() {
-            if let Some(work) = self.work.borrow_mut().as_mut() {
-                work.status.message = ONE;
-            }
-            self.notify();
+        if !room(self.work.borrow().iter().map(|work| &work.status)) {
             return false;
         }
         let weak = Rc::downgrade(self);
-        let view = page.downgrade();
-        // Nothing is written before the person has chosen a place, whatever started the download.
         download.connect_decide_destination(move |item, raw| {
-            let selected = weak
-                .upgrade()
-                .zip(view.upgrade())
-                .is_some_and(|(owner, page)| owner.choose(&page, item, raw));
-            if !selected {
+            if weak.upgrade().and_then(|owner| owner.receive(item, raw)).is_none() {
                 item.cancel();
             }
             // Never let WebKit fall through to its default destination.
@@ -129,20 +132,10 @@ impl Downloads {
         true
     }
 
-    fn choose(self: &Rc<Self>, page: &WebView, download: &Download, raw: &str) -> bool {
-        if !page.is_drawable() || self.busy() {
-            return false;
-        }
-        let Some(parent) = page.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()) else {
-            return false;
-        };
-        let Some(response) = download.response() else {
-            return false;
-        };
-        let (uri, shown) = (response.uri().unwrap_or_default(), page.uri().unwrap_or_default());
-        let Some(origin) = source(&uri, &shown) else {
-            return false;
-        };
+    fn receive(self: &Rc<Self>, download: &Download, raw: &str) -> Option<()> {
+        let response = download.response()?;
+        let page = self.view.upgrade()?.uri().unwrap_or_default();
+        let origin = source(&response.uri().unwrap_or_default(), &page)?;
         // The length of a compressed answer is not the length of the file.
         let total = response.http_headers().and_then(|headers| {
             let plain = headers
@@ -151,191 +144,122 @@ impl Downloads {
             headers.one("Content-Length").filter(|_| plain)?.parse().ok()
         });
         let name = suggested(raw);
-        let title = format!("Save a copy from {origin}");
-        let chooser = gtk::FileChooserNative::new(
-            Some(&title),
-            Some(&parent),
-            gtk::FileChooserAction::Save,
-            Some("Save copy"),
-            Some("Cancel"),
-        );
-        chooser.set_local_only(true);
-        chooser.set_modal(true);
-        chooser.set_current_name(&name);
-        let stop = Arc::new(AtomicBool::new(false));
-        self.work.replace(Some(Work {
+        let staged = folder().ok_or(NO_FOLDER).and_then(|folder| {
+            let mut file = Staging::new(&folder.join(&name)).map_err(|_| WRITE_ERROR)?;
+            let uri = file.uri().map_err(|_| WRITE_ERROR)?;
+            Ok((file, uri))
+        });
+        let id = self.last.get() + 1;
+        self.last.set(id);
+        let problem = staged.as_ref().err().copied();
+        let (file, uri) = staged.ok().unzip();
+        self.work.borrow_mut().push(Work {
             status: Status {
-                phase: Phase::Choosing,
+                id,
+                phase: problem.map_or(Phase::Receiving, |_| Phase::Failed),
                 name,
                 origin,
                 total,
                 bytes: 0,
-                message: "",
+                message: problem.unwrap_or_default(),
+                path: None,
             },
-            transfer: Some(download.clone()),
-            dialog: Some(chooser.clone()),
-            file: None,
-            stop: stop.clone(),
+            transfer: uri.is_some().then(|| download.clone()),
+            file,
+            stop: Arc::default(),
             last: Instant::now(),
-        }));
-        let weak = Rc::downgrade(self);
-        let source = page.downgrade();
-        let numbering = RefCell::new(Numbering::default());
-        chooser.connect_response(move |dialog, answer| {
-            let Some(owner) = weak.upgrade() else { return };
-            if !owner
-                .work
-                .borrow()
-                .as_ref()
-                .is_some_and(|w| Arc::ptr_eq(&w.stop, &stop) && w.dialog.as_ref() == Some(dialog))
-            {
-                return;
-            }
-            if answer != gtk::ResponseType::Accept || !source.upgrade().is_some_and(|page| page.is_drawable()) {
-                owner.cancel();
-                return;
-            }
-            if let Err(e) = owner.destination(dialog, &numbering) {
-                owner.end(
-                    Phase::Failed,
-                    if e.kind() == ErrorKind::AlreadyExists {
-                        "A file already has this name. Choose a different name."
-                    } else {
-                        WRITE_ERROR
-                    },
-                );
-            }
         });
+        self.notify();
+        let uri = uri?;
         let weak = Rc::downgrade(self);
         download.connect_received_data(move |item, _| {
-            if let Some(owner) = weak.upgrade().filter(|owner| owner.owns(item)) {
-                let mut state = owner.work.borrow_mut();
-                if let Some(work) = state.as_mut() {
-                    if work.last.elapsed() >= Duration::from_millis(250) {
-                        work.status.bytes = item.received_data_length();
-                        work.last = Instant::now();
-                        owner.notify();
-                    }
+            let Some(owner) = weak.upgrade() else { return };
+            let told = owner.with(id, |work| {
+                let due = work.transfer.is_some() && work.last.elapsed() >= Duration::from_millis(250);
+                if due {
+                    work.status.bytes = item.received_data_length();
+                    work.last = Instant::now();
                 }
+                due
+            });
+            if told == Some(true) {
+                owner.notify();
             }
         });
         let weak = Rc::downgrade(self);
-        download.connect_failed(move |item, _| {
-            if let Some(owner) = weak.upgrade().filter(|owner| owner.owns(item)) {
-                owner.end(Phase::Failed, INCOMPLETE)
+        download.connect_failed(move |_, _| {
+            if let Some(owner) = weak.upgrade().filter(|owner| owner.transfers(id)) {
+                owner.end(id, Phase::Failed, INCOMPLETE);
             }
         });
         let weak = Rc::downgrade(self);
         download.connect_finished(move |item| {
-            if let Some(owner) = weak.upgrade().filter(|owner| owner.owns(item)) {
-                owner.verify(item)
+            if let Some(owner) = weak.upgrade().filter(|owner| owner.transfers(id)) {
+                owner.verify(id, item);
             }
         });
-        self.notify();
-        chooser.show();
-        true
+        download.set_allow_overwrite(false);
+        download.set_destination(&uri);
+        Some(())
     }
 
-    fn destination(&self, dialog: &gtk::FileChooserNative, numbering: &RefCell<Numbering>) -> io::Result<()> {
-        let path = dialog.filename().ok_or(ErrorKind::InvalidInput)?;
-        let mut file = match Staging::new(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                // Keep the same pending transfer. Do not give WebKit a URI
-                // until the person accepts a free name in the native chooser.
-                let name = numbering.borrow_mut().suggest(&path)?;
-                if !dialog.set_current_folder(path.parent().ok_or(ErrorKind::InvalidInput)?) {
-                    return Err(e);
-                }
-                let title = {
-                    let mut state = self.work.borrow_mut();
-                    let Some(work) = state.as_mut() else { return Ok(()) };
-                    work.status.name.clone_from(&name);
-                    format!("Name in use. Save a copy from {}", work.status.origin)
-                };
-                dialog.set_title(&title);
-                dialog.set_current_name(&name);
-                self.notify();
-                dialog.show();
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        };
-        let uri = file.uri()?;
-        let transfer = {
-            let mut state = self.work.borrow_mut();
-            let Some(work) = state.as_mut() else { return Ok(()) };
-            work.dialog.take();
-            work.status.name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(suggested)
-                .unwrap_or_default();
-            work.status.phase = Phase::Receiving;
-            work.file = Some(file);
-            work.transfer.clone()
-        };
-        if let Some(item) = transfer {
-            self.notify();
-            item.set_allow_overwrite(false);
-            item.set_destination(&uri);
-        }
-        Ok(())
-    }
-
-    fn verify(self: &Rc<Self>, item: &Download) {
+    fn verify(self: &Rc<Self>, id: u64, item: &Download) {
         let received = item.received_data_length();
-        let (stage, expected, origin, stop) = {
-            let mut state = self.work.borrow_mut();
-            let Some(work) = state.as_mut() else { return };
+        let taken = self.with(id, |work| {
             work.transfer.take();
             work.status.phase = Phase::Verifying;
             work.status.bytes = received;
-            (
-                work.file.take(),
-                work.status.total,
-                work.status.origin.clone(),
-                work.stop.clone(),
-            )
-        };
-        let Some(stage) = stage else {
-            self.end(Phase::Failed, INCOMPLETE);
-            return;
+            let (expected, origin) = (work.status.total, work.status.origin.clone());
+            Some((work.file.take()?, expected, origin, work.stop.clone()))
+        });
+        let Some((stage, expected, origin, stop)) = taken.flatten() else {
+            return self.end(id, Phase::Failed, INCOMPLETE);
         };
         self.notify();
         let owner = Rc::downgrade(self);
-        gtk::glib::MainContext::ref_thread_default().spawn_local(async move {
+        MainContext::ref_thread_default().spawn_local(async move {
             let flag = stop.clone();
             let result =
                 tauri::async_runtime::spawn_blocking(move || stage.verify(received, expected, &origin, &flag)).await;
             let Some(owner) = owner.upgrade().filter(|_| !stop.load(Ordering::Acquire)) else {
                 return;
             };
-            match result {
-                Ok(Ok(file)) => match file.publish() {
-                    Ok(()) => owner.end(Phase::Done, ""),
-                    Err(_) => owner.end(Phase::Failed, WRITE_ERROR),
-                },
-                _ => owner.end(Phase::Failed, INCOMPLETE),
+            match result.map(|checked| checked.map(|file| file.publish())) {
+                Ok(Ok(Ok(path))) => {
+                    owner.with(id, |work| {
+                        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                            name.clone_into(&mut work.status.name);
+                        }
+                        work.status.path = Some(path);
+                    });
+                    owner.end(id, Phase::Done, "");
+                }
+                Ok(Ok(Err(_))) => owner.end(id, Phase::Failed, WRITE_ERROR),
+                _ => owner.end(id, Phase::Failed, INCOMPLETE),
             }
         });
     }
 
-    fn owns(&self, item: &Download) -> bool {
-        self.work.borrow().as_ref().and_then(|w| w.transfer.as_ref()) == Some(item)
+    fn with<T>(&self, id: u64, change: impl FnOnce(&mut Work) -> T) -> Option<T> {
+        self.work
+            .borrow_mut()
+            .iter_mut()
+            .find(|work| work.status.id == id)
+            .map(change)
     }
-    fn end(&self, phase: Phase, message: &'static str) {
-        let (dialog, transfer, file) = {
-            let mut state = self.work.borrow_mut();
-            let Some(work) = state.as_mut() else { return };
+
+    fn transfers(&self, id: u64) -> bool {
+        self.with(id, |work| work.transfer.is_some()) == Some(true)
+    }
+
+    fn end(&self, id: u64, phase: Phase, message: &'static str) {
+        let taken = self.with(id, |work| {
             work.stop.store(true, Ordering::Release);
             work.status.phase = phase;
             work.status.message = message;
-            (work.dialog.take(), work.transfer.take(), work.file.take())
-        };
-        if let Some(dialog) = dialog {
-            dialog.hide();
-        }
+            (work.transfer.take(), work.file.take())
+        });
+        let Some((transfer, file)) = taken else { return };
         if let Some(item) = transfer {
             item.cancel();
         }
@@ -343,36 +267,47 @@ impl Downloads {
         drop(file);
         self.notify();
     }
+
     pub fn busy(&self) -> bool {
+        self.work.borrow().iter().any(|work| work.status.phase.busy())
+    }
+
+    pub fn cancel(&self, id: u64) {
+        if self.with(id, |work| work.status.phase.busy()) == Some(true) {
+            self.end(id, Phase::Cancelled, "");
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        let all: Vec<u64> = self.work.borrow().iter().map(|work| work.status.id).collect();
+        for id in all {
+            self.cancel(id);
+        }
+    }
+
+    pub fn dismiss(&self, id: u64) {
         self.work
-            .borrow()
-            .as_ref()
-            .is_some_and(|w| !w.stop.load(Ordering::Acquire))
+            .borrow_mut()
+            .retain(|work| work.status.id != id || work.status.phase.busy());
+        self.notify();
     }
-    pub fn cancel(&self) {
-        if self.busy() {
-            self.end(Phase::Cancelled, "");
-        }
+
+    pub fn reveal(&self, id: u64) {
+        self.with(id, |work| work.status.reveal());
+        self.notify();
     }
-    pub fn dismiss(&self) {
-        if !self.busy() {
-            self.work.take();
-            self.notify();
-        }
-    }
-    pub fn hide(&self) {
-        if self.work.borrow().as_ref().is_some_and(|w| w.dialog.is_some()) {
-            self.cancel();
-        }
-    }
+
     fn notify(&self) {
         if !self.pending.replace(true) {
             let _ = self.events.send_event(Action::DownloadChanged(self.tab));
         }
     }
+
     pub fn snapshot(&self) -> serde_json::Value {
-        serde_json::json!(self.work.borrow().as_ref().map(|w| &w.status))
+        let work = self.work.borrow();
+        serde_json::json!(work.iter().map(|work| &work.status).collect::<Vec<_>>())
     }
+
     pub fn acknowledge(&self) {
         self.pending.set(false);
     }

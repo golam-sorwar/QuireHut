@@ -4,9 +4,10 @@ use super::{
     UnsupportedReason,
 };
 use crate::browser::{
-    download_item::{source, suggested, Phase, Status as Item, INCOMPLETE, WRITE_ERROR},
+    download_item::{folder, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NO_FOLDER, WRITE_ERROR},
     profiles,
     project::{Movement, Status},
+    readers::Command,
     Action, Host,
 };
 use std::{
@@ -19,10 +20,9 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
-    Answer, Bounds, DownloadState, Engine, EngineView, Event, Failure, OpenSpec, PageAction, Support, ViewId,
+    Answer, Bounds, Closing, DownloadState, Engine, EngineView, Event, Failure, OpenSpec, PageAction, Question,
+    Support, ViewId,
 };
-
-const NO_FOLDER: &str = "Your Downloads folder is not available. Nothing was saved.";
 
 thread_local! {
     static ENGINE: RefCell<Option<Rc<dyn Engine>>> = const { RefCell::new(None) };
@@ -60,7 +60,7 @@ impl NativeSessionBackend for EngineBackend {
         );
         match support {
             _ if env!("QUIREHUT_BROWSER_MODE") != "live" => {
-                ProbeResult::Unsupported(UnsupportedReason::Engine("Interactive browsing is off"))
+                ProbeResult::Unsupported(UnsupportedReason::Engine("Websites are turned off in this version."))
             }
             Support::Unavailable(why) => ProbeResult::Unsupported(UnsupportedReason::Engine(why)),
             Support::Live if public_destination(url) => ProbeResult::Supported,
@@ -104,6 +104,13 @@ impl NativeSessionBackend for EngineBackend {
         Ok(Page::new(spec.tab_id, view, proxy, profile, spec.url, true))
     }
 
+    fn erase(&self, session: Rc<profiles::Session>, _data: &Path, done: Box<dyn FnOnce(bool)>) {
+        match engine() {
+            Some(engine) => engine.erase(session.profile, done),
+            None => done(false),
+        }
+    }
+
     fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {
         let (opener, view) = OPEN.with_borrow(|all| {
             let opener = all
@@ -116,6 +123,7 @@ impl NativeSessionBackend for EngineBackend {
         let made = engine()?.adopt(ViewId(view))?;
         let (channel, profile) = (opener.channel.clone(), opener.profile.clone());
         let page = Page::new(view, made, channel, profile, opener.start.clone(), false);
+        page.0.opener.replace(Rc::downgrade(&opener));
         page.0.notify();
         Some(page)
     }
@@ -172,14 +180,33 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
         }
         Event::Question { view, id, site, ask } => {
             let Some(page) = page(view) else { return };
-            if !page.shown.get() {
+            let leaving = ask == Question::LeavePage;
+            if leaving && page.leaving.replace(false) && !page.shown.get() {
+                // The person asked to close this tab, and sees what would be lost.
+                let _ = channel.send_event(Action::Reader(Command::Tab("select-tab", view.0)));
+            } else if !page.shown.get() || page.quiet.get() && !leaving {
                 return page.view.answer(id, Answer::No);
             }
+            page.asked.borrow_mut().push(id);
             let _ = channel.send_event(Action::Engine(Event::Question { view, id, site, ask }));
         }
         Event::Download { view, id, state } => {
-            if let Some(page) = page(view) {
-                page.download(id, state);
+            let Some(page) = page(view) else { return };
+            let heir = page.heir.borrow().upgrade();
+            if let Some(heir) = heir {
+                return heir.download(id, state);
+            }
+            let opener = page.opener.borrow().upgrade();
+            match (opener, state) {
+                // This window opened only for the file. It closes, and the page that opened it has the file.
+                (Some(opener), DownloadState::Named { name, url, total }) if !page.ever.get() => {
+                    page.heir.replace(Rc::downgrade(&opener));
+                    opener.receive(id, &name, &url, total, Some(page.clone()));
+                    opener.listed();
+                    page.closed.set(true);
+                    let _ = channel.send_event(Action::Engine(Event::Close(view)));
+                }
+                (_, state) => page.download(id, state),
             }
         }
         Event::Found { view, count } => {
@@ -204,15 +231,10 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
 
 /// A file that a page gives. It has an unfinished name until it is complete.
 struct Save {
-    id: u64,
     item: Item,
     part: PathBuf,
-}
-
-impl Save {
-    fn busy(&self) -> bool {
-        matches!(self.item.phase, Phase::Choosing | Phase::Receiving | Phase::Verifying)
-    }
+    /// The window that opened for this file. The engine ends the download with it.
+    carrier: Option<Rc<Page>>,
 }
 
 struct Page {
@@ -223,16 +245,29 @@ struct Page {
     profile: Rc<profiles::Session>,
     shown: Cell<bool>,
     closed: Cell<bool>,
+    /// The person wants to close the tab, and the page was asked.
+    leaving: Cell<bool>,
     failed: Cell<Option<Failure>>,
     blocked: Cell<bool>,
+    /// The person wants no more questions from this page.
+    quiet: Cell<bool>,
+    asked: RefCell<Vec<u64>>,
     loading: Cell<bool>,
     /// The address as it was last reported.
     last: RefCell<Option<Url>>,
     /// A page arrived since the last look.
     visited: Cell<bool>,
     pending: Cell<bool>,
+    darkened: RefCell<Vec<String>>,
     saves: RefCell<Vec<Save>>,
     saves_pending: Cell<bool>,
+    /// A page has been in this window.
+    ever: Cell<bool>,
+    opener: RefCell<Weak<Page>>,
+    /// The page that has the file of this window, when it opened only for that.
+    heir: RefCell<Weak<Page>>,
+    /// Carriers whose download ended. They go when the engine is not calling.
+    done: RefCell<Vec<Rc<Page>>>,
     /// The number of the window that this page opened and that no tab has taken yet.
     popup: Cell<u64>,
 }
@@ -257,14 +292,22 @@ impl Page {
             profile,
             shown: Cell::new(shown),
             closed: Cell::default(),
+            leaving: Cell::default(),
             failed: Cell::default(),
             blocked: Cell::default(),
+            quiet: Cell::default(),
+            asked: RefCell::default(),
             loading: Cell::new(true),
             last: RefCell::default(),
             visited: Cell::default(),
             pending: Cell::default(),
+            darkened: RefCell::default(),
             saves: RefCell::default(),
             saves_pending: Cell::default(),
+            ever: Cell::default(),
+            opener: RefCell::default(),
+            heir: RefCell::default(),
+            done: RefCell::default(),
             popup: Cell::default(),
         });
         OPEN.with_borrow_mut(|all| all.insert(id, Rc::downgrade(&page)));
@@ -280,9 +323,15 @@ impl Page {
             self.failed.set(None);
             self.blocked.set(false);
         }
+        if now.loading && !before {
+            self.quiet.set(false);
+            self.asked.take();
+        }
         if (moved || before) && !now.loading && self.failed.get().is_none() {
             self.visited.set(true);
         }
+        self.ever
+            .set(self.ever.get() || now.url.as_ref().is_some_and(|url| url.scheme() == "https"));
         self.last.replace(now.url);
     }
 
@@ -301,10 +350,13 @@ impl Page {
 
     fn download(&self, id: u64, state: DownloadState) {
         if let DownloadState::Named { name, url, total } = state {
-            self.receive(id, &name, &url, total);
+            self.receive(id, &name, &url, total, None);
         } else {
             let mut saves = self.saves.borrow_mut();
-            let Some(save) = saves.iter_mut().find(|save| save.id == id && save.busy()) else {
+            let Some(save) = saves
+                .iter_mut()
+                .find(|save| save.item.id == id && save.item.phase.busy())
+            else {
                 return;
             };
             match state {
@@ -314,6 +366,11 @@ impl Page {
                 }
                 DownloadState::Finished => match keep(&save.part, &save.item.name) {
                     Ok(name) => {
+                        // A small file can finish before the engine ever reports how much is there.
+                        if let Ok(file) = fs::metadata(save.part.with_file_name(&name)) {
+                            save.item.bytes = file.len();
+                        }
+                        save.item.path = Some(save.part.with_file_name(&name));
                         save.item.name = name;
                         save.item.phase = Phase::Done;
                     }
@@ -330,38 +387,58 @@ impl Page {
                 }
                 DownloadState::Named { .. } => {}
             }
+            if !save.item.phase.busy() {
+                self.done.borrow_mut().extend(save.carrier.take());
+            }
         }
+        self.listed();
+    }
+
+    fn listed(&self) {
         if !self.saves_pending.replace(true) {
             let _ = self.channel.send_event(Action::DownloadChanged(self.id));
         }
     }
 
-    fn receive(&self, id: u64, name: &str, url: &Url, total: Option<u64>) {
+    fn receive(&self, id: u64, name: &str, url: &Url, total: Option<u64>, carrier: Option<Rc<Page>>) {
         let page = self.view.state().url.map(String::from).unwrap_or_default();
         let origin = source(url.as_str(), &page);
-        let folder = std::env::home_dir()
-            .map(|home| home.join("Downloads"))
-            .filter(|folder| folder.is_dir());
-        let part = folder
-            .unwrap_or_default()
-            .join(format!("Unfinished download {}-{id}.part", std::process::id()));
+        if !room(self.saves.borrow().iter().map(|save| &save.item)) {
+            return carrier.as_deref().unwrap_or(self).view.save_download(id, None);
+        }
+        let folder = folder().unwrap_or_default();
+        sweep(&folder);
+        let part = folder.join(format!("{UNFINISHED}{}-{id}.part", std::process::id()));
         let ready = origin.is_some() && part.is_absolute();
-        let mut saves = self.saves.borrow_mut();
-        saves.retain(Save::busy);
-        saves.push(Save {
-            id,
+        self.saves.borrow_mut().push(Save {
             item: Item {
+                id,
                 phase: if ready { Phase::Receiving } else { Phase::Failed },
                 origin: origin.unwrap_or_default(),
                 name: suggested(name),
                 bytes: 0,
                 total,
                 message: if ready { "" } else { NO_FOLDER },
+                path: None,
             },
             part: part.clone(),
+            carrier: carrier.clone(),
         });
-        drop(saves);
-        self.view.save_download(id, ready.then_some(part));
+        carrier
+            .as_deref()
+            .unwrap_or(self)
+            .view
+            .save_download(id, ready.then_some(part));
+    }
+
+    fn cancel(&self, id: u64) {
+        let carrier = self
+            .saves
+            .borrow()
+            .iter()
+            .find(|save| save.item.id == id)
+            .and_then(|save| save.carrier.clone());
+        carrier.as_deref().unwrap_or(self).view.cancel_download(id);
     }
 
     fn status(&self) -> Status {
@@ -380,8 +457,44 @@ impl Page {
     }
 }
 
+/// How the name of an unfinished file starts. The number of the program follows.
+const UNFINISHED: &str = "Unfinished download ";
+
+/// Removes what an earlier Browser left unfinished when it ended too early. There is only one Browser at a time. It
+/// happens with the first download, because looking into the folder can make the system ask for permission.
+fn sweep(folder: &Path) {
+    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+    if DONE.replace(true) {
+        return;
+    }
+    let own = std::process::id().to_string();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let numbers = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(UNFINISHED)?.strip_suffix(".part")?.split_once('-'));
+        let plain = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        if numbers.is_some_and(|(program, id)| plain(program) && plain(id) && program != own) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Windows warns about a program from the internet only when the file carries this mark.
+#[cfg(windows)]
+fn mark(part: &Path) -> io::Result<()> {
+    let mut place = part.as_os_str().to_owned();
+    place.push(":Zone.Identifier");
+    if fs::read_to_string(&place).is_ok_and(|text| text.contains("ZoneId=")) {
+        return Ok(());
+    }
+    fs::write(&place, "[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
 /// Gives a finished file its name. A file that is there already keeps its own, and this one gets a number.
 fn keep(part: &Path, name: &str) -> io::Result<String> {
+    #[cfg(windows)]
+    mark(part)?;
     let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
     for n in 1..=1000 {
         let name = if n == 1 {
@@ -389,12 +502,30 @@ fn keep(part: &Path, name: &str) -> io::Result<String> {
         } else {
             format!("{stem} ({n}){extension}")
         };
+        let to = part.with_file_name(&name);
         // A second name for the same file never replaces another file, which renaming could.
-        match fs::hard_link(part, part.with_file_name(&name)) {
-            Ok(()) => return fs::remove_file(part).map(|()| name),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        match fs::hard_link(part, &to) {
+            Ok(()) => {
+                // Another program may still read the first name. `sweep` removes it the next time.
+                let _ = fs::remove_file(part);
+                return Ok(name);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {}
+        }
+        // Some disks know no second names. An empty file then holds the place, and only that one is replaced.
+        match fs::File::create_new(&to) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
+        return match fs::rename(part, &to) {
+            Ok(()) => Ok(name),
+            Err(error) => {
+                let _ = fs::remove_file(&to);
+                Err(error)
+            }
+        };
     }
     Err(io::ErrorKind::AlreadyExists.into())
 }
@@ -407,7 +538,8 @@ impl NativeSession for Session {
         self.0.status()
     }
     fn origin(&self) -> String {
-        let url = self.0.view.state().url;
+        // A window that a page fills by itself has no address, and belongs to the site that opened it.
+        let url = self.status().url;
         url.as_ref().unwrap_or(&self.0.start).origin().ascii_serialization()
     }
     fn navigate(&self, url: &Url) -> bool {
@@ -422,6 +554,8 @@ impl NativeSession for Session {
             Movement::Back => PageAction::Back,
             Movement::Forward => PageAction::Forward,
             Movement::Reload => PageAction::Reload,
+            Movement::ReloadFresh => PageAction::ReloadFresh,
+            Movement::Print => PageAction::Print,
             Movement::Stop => PageAction::Stop,
         });
     }
@@ -445,7 +579,12 @@ impl NativeSession for Session {
     fn set_zoom(&self, level: f64) {
         self.0.view.zoom(level);
     }
-    fn set_darkened(&self, _hosts: &[String]) {}
+    fn set_darkened(&self, hosts: &[String]) {
+        if *self.0.darkened.borrow() != hosts {
+            self.0.view.darken(hosts);
+            self.0.darkened.replace(hosts.to_vec());
+        }
+    }
     fn set_muted(&self, muted: bool) {
         self.0.view.mute(muted);
     }
@@ -453,29 +592,41 @@ impl NativeSession for Session {
         self.0.view.state().muted
     }
     fn set_writing_enabled(&self, _enabled: bool) {}
-    fn downloading(&self) -> bool {
-        self.0.saves.borrow().iter().any(Save::busy)
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        self.0.view.source(done);
     }
-    fn cancel_download(&self, _id: u64) {
-        let busy: Vec<u64> = {
-            let saves = self.0.saves.borrow();
-            saves.iter().filter(|save| save.busy()).map(|save| save.id).collect()
-        };
-        for id in busy {
-            self.0.view.cancel_download(id);
+    fn quiet(&self) {
+        self.0.quiet.set(true);
+        for question in self.0.asked.take() {
+            self.0.view.answer(question, Answer::No);
         }
     }
-    fn download_snapshot(&self) -> serde_json::Value {
-        let saves = self.0.saves.borrow();
-        let shown = saves.iter().find(|save| save.busy()).or(saves.last());
-        serde_json::json!(shown.map(|save| &save.item))
+    fn downloading(&self) -> bool {
+        self.0.saves.borrow().iter().any(|save| save.item.phase.busy())
     }
-    fn dismiss_download(&self, _id: u64) {
-        self.0.saves.borrow_mut().retain(Save::busy);
-        let _ = self.0.channel.send_event(Action::DownloadChanged(self.0.id));
+    fn downloads(&self) -> serde_json::Value {
+        let saves = self.0.saves.borrow();
+        serde_json::json!(saves.iter().map(|save| &save.item).collect::<Vec<_>>())
+    }
+    fn change_download(&self, id: u64, step: Step) {
+        match step {
+            Step::Cancel => self.0.cancel(id),
+            Step::Dismiss => {
+                let mut saves = self.0.saves.borrow_mut();
+                saves.retain(|save| save.item.id != id || save.item.phase.busy());
+            }
+            Step::Show => {
+                let mut saves = self.0.saves.borrow_mut();
+                if let Some(save) = saves.iter_mut().find(|save| save.item.id == id) {
+                    save.item.reveal();
+                }
+            }
+        }
+        self.0.listed();
     }
     fn acknowledge_download(&self) {
         self.0.saves_pending.set(false);
+        self.0.done.take();
     }
     fn find(&self, command: &str) {
         match command {
@@ -502,8 +653,18 @@ impl NativeSession for Session {
     fn link_revision_current(&self, _revision: u64) -> bool {
         false
     }
-    fn close(&self) -> bool {
-        false
+    fn close(&self) -> Closing {
+        if self.0.closed.get() {
+            return Closing::Free;
+        }
+        let closing = self.0.view.ask_to_close();
+        self.0.leaving.set(closing == Closing::Asked);
+        closing
+    }
+    fn stay(&self) {
+        self.0.closed.set(false);
+        self.0.leaving.set(false);
+        self.0.view.keep();
     }
     fn answer(&self, question: u64, answer: Answer) {
         self.0.view.answer(question, answer);
@@ -514,7 +675,17 @@ impl NativeSession for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.cancel_download(0);
-        OPEN.with_borrow_mut(|all| all.remove(&self.0.id));
+        let saves = self.0.saves.take();
+        for save in saves.iter().filter(|save| save.item.phase.busy()) {
+            save.carrier
+                .as_deref()
+                .unwrap_or(&self.0)
+                .view
+                .cancel_download(save.item.id);
+        }
+        // A window that carries a file for its opener stays until the file is there.
+        if self.0.heir.borrow().strong_count() == 0 {
+            OPEN.with_borrow_mut(|all| all.remove(&self.0.id));
+        }
     }
 }

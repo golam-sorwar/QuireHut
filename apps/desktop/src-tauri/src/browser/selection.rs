@@ -85,6 +85,17 @@ pub(super) fn read(view: &WebView, serial: u64, tx: EventLoopProxy<Action>) {
         },
     );
 }
+/// The page as it is now. Its own scripts cannot see or change what this does.
+pub(super) fn source(view: &WebView, done: Box<dyn FnOnce(Option<String>)>) {
+    let script = format!(
+        "(() => {{ const text = document.documentElement?.outerHTML ?? ''; return text.length > {} ? '' : text; }})()",
+        web_engine::LONGEST_SOURCE
+    );
+    view.evaluate_javascript(&script, Some(WORLD), None, None::<&gio::Cancellable>, move |result| {
+        let text = result.ok().filter(|v| v.is_string()).map(|v| v.to_str().to_string());
+        done(text.filter(|text| !text.is_empty()));
+    });
+}
 pub(super) fn finish(view: &WebView, serial: u64, text: Option<String>, tx: EventLoopProxy<Action>) {
     let manager = view.user_content_manager();
     let applying = text.is_some();

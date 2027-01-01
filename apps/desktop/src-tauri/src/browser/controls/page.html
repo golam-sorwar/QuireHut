@@ -36,6 +36,9 @@
   <symbol id="dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></symbol>
   <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="adjust" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="printer" viewBox="0 0 24 24"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7Z"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
   <symbol id="warning" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/></symbol>
   <symbol id="brand" viewBox="0 0 1024 1024">
   <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
@@ -86,11 +89,11 @@
       <span id="domain" aria-hidden="true" style="width:100%"></span>
     </div>
     <button class="icon" id="erase" title="Clear address" aria-label="Clear address" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
-    <button class="icon" id="reading" title="Reader appearance" aria-label="Reader appearance" hidden><svg aria-hidden="true"><use href="#book"/></svg></button>
     <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   </div>
-  <button id="downloadButton" hidden data-action="resources" aria-controls="downloads" aria-label="View download in Resources"><svg aria-hidden="true"><use href="#download"/></svg><span></span></button>
+  <button class="icon" id="downloadButton" hidden aria-expanded="false" aria-controls="downloads" aria-label="Downloads" title="Downloads"><svg aria-hidden="true"><use href="#download"/></svg><span class="meter" hidden><span></span></span></button>
   <button class="icon" id="pinWriter" title="Writing Assistant" aria-label="Writing Assistant" hidden><svg aria-hidden="true"><use href="#pen"/></svg></button>
+  <button class="icon" id="profileButton" hidden aria-expanded="false" aria-controls="profiles"><svg aria-hidden="true"><use href="#lock"/></svg><span class="avatar" aria-hidden="true"></span></button>
   <button class="icon" id="moreTools" aria-expanded="false" aria-controls="extraTools" title="More" aria-label="More"><svg aria-hidden="true"><use href="#dots"/></svg></button>
 </section>
 <div id="bookmarkShelf" role="group" aria-label="Bookmarks bar" hidden></div>
@@ -110,6 +113,7 @@
   <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
   <hr>
   <button id="libraryButton" data-action="library" aria-pressed="false"><svg aria-hidden="true"><use href="#shelf"/></svg>Bookmarks and history<kbd></kbd></button>
+  <button id="downloadsItem" aria-controls="downloads"><svg aria-hidden="true"><use href="#download"/></svg>Downloads<kbd></kbd></button>
   <button data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg>Tabs and resources<kbd></kbd></button>
   <div id="zoom" hidden><span>Zoom</span>
     <button id="zoomOut" data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><svg aria-hidden="true"><use href="#minus"/></svg></button>
@@ -117,6 +121,7 @@
     <button id="zoomIn" data-action="zoom-in" aria-label="Zoom in" title="Zoom in"><svg aria-hidden="true"><use href="#plus"/></svg></button>
   </div>
   <button id="findButton" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg>Find in page<kbd></kbd></button>
+  <button id="printButton" data-action="print" hidden><svg aria-hidden="true"><use href="#printer"/></svg>Print…<kbd></kbd></button>
   <button id="splitButton" data-action="split-toggle" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>Split view</span><kbd></kbd></button>
   <button id="darkenButton" data-action="toggle-darken" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>Darken page</button>
   <button id="external" title="Review in default browser…" hidden><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser…</button>
@@ -125,16 +130,28 @@
   <button id="writingButton" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</button>
   <button data-action="return-to-app"><svg aria-hidden="true"><use href="#brand"/></svg>Return to QuireHut</button>
   <hr>
+  <button id="addProfileItem" hidden><svg aria-hidden="true"><use href="#plus"/></svg>Add profile…</button>
   <button id="openSettings"><svg aria-hidden="true"><use href="#adjust"/></svg>Browser settings</button>
+</div>
+<div id="downloads" class="popup" role="group" aria-labelledby="downloadHeading">
+  <h2 id="downloadHeading">Downloads</h2>
+  <div id="transfers"></div>
+  <p id="noDownloads">No downloads yet. Files you download appear here.</p>
+</div>
+<div id="profiles" class="popup" role="group" aria-label="Profiles">
+  <div class="who"><span class="avatar" aria-hidden="true"></span><svg aria-hidden="true"><use href="#lock"/></svg><div><h2 dir="auto"></h2><p></p></div></div>
+  <div id="profileList"></div>
   <hr>
-  <div id="profile" aria-label="Browsing session" role="group"><h2><svg aria-hidden="true"><use href="#book"/></svg><span></span></h2><p></p></div>
+  <button data-action="new-private"><svg aria-hidden="true"><use href="#lock"/></svg>New private tab</button>
+  <button id="addProfile"><svg aria-hidden="true"><use href="#plus"/></svg>Add profile…</button>
+  <p id="profileNotice" role="status"></p>
 </div>
 <div id="notices">
 <div id="askBar" role="alertdialog" aria-labelledby="askTitle" aria-describedby="askText" hidden>
   <div><strong id="askTitle" dir="auto"></strong><p id="askText" dir="auto"></p></div>
   <input id="askName" aria-label="User name" placeholder="User name" autocomplete="off" spellcheck="false" autocapitalize="off" hidden>
   <input id="askValue" autocomplete="off" spellcheck="false" autocapitalize="off" hidden>
-  <div class="buttons"><button id="askNo"></button><button id="askYes" class="primary"></button></div>
+  <div class="buttons"><button id="askStop" hidden>Stop asking</button><button id="askNo"></button><button id="askYes" class="primary"></button></div>
 </div>
 <div id="handoffBar" role="group" aria-label="Default browser handoff" hidden>
   <p role="status" aria-live="polite"><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
@@ -162,7 +179,7 @@
   <div id="startBar" class="bar">
     <svg aria-hidden="true"><use href="#search"/></svg>
     <input id="startSearch" dir="auto" autocomplete="off" spellcheck="false" aria-label="Search or enter an address" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
-    <button id="go" class="icon reverse" aria-label="Review destination" title="Review destination"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    <button id="go" class="icon reverse" aria-label="Go" title="Go"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
   </div>
   <div class="startTools">
     <button id="addShortcut"><svg aria-hidden="true"><use href="#plus"/></svg>Add shortcut</button>
@@ -183,8 +200,8 @@
 <div id="privateHome" hidden>
   <span class="kicker"><svg aria-hidden="true"><use href="#lock"/></svg>Private tab</span>
   <h1>Browse without adding to history</h1>
-  <p>This tab won’t appear in bookmarks, history or closed tabs. Writing Assistant is unavailable here.</p>
-  <p>Sites and your network may still see your requests. Opening a page in your default browser uses that browser’s own privacy settings.</p>
+  <p>This tab won’t appear in bookmarks, history or closed tabs. Cookies and site data go when you close your private tabs. Writing Assistant is unavailable here.</p>
+  <p>Files you download stay on this computer. Sites and your network may still see your requests.</p>
 </div>
 <div id="review" hidden>
   <span class="kicker"><svg aria-hidden="true"><use href="#shield"/></svg>Review destination</span>
@@ -202,30 +219,18 @@
       <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response, including WebSocket upgrades. Otherwise, use your default browser.</p>
     </div>
     <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
-    <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
-    <p id="linkNote" hidden>The original tab stays open. The new tab starts without its cookies.</p>
-    <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
-    <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
     <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
     <p id="signInHelp">For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
   </details>
   <div class="buttons" id="primaryActions">
     <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
-    <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>Browse</span></button>
-    <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Reader Mode</button>
+    <button class="primary" id="outside" hidden><svg aria-hidden="true"><use href="#open"/></svg><span></span></button>
     <button id="search-review" hidden>Review search</button>
   </div>
-  <details id="moreWays" hidden>
-    <summary>More ways to open</summary>
-    <div class="buttons" id="secondaryActions">
-      <button id="fresh" hidden><svg aria-hidden="true"><use href="#copy"/></svg>New session</button>
-      <button id="outside" hidden><svg aria-hidden="true"><use href="#open"/></svg><span></span></button>
-    </div>
-  </details>
 </div>
 <div id="loading" hidden>
-  <span class="kicker"><svg aria-hidden="true"><use href="#refresh"/></svg>Web reader</span>
-  <h1 role="status">Reading the page…</h1>
+  <span class="kicker"><svg aria-hidden="true"><use href="#refresh"/></svg>Opening</span>
+  <h1 role="status">Opening the page…</h1>
   <button data-action="cancel">Cancel</button>
 </div>
 <div id="library" hidden>
@@ -265,32 +270,8 @@
   <span class="kicker"><svg aria-hidden="true"><use href="#gauge"/></svg>Tabs and resources</span>
   <h1 id="summary" aria-live="polite"></h1>
   <span id="memory" hidden></span>
-  <details id="memoryControls">
-    <summary>Memory settings · <span id="modeName"></span></summary>
-    <div class="preferences">
-    <label>Memory mode
-      <select id="policy" aria-describedby="policyHelp">
-        <option value="balanced">Balanced</option><option value="save">Save memory</option><option value="keep">Keep loaded</option>
-      </select>
-    </label>
-    <label id="idleLabel">Unload after (minutes idle)
-      <input id="idleMinutes" type="number" min="0" max="240" step="1" value="0" aria-describedby="idleHelp">
-    </label>
-    <p id="idleHelp">Use 0 for the memory mode default (15 min Balanced, 3 min Save), or 1–240 minutes to override it. Active, split-view and private tabs stay loaded.</p>
-    <label id="budgetLabel" hidden>Soft budget (MiB)
-      <input id="budget" type="number" min="0" max="4294967295" step="1" required aria-describedby="budgetHelp">
-    </label>
-    <p id="policyHelp"></p>
-    <p id="budgetHelp" hidden>Use 0 for no budget. Only eligible pages can unload to meet this target.</p>
-    <p>Only inactive Reader Mode pages with safe addresses can unload.</p>
-    </div>
-  </details>
-  <p id="unloadHelp">Unload frees memory. Reopen the tab and review its address to reload the page. Keep active and Pin both prevent automatic and manual unloading. Pinned tabs also stay at the front.</p>
+  <p id="unloadHelp">Put a tab to sleep to free memory. It wakes when you select it, without text you typed there. Pinned tabs stay at the front.</p>
   <p id="resourceNotice" role="status" hidden></p>
-  <div id="downloads" role="region" aria-labelledby="downloadHeading" hidden>
-    <h2 id="downloadHeading" tabindex="-1">Downloads</h2>
-    <div id="transfers"></div>
-  </div>
   <label class="bar" id="tabFilterBar"><svg aria-hidden="true"><use href="#search"/></svg>
     <input id="tabFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Find an open tab" aria-label="Find an open tab">
   </label>
@@ -298,7 +279,7 @@
   <p id="noTabs" hidden>No matching tabs.</p>
   <p id="reason"></p>
   <div class="buttons">
-    <button id="unload" class="primary" data-action="unload" hidden>Unload inactive guide</button>
+    <button id="unload" class="primary" data-action="unload" hidden>Put guide to sleep</button>
     <button data-action="resources">Back to browsing</button>
   </div>
 </div>
@@ -318,15 +299,9 @@
       <label>Pin Writing Assistant on wide windows<input type="checkbox" id="pinWriting"></label>
     </div>
     <div class="group">
-      <h2>Reader Mode</h2>
-      <label>Line spacing<select id="readerSpacing"><option value="tight">Compact</option><option value="normal">Standard</option><option value="loose">Relaxed</option></select></label>
-      <label>Reading width<select id="readerWidth"><option value="narrow">Narrow</option><option value="normal">Standard</option><option value="wide">Wide</option></select></label>
-      <p>Use Zoom in More to change the text size of this tab.</p>
-    </div>
-    <div class="group">
       <h2>Search</h2>
       <label>Search engine<select id="engine"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option></select></label>
-      <p>Typing stays on this device. Review the destination before sending a search.</p>
+      <p>Typing stays on this device until you press Enter. Words that look private ask before they go to the search engine.</p>
     </div>
     <div class="group" id="preferences">
       <h2>New tabs and startup</h2>
@@ -338,14 +313,14 @@
     </div>
     <div class="group">
       <h2>Privacy and site permissions</h2>
-      <p>Private tabs do not save visits or bookmarks. Camera, microphone, location, notifications and clipboard access stay blocked.</p>
+      <p>Private tabs keep no history or bookmarks, and their cookies go when you close them. Files you download stay. Camera and microphone stay blocked. A site asks before it uses your location or shows notifications.</p>
       <button id="manageLibrary">Bookmarks, history and site preferences</button>
     </div>
     <div class="group">
-      <h2>Performance and downloads</h2>
-      <button id="manageMemory">Manage tabs, memory and downloads</button>
+      <h2>Tabs and memory</h2>
+      <button id="manageMemory">Manage tabs and memory</button>
     </div>
-    <div class="group"><h2>About QuireHut Browser</h2><p>Development trial. Reader Mode shows text without scripts or cookies.<span id="returnHint"> Use More to return to QuireHut.</span></p></div>
+    <div class="group"><h2>About QuireHut Browser</h2><p>Websites open only when you enter an address or follow a link.<span id="returnHint"> Use More to return to QuireHut.</span></p></div>
     <p id="noSettings" hidden>No matching settings. Try a shorter search.</p>
   </div>
 </dialog>
@@ -356,6 +331,26 @@
   <div class="buttons"><button id="saveShortcut" class="primary">Save</button><button id="cancelShortcut">Cancel</button></div>
 </dialog>
 <div id="bookmarkMenu" class="popup" role="group" aria-label="Bookmark actions"></div>
+<dialog id="profileEditor" class="writer" aria-labelledby="profileEditorTitle" aria-describedby="profileEditorHelp">
+  <h2 id="profileEditorTitle">Add profile</h2>
+  <p id="profileEditorHelp">A profile keeps its own cookies, sign-ins and site data.</p>
+  <label for="profileName">Name</label>
+  <input id="profileName" autocomplete="off" spellcheck="false" dir="auto" maxlength="32" aria-describedby="profileError">
+  <fieldset id="profileColours"><legend>Colour</legend></fieldset>
+  <small id="profileError" role="alert"></small>
+  <div class="buttons">
+    <button id="cancelProfile">Cancel</button>
+    <button class="primary" id="saveProfile">Add profile</button>
+  </div>
+</dialog>
+<dialog id="eraseDialog" class="writer" aria-labelledby="eraseTitle" aria-describedby="eraseText">
+  <h2 id="eraseTitle" dir="auto"></h2>
+  <p id="eraseText">This removes its cookies and site data. Open tabs of this profile go to sleep first and are signed out, and text you typed there is lost. Bookmarks, history and downloaded files stay.</p>
+  <div class="buttons">
+    <button id="keepData">Cancel</button>
+    <button class="danger" id="eraseData">Erase</button>
+  </div>
+</dialog>
 <dialog id="sessionEditor" class="writer" aria-labelledby="sessionTitle" aria-describedby="sessionOrigin">
   <h2 id="sessionTitle"><svg aria-hidden="true"><use href="#shield"/></svg><span></span></h2>
   <small id="sessionOrigin" dir="ltr"></small>

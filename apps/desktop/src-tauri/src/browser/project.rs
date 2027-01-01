@@ -3,8 +3,11 @@
 #[cfg(feature = "project-preview")]
 use super::profiles;
 use super::{
+    address,
     backend::{self, NativeSession, SessionMode, SessionSpec},
-    library, reader, Action, Host,
+    library,
+    profile_id::Id,
+    Action, Host,
 };
 #[cfg(feature = "project-preview")]
 use std::rc::Rc;
@@ -26,20 +29,28 @@ pub(super) struct Status {
     pub playing: bool,
 }
 
-/// Which sign-ins a website gets in a new tab.
-#[derive(Default)]
-pub(super) struct Membership {
-    pub private: bool,
-    /// The session of a tab beside it, which the new one joins.
-    #[cfg(feature = "project-preview")]
-    pub session: Option<Rc<profiles::Session>>,
+/// Whose sign-ins a website gets.
+#[cfg(feature = "project-preview")]
+pub(super) enum Membership {
+    /// A profile that stays on this computer. Without a name it is the first one.
+    Kept(Option<Id>),
+    /// The session of the other private tabs, when there is one.
+    Private(Option<Shared>),
 }
+#[cfg(not(feature = "project-preview"))]
+pub(super) type Membership = ();
+
+#[cfg(feature = "project-preview")]
+pub(super) type Shared = Rc<profiles::Session>;
 
 pub(super) enum Movement {
     Back,
     Forward,
     Reload,
+    /// Without the cache.
+    ReloadFresh,
     Stop,
+    Print,
 }
 
 pub(super) struct Project {
@@ -47,7 +58,7 @@ pub(super) struct Project {
     session: Box<dyn NativeSession>,
     last_site: std::cell::RefCell<Option<Url>>,
     #[cfg(feature = "project-preview")]
-    profile: Option<Rc<profiles::Session>>,
+    profile: Option<Shared>,
 }
 
 // A sign-in endpoint isn't the site the person was visiting. Never take a
@@ -135,7 +146,7 @@ pub(super) fn sign_in(url: &Url) -> bool {
                 "passkey" | "passkeys" | "webauthn"
             ))
         )
-        && reader::allowed(url);
+        && address::allowed(url);
     url.domain().is_some_and(|host| endpoint(host, false))
         || (!article && endpoint(url.path(), false))
         || (url.path().contains('%') && encoded(url.path()))
@@ -156,7 +167,7 @@ fn visit(url: &Url) -> Visit {
     let Ok(origin) = url.join("/") else {
         return Visit::Page(None);
     };
-    if url.as_str().len() > 4096 || !reader::allowed(&origin) {
+    if url.as_str().len() > 4096 || !address::allowed(&origin) {
         return Visit::Page(None);
     }
     // A provider host is itself a sign-in. A callback path or query on
@@ -171,21 +182,21 @@ fn visit(url: &Url) -> Visit {
     Visit::Page(site)
 }
 
-pub(super) fn handoff<V>(url: &Url, source: &super::readers::Tab<V>) -> Option<Url> {
+/// The start page of the site, when the page is no sign-in and the site may be kept.
+pub(super) fn site(url: &Url) -> Option<Url> {
     match visit(url) {
-        Visit::Page(Some(origin)) => return library::clean(url).or(Some(origin)),
-        Visit::Page(None) => return None,
-        Visit::SignIn => (),
+        Visit::Page(site) => site,
+        Visit::SignIn => None,
     }
-    if let Some(project) = &source.project {
-        return project.last_site.borrow().clone();
+}
+
+/// The address that the usual browser may get. For a sign-in that is the last ordinary site of the tab, or nothing.
+pub(super) fn handoff(url: &Url, source: &super::readers::Tab) -> Option<Url> {
+    match visit(url) {
+        Visit::Page(Some(origin)) => library::clean(url).or(Some(origin)),
+        Visit::Page(None) => None,
+        Visit::SignIn => source.project.as_ref()?.last_site.borrow().clone(),
     }
-    for previous in source.history.get(..=source.index)?.iter().rev() {
-        if let Visit::Page(site) = visit(previous) {
-            return site;
-        }
-    }
-    None
 }
 
 #[cfg(any(test, feature = "project-preview"))]
@@ -228,19 +239,17 @@ impl Project {
     }
 
     pub fn browse(&self, url: &Url) -> bool {
-        if !self.live() || !reader::allowed(url) {
-            return false;
-        }
-        self.session.navigate(url)
+        self.live() && self.session.navigate(url)
     }
 
     pub fn supported(url: &Url) -> bool {
         backend::active().probe(url).is_supported()
     }
 
-    /// Whether this system can show websites at all.
-    pub fn live_possible() -> bool {
-        Url::parse("https://example.org/").is_ok_and(|url| Self::supported(&url))
+    /// Why this computer cannot show websites. Nothing when it can.
+    pub fn live_problem() -> Option<&'static str> {
+        let url = Url::parse("https://example.org/").ok()?;
+        backend::active().probe(&url).problem()
     }
 
     pub fn enable_writing(&self, enabled: bool) {
@@ -251,18 +260,13 @@ impl Project {
         self.session.downloading()
     }
 
-    pub fn download(&self) -> serde_json::Value {
-        self.session.download_snapshot()
+    pub fn downloads(&self) -> serde_json::Value {
+        self.session.downloads()
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn cancel_download(&self, id: u64) {
-        self.session.cancel_download(id);
-    }
-
-    #[cfg(feature = "project-preview")]
-    pub fn dismiss_download(&self, id: u64) {
-        self.session.dismiss_download(id);
+    pub fn change_download(&self, id: u64, step: super::download_item::Step) {
+        self.session.change_download(id, step);
     }
 
     #[cfg(feature = "project-preview")]
@@ -332,9 +336,30 @@ impl Project {
         self.session.origin()
     }
 
+    /// The session that other private tabs can join.
     #[cfg(feature = "project-preview")]
-    pub fn profile(&self) -> Option<Rc<profiles::Session>> {
+    pub fn profile(&self) -> Option<Shared> {
         self.profile.clone()
+    }
+
+    /// The profile that keeps the sign-ins of this page.
+    pub fn kept(&self) -> Option<Id> {
+        #[cfg(feature = "project-preview")]
+        if let Some(web_engine::Profile::Kept(id)) = self.profile.as_ref().map(|session| session.profile) {
+            return Some(id);
+        }
+        None
+    }
+
+    /// The page as it is now, for Markdown Studio.
+    pub fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        self.session.source(done);
+    }
+
+    /// Answers every question of this page with no until it loads another one.
+    #[cfg(feature = "project-preview")]
+    pub fn quiet(&self) {
+        self.session.quiet();
     }
 
     /// The tab of a pop-up. It belongs to the page that opened it, so both share their sign-ins.
@@ -349,8 +374,13 @@ impl Project {
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn close(&self) -> bool {
+    pub fn close(&self) -> web_engine::Closing {
         self.session.close()
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn stay(&self) {
+        self.session.stay();
     }
 
     #[cfg(feature = "project-preview")]
@@ -373,14 +403,11 @@ impl Project {
             SessionMode::LocalProject
         };
         #[cfg(not(feature = "project-preview"))]
-        let _ = member.private;
+        let _ = member;
         #[cfg(feature = "project-preview")]
         let profile = match mode {
             SessionMode::LocalProject => None,
-            SessionMode::PublicBrowse => Some(match member.session {
-                Some(session) => session,
-                None => host.join(member.private)?,
-            }),
+            SessionMode::PublicBrowse => Some(host.join(member)?),
         };
         let spec = SessionSpec {
             #[cfg(feature = "project-preview")]
@@ -400,6 +427,26 @@ impl Project {
             #[cfg(feature = "project-preview")]
             profile,
         })
+    }
+
+    /// A page for tests, which goes wherever it is told and never connects.
+    #[cfg(test)]
+    pub fn made_up(url: Url) -> Self {
+        let project = Self {
+            start: url.clone(),
+            session: Box::new(fake::Page(std::cell::RefCell::new(url.clone()))),
+            last_site: Default::default(),
+            #[cfg(feature = "project-preview")]
+            profile: None,
+        };
+        project.visit(&url);
+        project
+    }
+
+    #[cfg(test)]
+    pub fn visit(&self, url: &Url) {
+        self.session.navigate(url);
+        remember_site(&mut self.last_site.borrow_mut(), &self.status());
     }
 
     pub fn show(&self, visible: bool) {
@@ -422,12 +469,95 @@ impl Project {
 }
 
 #[cfg(test)]
+mod fake {
+    use super::*;
+
+    pub(super) struct Page(pub std::cell::RefCell<Url>);
+
+    impl NativeSession for Page {
+        fn mode(&self) -> SessionMode {
+            match self.0.borrow().scheme() {
+                "https" => SessionMode::PublicBrowse,
+                _ => SessionMode::LocalProject,
+            }
+        }
+        fn status(&self) -> Status {
+            Status {
+                url: Some(self.0.borrow().clone()),
+                ..Status::default()
+            }
+        }
+        fn origin(&self) -> String {
+            self.0.borrow().origin().ascii_serialization()
+        }
+        fn navigate(&self, url: &Url) -> bool {
+            self.0.replace(url.clone());
+            true
+        }
+        fn downloads(&self) -> serde_json::Value {
+            serde_json::json!([])
+        }
+        fn downloading(&self) -> bool {
+            false
+        }
+        fn muted(&self) -> bool {
+            false
+        }
+        fn move_history(&self, _step: Movement) {}
+        fn show(&self, _visible: bool) {}
+        #[cfg(not(target_os = "linux"))]
+        fn set_bounds(&self, _rect: wry::Rect) -> Result<(), backend::BackendError> {
+            Ok(())
+        }
+        fn set_zoom(&self, _level: f64) {}
+        fn set_darkened(&self, _hosts: &[String]) {}
+        fn set_muted(&self, _muted: bool) {}
+        fn set_writing_enabled(&self, _enabled: bool) {}
+        fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+            done(None);
+        }
+        #[cfg(feature = "project-preview")]
+        fn quiet(&self) {}
+        #[cfg(feature = "project-preview")]
+        fn change_download(&self, _id: u64, _step: crate::browser::download_item::Step) {}
+        #[cfg(feature = "project-preview")]
+        fn acknowledge_download(&self) {}
+        #[cfg(feature = "project-preview")]
+        fn find(&self, _command: &str) {}
+        #[cfg(feature = "project-preview")]
+        fn changed(&self) -> bool {
+            false
+        }
+        #[cfg(feature = "project-preview")]
+        fn focus_content(&self) {}
+        #[cfg(feature = "project-preview")]
+        fn link_revision_current(&self, _revision: u64) -> bool {
+            false
+        }
+        #[cfg(feature = "project-preview")]
+        fn close(&self) -> web_engine::Closing {
+            web_engine::Closing::Free
+        }
+        #[cfg(feature = "project-preview")]
+        fn stay(&self) {}
+        #[cfg(feature = "project-preview")]
+        fn answer(&self, _question: u64, _answer: web_engine::Answer) {}
+        #[cfg(feature = "project-preview")]
+        fn read_site_selection(&self, _serial: u64, _proxy: EventLoopProxy<Action>) {}
+        #[cfg(feature = "project-preview")]
+        fn finish_site_selection(&self, _serial: u64, _text: Option<String>, _proxy: EventLoopProxy<Action>) {}
+        #[cfg(target_os = "linux")]
+        fn reorder_in(&self, _container: &gtk::Box, _position: i32) {}
+    }
+}
+
+#[cfg(test)]
 mod route_tests {
     use super::*;
 
     #[test]
     fn a_sign_in_cannot_supply_its_own_return_site() {
-        let mut tabs = crate::browser::Tabs::default();
+        let mut tabs = crate::browser::Tabs::<()>::default();
         tabs.start(true);
         let tab = tabs.readers.active_mut();
         for input in [
@@ -447,11 +577,10 @@ mod route_tests {
         }
         let previous = Url::parse("https://class.example.org/lesson?view=sample").unwrap();
         let provider = Url::parse("https://example.org/oauth2/authorize").unwrap();
-        tab.commit((), 1, previous, None);
-        tab.commit((), 2, provider.clone(), None);
-        tab.commit((), 3, Url::parse("https://later.example.org/").unwrap(), None);
-        tab.index = 1;
-        assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://class.example.org/");
+        tab.visit(previous);
+        tab.visit(provider.clone());
+        tab.visit(Url::parse("https://later.example.org/").unwrap());
+        assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://later.example.org/");
     }
 
     #[test]
@@ -486,14 +615,14 @@ mod route_tests {
             let url = portal.join(query).unwrap();
             assert!(library::clean(&url).is_none(), "{query}");
             for previous in [None, Some(first.clone())] {
-                let mut tabs = crate::browser::Tabs::default();
+                let mut tabs = crate::browser::Tabs::<()>::default();
                 let tab = tabs.readers.active_mut();
                 let mut last = previous.as_ref().map(|site| site.join("/").unwrap());
                 let expected = last.clone();
                 if let Some(site) = previous {
-                    tab.commit((), 1, site, None);
+                    tab.visit(site);
                 }
-                tab.commit((), 2, url.clone(), None);
+                tab.visit(url.clone());
                 let status = Status {
                     url: Some(url.clone()),
                     ..Status::default()
@@ -523,14 +652,13 @@ mod route_tests {
 
     #[test]
     fn a_public_security_article_is_not_a_passkey_prompt() {
-        let mut tabs = crate::browser::Tabs::default();
+        let mut tabs = crate::browser::Tabs::<()>::default();
         let tab = tabs.readers.active_mut();
         let first = Url::parse("https://first.example.org/").unwrap();
-        tab.commit((), 1, first.clone(), None);
+        tab.visit(first.clone());
         for path in ["/articles/passkeys", "/blog/passkey", "/guides/webauthn"] {
             let article = Url::parse(&format!("https://news.example.org{path}")).unwrap();
             assert_eq!(handoff(&article, tab).as_ref(), Some(&article));
-            assert!(super::super::site_prefs::handoff_reason(&article).is_none());
         }
         for input in [
             "https://news.example.org/settings/passkeys",
@@ -542,7 +670,6 @@ mod route_tests {
             let url = Url::parse(input).unwrap();
             assert!(library::clean(&url).is_none());
             assert_eq!(handoff(&url, tab).as_ref(), Some(&first));
-            assert!(super::super::site_prefs::handoff_reason(&url).is_some());
         }
         let private = Url::parse("https://user:pass@news.example.org/articles/passkeys").unwrap();
         assert!(sign_in(&private));
@@ -571,11 +698,11 @@ mod route_tests {
         ] {
             let second = Url::parse(input).unwrap();
             assert!(library::clean(&second).is_none());
-            let mut tabs = crate::browser::Tabs::default();
+            let mut tabs = crate::browser::Tabs::<()>::default();
             let tab = tabs.readers.active_mut();
             let mut last = None;
             for url in [&first, &second, &provider, &callback] {
-                tab.commit((), 1, url.clone(), None);
+                tab.visit(url.clone());
                 remember_site(
                     &mut last,
                     &Status {

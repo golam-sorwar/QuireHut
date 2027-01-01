@@ -3,7 +3,7 @@ use super::{later, Shared};
 use crate::{EngineError, Guard, Profile};
 use block2::RcBlock;
 use objc2::{msg_send, rc::Retained, runtime::NSObject, sel, ClassType, MainThreadMarker};
-use objc2_foundation::{NSArray, NSDate, NSError, NSSet, NSUUID};
+use objc2_foundation::{NSArray, NSDate, NSError, NSSet, NSString, NSUUID};
 use objc2_web_kit::{
     WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies, WKWebsiteDataTypeIndexedDBDatabases,
     WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeServiceWorkerRegistrations,
@@ -129,7 +129,16 @@ fn empty(data: &Retained<WKWebsiteDataStore>, mtm: MainThreadMarker, done: Done)
     });
     // SAFETY: The names come from WebKit itself. The block is copied and called on the main thread.
     unsafe {
-        let all = WKWebsiteDataStore::allWebsiteDataTypes(mtm);
+        // Also what WebKit does not name in public, such as sites that want encryption and passwords of this session.
+        let class = WKWebsiteDataStore::class();
+        let all: Retained<NSSet<NSString>> = if class
+            .metaclass()
+            .responds_to(sel!(_allWebsiteDataTypesIncludingPrivate))
+        {
+            msg_send![class, _allWebsiteDataTypesIncludingPrivate]
+        } else {
+            WKWebsiteDataStore::allWebsiteDataTypes(mtm)
+        };
         data.removeDataOfTypes_modifiedSince_completionHandler(&all, &NSDate::distantPast(), &erased);
     }
 }

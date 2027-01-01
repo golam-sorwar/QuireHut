@@ -176,7 +176,7 @@ pub fn dispatch() -> bool {
     if std::env::args_os().skip(1).ne([std::ffi::OsStr::new(SWITCH)]) {
         return false;
     }
-    if !crate::browser::reader_available() {
+    if !crate::browser::available() {
         return true;
     }
     let Some(root) = std::env::var_os("QUIREHUT_BROWSER_HOME").map(std::path::PathBuf::from) else {
@@ -888,7 +888,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
         state.manage(None, None).unwrap();
-        if crate::browser::reader_available() {
+        if crate::browser::available() {
             state.manage(Some("browser"), Some("enable")).unwrap();
         }
         let file = root.path().join("features/registry");

@@ -184,10 +184,12 @@ pub(super) fn leave(shared: &Shared, view: &View) {
 
 fn arguments(guard: &Guard) -> String {
     // `<-loopback>` removes Chromium's own exception for this computer, so even `localhost` goes to the guard,
-    // which refuses it. The WebRTC policy keeps UDP that does not pass the proxy from leaving the engine.
+    // which refuses it. The WebRTC policy keeps UDP that does not pass the proxy from leaving the engine. Chromium
+    // and its web view read it under two names, and ignore one they do not know.
+    const UDP: &str = "disable_non_proxied_udp";
     format!(
         "--proxy-server=http://127.0.0.1:{} --proxy-bypass-list=<-loopback> \
-         --webrtc-ip-handling-policy=disable_non_proxied_udp",
+         --webrtc-ip-handling-policy={UDP} --force-webrtc-ip-handling-policy={UDP}",
         guard.port
     )
 }

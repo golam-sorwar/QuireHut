@@ -1,5 +1,5 @@
 //! WebView2, used directly. Every byte of a website goes through the guard of its profile; the engine gets no
-//! host object, no web message, no injected script and no mapping of a local folder.
+//! host object, no web message, no script in the world of the page and no mapping of a local folder.
 mod ask;
 mod env;
 mod util;

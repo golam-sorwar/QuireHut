@@ -28,6 +28,16 @@ impl NativeSessionBackend for StubBackend {
     }
 
     #[cfg(feature = "project-preview")]
+    fn erase(
+        &self,
+        _session: std::rc::Rc<crate::browser::profiles::Session>,
+        _data: &std::path::Path,
+        done: Box<dyn FnOnce(bool)>,
+    ) {
+        done(false);
+    }
+
+    #[cfg(feature = "project-preview")]
     fn adopt(&self, _view: u64) -> Option<Box<dyn NativeSession>> {
         None
     }

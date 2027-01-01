@@ -1,8 +1,16 @@
 //! Commands from the trusted toolbar and the owning desktop process.
+#[cfg(feature = "project-preview")]
+use super::{
+    download_item::Step,
+    profile_id::{identifier, Id},
+    profiles::Colour,
+};
 use super::{
     draft::Receipt,
-    editor, navigation, readers,
-    window::{BAR, MAX_CHROME},
+    editor, navigation,
+    project::Movement,
+    readers, studio,
+    window::{Panel, BAR, MAX_CHROME},
     Page, Request,
 };
 use std::io::{BufRead, Read};
@@ -14,6 +22,26 @@ fn parse_chrome_height(s: &str) -> Option<u32> {
         return None;
     }
     Some(digits.parse::<u32>().ok()?.clamp(BAR, MAX_CHROME))
+}
+
+fn panel(s: &str) -> Option<Panel> {
+    let (kind, place) = s.strip_prefix("overlay-at:")?.split_once(':')?;
+    let mut numbers = place
+        .split(':')
+        .map(|part| part.parse::<u32>().ok().filter(|n| *n <= 16384));
+    let mut next = || numbers.next()?;
+    let panel = Panel {
+        x: next()?,
+        y: next()?,
+        width: next()?,
+        height: next()?,
+        dialog: match kind {
+            "dialog" => true,
+            "menu" => false,
+            _ => return None,
+        },
+    };
+    numbers.next().is_none().then_some(panel)
 }
 
 pub(super) enum Action {
@@ -28,11 +56,14 @@ pub(super) enum Action {
     #[cfg(feature = "project-preview")]
     DownloadChanged(u64),
     #[cfg(feature = "project-preview")]
-    Transfer(u64, bool),
-    #[cfg(any(target_os = "linux", all(windows, feature = "project-preview")))]
+    Transfer(u64, u64, Step),
+    #[cfg(all(any(target_os = "linux", windows), feature = "project-preview"))]
     Shortcut(u64, String, bool),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     Pane(u64),
+    /// The person is asked whether this tab may close, or has decided to stay.
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Parting(u64, bool),
     #[cfg(target_os = "macos")]
     Menu(&'static str, bool),
     #[cfg(feature = "project-preview")]
@@ -49,12 +80,27 @@ pub(super) enum Action {
     Ready,
     Reader(readers::Command),
     Reload,
+    /// For a website in front: print it, or load it without the cache.
+    Move(Movement),
+    /// This tab asks no more questions.
+    #[cfg(feature = "project-preview")]
+    Quiet(u64),
+    #[cfg(feature = "project-preview")]
+    NewIn(Id),
+    #[cfg(feature = "project-preview")]
+    AddProfile(String, Colour),
+    #[cfg(feature = "project-preview")]
+    EraseProfile(Id),
+    #[cfg(feature = "project-preview")]
+    Erased(Id, bool),
     Resources,
     Protect,
     Unload,
     Focus,
     ReturnToApp,
     Overlay(bool),
+    /// Where the menu or dialog of the toolbar is while it lies over a page.
+    Panel(Panel),
     FocusPage,
     Appearance((ff_broker::Theme, ff_broker::Motion)),
     AlwaysExternal(String, bool),
@@ -62,8 +108,9 @@ pub(super) enum Action {
     ResetSitePrefs(String),
     ClearSitePrefs,
     ToggleDarken,
-    SendArticle(u64, u64),
-    ShowArticle(u64, u64),
+    /// The tab, its page, and whether Studio already has it and only comes to the front.
+    SendPage(u64, u64, bool),
+    PageText(u64, u64, studio::Text),
     SendDraft(u64, String),
     ShowDraft(u64),
     SaveDraft(u64, String),
@@ -83,6 +130,25 @@ pub(super) enum Action {
     KeepDraft(u64),
     DiscardDraft(u64, u64),
     Exit,
+}
+
+#[cfg(feature = "project-preview")]
+fn profile(op: &str, body: &str) -> Option<Action> {
+    #[derive(serde::Deserialize)]
+    struct New {
+        name: String,
+        colour: Colour,
+    }
+    match op {
+        "new-in-profile" => Some(Action::NewIn(identifier(body)?)),
+        "erase-profile" => Some(Action::EraseProfile(identifier(body)?)),
+        "add-profile" if body.len() <= 1024 => {
+            let New { name, colour } = serde_json::from_str(body).ok()?;
+            Some(Action::AddProfile(name, colour))
+        }
+        "mute-questions" => Some(Action::Quiet(body.parse().ok()?)),
+        _ => None,
+    }
 }
 
 #[cfg(feature = "project-preview")]
@@ -109,8 +175,20 @@ pub(super) fn command(s: &str) -> Option<Action> {
         return answer(reply);
     }
     #[cfg(feature = "project-preview")]
-    if let Some((op @ ("cancel-download" | "dismiss-download"), id)) = s.split_once(':') {
-        return Some(Action::Transfer(id.parse().ok()?, op == "cancel-download"));
+    if let Some((op, target)) = s.split_once(':') {
+        let step = match op {
+            "cancel-download" => Some(Step::Cancel),
+            "dismiss-download" => Some(Step::Dismiss),
+            "show-download" => Some(Step::Show),
+            _ => None,
+        };
+        if let Some(step) = step {
+            let (tab, id) = target.split_once(':')?;
+            return Some(Action::Transfer(tab.parse().ok()?, id.parse().ok()?, step));
+        }
+        if let Some(action) = profile(op, target) {
+            return Some(action);
+        }
     }
     Some(match s {
         #[cfg(feature = "project-preview")]
@@ -128,6 +206,7 @@ pub(super) fn command(s: &str) -> Option<Action> {
         "return-to-app" => Action::ReturnToApp,
         "overlay-open" => Action::Overlay(true),
         "overlay-close" => Action::Overlay(false),
+        _ if s.starts_with("overlay-at:") => Action::Panel(panel(s)?),
         _ if s.starts_with("ack-draft:") => Action::Acknowledge(s.strip_prefix("ack-draft:")?.parse().ok()?),
         _ if s.starts_with("asking-draft:") => Action::AskingDraft(s.strip_prefix("asking-draft:")?.parse().ok()?),
         _ if s.starts_with("keep-draft:") => Action::KeepDraft(s.strip_prefix("keep-draft:")?.parse().ok()?),
@@ -136,6 +215,8 @@ pub(super) fn command(s: &str) -> Option<Action> {
             Action::DiscardDraft(prompt.parse().ok()?, revision.parse().ok()?)
         }
         "reload" => Action::Reload,
+        "reload-fresh" => Action::Move(Movement::ReloadFresh),
+        "print" => Action::Move(Movement::Print),
         "resources" => Action::Resources,
         "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
@@ -169,12 +250,8 @@ pub(super) fn command(s: &str) -> Option<Action> {
             }
             if let Some((op @ ("send-studio" | "show-studio"), source)) = s.split_once(':') {
                 let (tab, document) = source.split_once(':')?;
-                let action = if op == "show-studio" {
-                    Action::ShowArticle
-                } else {
-                    Action::SendArticle
-                };
-                return Some(action(tab.parse().ok()?, document.parse().ok()?));
+                let show = op == "show-studio";
+                return Some(Action::SendPage(tab.parse().ok()?, document.parse().ok()?, show));
             }
             if let Some((op @ ("save-draft" | "send-draft-studio" | "match-draft"), body)) = s.split_once(':') {
                 let (revision, text) = body.split_once(':')?;
@@ -263,7 +340,6 @@ pub(super) fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod slice3_command_tests {
-    use super::super::resources;
     use super::*;
 
     #[test]
@@ -306,8 +382,14 @@ mod slice3_command_tests {
         assert!(matches!(command("toggle-darken"), Some(Action::ToggleDarken)));
         assert!(command("send-studio").is_none());
         assert!(command("send-studio:7:stale").is_none());
-        assert!(matches!(command("send-studio:7:19"), Some(Action::SendArticle(7, 19))));
-        assert!(matches!(command("show-studio:7:19"), Some(Action::ShowArticle(7, 19))));
+        assert!(matches!(
+            command("send-studio:7:19"),
+            Some(Action::SendPage(7, 19, false))
+        ));
+        assert!(matches!(
+            command("show-studio:7:19"),
+            Some(Action::SendPage(7, 19, true))
+        ));
         assert!(matches!(command("show-draft:3"), Some(Action::ShowDraft(3))));
         assert!(command("show-draft:3:changed").is_none());
         assert!(matches!(
@@ -320,6 +402,24 @@ mod slice3_command_tests {
         assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
         assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(82))));
         assert!(matches!(command("return-to-app"), Some(Action::ReturnToApp)));
+        assert!(matches!(
+            command("overlay-at:menu:10:80:294:400"),
+            Some(Action::Panel(Panel {
+                x: 10,
+                y: 80,
+                width: 294,
+                height: 400,
+                dialog: false
+            }))
+        ));
+        for bad in [
+            "overlay-at:menu:1:2:3",
+            "overlay-at:menu:1:2:3:4:5",
+            "overlay-at:other:1:2:3:4",
+            "overlay-at:menu:1:2:3:99999",
+        ] {
+            assert!(command(bad).is_none(), "{bad}");
+        }
         assert!(command("return-to-app:address").is_none());
         assert!(matches!(command("chrome-height:9999"), Some(Action::ChromeHeight(480))));
         for bad in [
@@ -366,12 +466,6 @@ mod slice3_command_tests {
         assert!(matches!(
             command("dismiss-session"),
             Some(Action::Reader(readers::Command::DismissSession))
-        ));
-        assert!(matches!(
-            command("idle:10"),
-            Some(Action::Reader(readers::Command::Resources(
-                resources::Setting::IdleMinutes(10)
-            )))
         ));
         assert!(
             matches!(command("forget-darken:docs.example.org"), Some(Action::ForgetDarken(h)) if h == "docs.example.org")

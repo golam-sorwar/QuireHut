@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["browser-reader"]
-# Reader Mode ships enabled; preview and fixtures remain developer-only.
+# The Browser itself. `project-preview` lets it open websites, and fixtures are for developers.
 browser-reader = []
 browser-fixtures = ["browser-reader"]
 project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "tokio/rt", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "web-engine/mac-live", "web-engine/win-live"]
@@ -54,16 +54,18 @@ tauri-plugin-notification = "2"
 tauri-plugin-global-shortcut = "2.4.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 webkit2gtk = "3.1"
 javascriptcore-rs = { version = "2.1", optional = true }
-libc = "0.2"
 # Pure Rust D-Bus and X11 protocol clients: no extra system libraries are linked.
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screenshot", "global_shortcuts"] }
 x11rb = { version = "0.13", features = ["xfixes"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
