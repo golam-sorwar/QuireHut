@@ -620,6 +620,22 @@ impl Broker {
         })
     }
 
+    /// Resolve private roots once for a read-only review. Busy and open files can change
+    /// during a scan. A move always checks the roots again with care_available.
+    pub(crate) fn care_preview(&self) -> impl Fn(&Path) -> bool + '_ {
+        let mut roots = self.scratches();
+        roots.push(self.config().to_owned());
+        roots.push(self.cache_dir().to_owned());
+        for i in 0..roots.len() {
+            if let Ok(real) = roots[i].canonicalize() {
+                if real != roots[i] {
+                    roots.push(real);
+                }
+            }
+        }
+        move |path| self.busy() == 0 && !roots.iter().any(|root| path.starts_with(root)) && self.care_unopened(path)
+    }
+
     /// Never offer an open document, staging file or broker-owned location as an extra copy.
     pub(crate) fn care_available(&self, path: &Path) -> bool {
         let protected = |dir: &Path| path.starts_with(dir) || dir.canonicalize().is_ok_and(|d| path.starts_with(d));
@@ -630,6 +646,10 @@ impl Broker {
         {
             return false;
         }
+        self.care_unopened(path)
+    }
+
+    fn care_unopened(&self, path: &Path) -> bool {
         let state = self.lock();
         let same = |p: &Path| p == path || p.canonicalize().is_ok_and(|d| d == path);
         !state.files.values().any(|f| same(&f.path)) && !state.sessions.values().any(|s| same(&s.file.path))
@@ -4439,7 +4459,8 @@ impl Broker {
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
-                    .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
+                    .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?
+                    .compact(),
             ),
             Command::CareFolders { id } => {
                 to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)

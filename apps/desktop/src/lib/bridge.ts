@@ -453,6 +453,15 @@ export async function call<K extends Exclude<Command['do'], Drawn>>(
   if (!(name in chosenNothing)) {
     const command = { do: name, ...args[0] } as Command;
     const result = (await send(command, false)) as Results[K];
+    if (name === 'careCaches') {
+      // Expand only explicit repeats, before any filtering or sorting of the broker's rows.
+      const { items } = result as CarePlan;
+      let previous: (typeof items)[number]['decision'];
+      for (const item of items) {
+        if (item.repeat && previous) item.decision = previous;
+        previous = item.decision;
+      }
+    }
     recordChange(command, result);
     if (visits(command)) visited();
     return result;

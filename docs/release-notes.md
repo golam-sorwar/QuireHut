@@ -11,6 +11,10 @@ Computer Care shows what it can move, what it left alone and how much free space
 
 Your existing Recovery records and automatic release preference stay as they were. Automatic release starts off. If Computer Care cannot verify a browser cache, use the browser’s own controls to clear cached files.
 
+Markdown Studio now keeps text drawings, folder trees and aligned columns together in the preview. Choose **Expand** to see a wide block. To preserve spacing in the file, select the lines and choose **Insert → Keep text layout**.
+
+Setup has a new look on Windows, Mac and Linux. The Linux setup window also shows how far the copy has progressed.
+
 ## Download
 
 One file for each system. Check it against the checksum on this page before you open it.

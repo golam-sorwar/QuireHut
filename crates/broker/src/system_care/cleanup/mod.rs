@@ -106,6 +106,22 @@ pub(crate) struct CarePlan {
     sources: Vec<CareSource>,
 }
 
+impl CarePlan {
+    /// Compress only the reply, after checking and recording each individual target.
+    pub(crate) fn compact(mut self) -> Self {
+        let mut previous = None;
+        for item in &mut self.items {
+            if item.decision.is_some() && item.decision.as_ref() == previous {
+                item.decision = None;
+                item.repeat = Some(true);
+            } else {
+                previous = item.decision.as_ref();
+            }
+        }
+        self
+    }
+}
+
 #[derive(Serialize, TS)]
 #[ts(export)]
 struct CareSource {
@@ -212,6 +228,10 @@ struct CareItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     decision: Option<CareDecision>,
+    /// In a cache reply only, reuse the previous row's identical review decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    repeat: Option<bool>,
     /// For Recovery listings, whether permanent removal requires typing DELETE.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -222,7 +242,7 @@ struct CareItem {
     discardable: Option<bool>,
 }
 
-#[derive(Serialize, TS)]
+#[derive(PartialEq, Serialize, TS)]
 #[ts(export)]
 struct CareDecision {
     eligible: bool,
@@ -240,7 +260,7 @@ struct CareDecision {
     typed: bool,
 }
 
-#[derive(Serialize, TS)]
+#[derive(PartialEq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 enum CareDestination {
@@ -248,7 +268,7 @@ enum CareDestination {
     Trash,
 }
 
-#[derive(Serialize, TS)]
+#[derive(PartialEq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 enum CareGroup {
@@ -377,10 +397,18 @@ impl Target {
         };
         #[cfg(target_os = "macos")]
         let base = expanded.as_path();
-        if !catalog::local(base) || !move_file::leaf_safe(&leaf) {
+        if !catalog::local(base) {
             return Err(changed());
         }
         let parent = Root::new(base).map_err(|_| changed())?;
+        Self::from_parent(parent, leaf)
+    }
+
+    // The caller checks every ancestor before using the parent, even when reusing a walk's root.
+    fn from_parent(parent: Root, leaf: String) -> Result<Self> {
+        if !move_file::leaf_safe(&leaf) {
+            return Err(changed());
+        }
         let p = parent.path.join(&leaf);
         let m = fs::symlink_metadata(&p).map_err(|_| changed())?;
         if !ordinary(&m) || !m.is_file() || m.len() > MAX_BYTES {
@@ -548,6 +576,7 @@ impl Pick {
             open: None,
             releases: self.releases().then_some(true),
             decision: None,
+            repeat: None,
             typed: None,
             discardable: None,
         }
@@ -560,6 +589,10 @@ impl Pick {
     }
 
     fn blocked(&self, broker: &Broker) -> Option<&'static str> {
+        self.blocked_if(broker, |path| broker.care_available(path))
+    }
+
+    fn blocked_if(&self, broker: &Broker, available: impl FnOnce(&Path) -> bool) -> Option<&'static str> {
         let path = self.target.path();
         if self.kind == Kind::Thumbnail {
             Some("The original picture could not be verified.")
@@ -570,7 +603,7 @@ impl Pick {
             Some("Access to app data is off.")
         } else if broker.care_ignored(&self.source) || broker.care_kept(&path) {
             Some("You chose to leave this alone.")
-        } else if !broker.care_available(&path) || self.kind.is_folder() && !broker.care_free(&path) {
+        } else if !available(&path) || self.kind.is_folder() && !broker.care_free(&path) {
             Some("This item is in use or protected.")
         } else {
             None
@@ -841,11 +874,12 @@ impl Permit<'_> {
         for source in &mut scan.sources {
             source.returns = catalog::what_comes_back(&source.name).map(Into::into);
         }
+        let available = broker.care_preview();
         self.plan(scan, |pick| {
             if stop.load(Relaxed) {
                 return Err(FfError::Cancelled);
             }
-            Ok(pick.blocked(broker))
+            Ok(pick.blocked_if(broker, &available))
         })
     }
 }

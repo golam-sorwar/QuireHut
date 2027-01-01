@@ -156,6 +156,28 @@ An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,
 
 With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
+## QuireHut Computer Care checks on Linux
+
+The Linux desktop checked 4,500 generated Chromium cache entries split between native, Snap and Flatpak locations. Each build ran three times in a fresh profile, with three checks per launch. These are medians for stripped development builds with the same runtime files. The timings end when the desktop accessibility service sees the result. The filesystem cache was not cleared between runs.
+
+| Measurement | Earlier main | First review build | Main before merge | Optimised review |
+| --- | ---: | ---: | ---: | ---: |
+| Launch to Home | 1.62 s | 1.51 s | 1.90 s | 1.38 s |
+| First check | 1.18 s | 1.30 s | 1.25 s | 1.22 s |
+| All nine checks, median | 1.08 s | 1.23 s | 1.08 s | 1.09 s |
+| Peak memory | 383 MiB | 409 MiB | 388 MiB | 395 MiB |
+| Computer Care open | 363 MiB | 376 MiB | 362 MiB | 368 MiB |
+| Computer Care hidden | 365 MiB | 388 MiB | 377 MiB | 381 MiB |
+| Computer Care closed | 341 MiB | 365 MiB | 353 MiB | 378 MiB |
+| Home idle, one core | 0.2% | 0.3% | 0.4% | 0.2% |
+| Installed files | 442.5 MiB | 442.9 MiB | 442.5 MiB | 441.1 MiB |
+
+Memory includes child processes, counting shared pages proportionally where permitted and using resident size otherwise. Samples were taken about every 50 ms. Settled readings cover seconds 12 to 22 after each change. With the optimised build, idle use was 0.1% with Computer Care open, 0.2% hidden and 0.3% closed. Installer sizes, cold disk launches and other systems were not measured here.
+
+In a separate sequence of 30 checks per build, median processor time per check was 1.37, 2.28, 1.39 and 2.05 seconds respectively, summed across processes. A full recheck now measures the drive again. Earlier builds of main reused the map. Measuring 45,612 files separately took about 0.75 processor seconds. Checking the browser cache alone fell from 0.64 to 0.49 processor seconds between review builds. Reusing identical advice cut the reply from 1,721,460 to 848,857 bytes without removing individual entries or their checks.
+
+In one longer run of 120 checks, median memory at the end of each check rose from 431 MiB in the first 30 to 444 MiB in the last 30. On main before merge it rose from 417 to 426 MiB. The peaks were 462 and 442 MiB respectively. These readings do not establish whether memory levels off over longer sessions.
+
 ## QuireHut Computer Care duplicate search on Linux
 
 The debug browser harness searched a made-up library of 60,800 files on a virtual Linux machine with four processors and 8 GB of memory. It held 400 pairs of equal files of about 200 KB. The version before and the new one ran by turns, twice each, with a warm filesystem cache.

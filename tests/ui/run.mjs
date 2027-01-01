@@ -473,10 +473,21 @@ const flows = {
     await active.getByRole('button', { name: 'Done', exact: true }).click();
     await start.waitFor();
     if (process.platform !== 'win32') {
+      // Two downloads with the same advice must still be independently selectable.
+      const smaller = join(cacheDir, 'b'.repeat(124));
+      writeFileSync(smaller, 'Small package');
+      utimesSync(smaller, 100000, 100000);
       // The identity from the preview must not authorise a later replacement.
       await start.click();
       await active.getByTestId('sc-check-cleanup').click();
-      await active.getByTestId('sc-check-item').check();
+      await active.getByRole('button', { name: 'Individual files' }).click();
+      const downloads = active.getByTestId('sc-check-item');
+      await downloads.nth(1).waitFor();
+      assert.equal(await downloads.count(), 2);
+      assert(await downloads.nth(1).isEnabled());
+      await downloads.first().check();
+      assert(!(await downloads.nth(1).isChecked()));
+      await active.getByRole('button', { name: 'Show groups' }).click();
       renameSync(cacheFile, join(out, 'Earlier cache'));
       writeFileSync(cacheFile, 'Different cache');
       const replacement = digest(cacheFile);
@@ -487,6 +498,8 @@ const flows = {
         .waitFor();
       assert.equal(digest(cacheFile), replacement);
       assert.equal(digest(join(out, 'Earlier cache')), original);
+      assert.equal(readFileSync(smaller, 'utf8'), 'Small package');
+      renameSync(smaller, join(out, 'Small package'));
       assert.equal(await active.getByTestId('sc-check-undo').count(), 0);
       assert.equal(await active.getByTestId('sc-check-delete').count(), 0);
       await shot('care-changed');

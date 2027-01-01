@@ -9,7 +9,7 @@ pub(crate) mod rules;
 use super::{
     super::activity::{Processes, ToolActivity},
     invalid, leftovers, ordinary, CacheWait, CareDecision, CareDestination, CareGroup, CareProgram, CareSource, Pick,
-    Target, MAX_ITEMS,
+    Root, Target, MAX_ITEMS,
 };
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
@@ -1494,6 +1494,8 @@ pub(super) fn folders(protected: bool, personal: bool, stop: &AtomicBool) -> Res
 // cache or a later browser profile appear even when the first cache fills a whole batch.
 struct Walk {
     source: Source,
+    rule: Option<&'static rules::Rule>,
+    simple_root: Option<Root>,
     pending: Vec<(PathBuf, usize)>,
     current: Option<(fs::ReadDir, usize)>,
     status: &'static str,
@@ -1558,6 +1560,8 @@ impl Walk {
             "Checked"
         };
         Self {
+            rule: rules::rule_by_name(&source.label),
+            simple_root: None,
             source,
             pending,
             current: None,
@@ -1572,6 +1576,15 @@ impl Walk {
         self.current.is_some() || !self.pending.is_empty()
     }
 
+    // Simple stores are flat. Bind their parent once, but still validate each name and
+    // opened file independently. Target::open rechecks the canonical path and parent key.
+    fn simple_target(parent: &Root, name: std::ffi::OsString) -> Result<Target> {
+        if !local(&parent.path) {
+            return Err(invalid());
+        }
+        Target::from_parent(parent.clone(), name.into_string().map_err(|_| invalid())?)
+    }
+
     fn step(&mut self, count: &mut usize, skipped: &mut usize) {
         if self.current.is_none() {
             let Some((dir, level)) = self.pending.pop() else {
@@ -1581,6 +1594,9 @@ impl Walk {
                 *skipped += 1;
                 self.status = "Partial";
                 return;
+            }
+            if self.source.kind.simple() {
+                self.simple_root = Root::new(&dir).ok().filter(|root| root.path == dir);
             }
             let reader = match fs::read_dir(dir) {
                 Ok(reader) => reader,
@@ -1618,7 +1634,7 @@ impl Walk {
             }
             if let Ok(m) = fs::symlink_metadata(&path) {
                 if m.is_dir() && ordinary(&m) {
-                    let max_depth = rules::rule_by_name(&self.source.label).map_or(0, rules::walk_depth);
+                    let max_depth = self.rule.map_or(0, rules::walk_depth);
                     if *level < max_depth {
                         self.pending.push((path, *level + 1));
                     }
@@ -1643,21 +1659,23 @@ impl Walk {
         if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.accepts(&e.path()) {
             return;
         }
-        let Ok(mut target) = Target::new(&e.path()) else {
+        let target = match &self.simple_root {
+            Some(parent) => Self::simple_target(parent, name),
+            None => Target::new(&e.path()),
+        };
+        let Ok(mut target) = target else {
             self.status = "Partial";
             *skipped += 1;
             return;
         };
         if !self.source.accepts(&target.path())
-            || rules::rule_by_name(&self.source.label).is_some_and(|rule| !rules::review_content(rule, &mut target))
+            || self.rule.is_some_and(|rule| !rules::review_content(rule, &mut target))
         {
             self.status = "Partial";
             *skipped += 1;
             return;
         }
-        let min_days = rules::rule_by_name(&self.source.label)
-            .map(|r| r.min_days)
-            .unwrap_or_else(|| self.source.kind.days());
+        let min_days = self.rule.map_or_else(|| self.source.kind.days(), |r| r.min_days);
         let recent = !rules::older_than_days(&target, min_days);
         if recent || self.locked {
             *skipped += 1;
@@ -1700,6 +1718,7 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
     let mut count = 0;
     let mut found = 0;
     let mut receipt_size = 128;
+    let mut encoded = Vec::new();
     let limit = rules::Limit::new(stop, Duration::from_secs(15));
     let mut walks = Vec::new();
     let mut unseen = Vec::new();
@@ -1729,7 +1748,9 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
             if walk.picks.len() > before {
                 // A very long account path may fill the record before the item
                 // count does. Never offer a group that cannot be journalled.
-                receipt_size += serde_json::to_vec(&walk.picks[before]).map_err(|_| invalid())?.len() + 1;
+                encoded.clear();
+                serde_json::to_writer(&mut encoded, &walk.picks[before]).map_err(|_| invalid())?;
+                receipt_size += encoded.len() + 1;
                 if receipt_size > super::MAX_RECEIPT {
                     walk.picks.pop();
                     scan.limited = true;
@@ -1896,6 +1917,26 @@ mod tests {
         assert_eq!(result.sources[1].status, "Checked");
         assert_eq!(result.sources[1].count, 1);
         assert_eq!(result.picks.last().unwrap().source, "Chrome · Small");
+    }
+
+    #[test]
+    fn a_simple_walk_cannot_switch_to_another_store_under_the_same_name() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let dir = home.join("Cache_Data");
+        let leaf = "0123456789abcdef_0";
+        let make = || {
+            split_index(&dir);
+            fs::write(dir.join(leaf), record(b"page")).unwrap();
+        };
+        make();
+        let parent = Root::new(&dir).unwrap();
+        let first = Walk::simple_target(&parent, leaf.into()).unwrap();
+        assert_eq!(first.identity, Target::new(&dir.join(leaf)).unwrap().identity);
+        fs::rename(&dir, home.join("previous")).unwrap();
+        make();
+        assert!(Target::new(&dir.join(leaf)).is_ok());
+        assert!(Walk::simple_target(&parent, leaf.into()).is_err());
     }
 
     #[test]

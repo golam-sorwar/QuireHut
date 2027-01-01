@@ -81,14 +81,16 @@ export function recoveryTotal(r?: CareRecovery | null) {
 }
 export function eligibleRows(data: Observations, ignore: readonly string[]) {
   const seen = new Set<string>();
-  return kinds.flatMap((kind) =>
-    (data[kind]?.items ?? []).flatMap((item) => {
-      if (seen.has(item.id) || !item.id || !Number.isSafeInteger(item.bytes) || item.bytes < 0) return [];
+  const rows: { kind: PlanKind; item: CareItem; safety: Safety; allowed: boolean }[] = [];
+  for (const kind of kinds) {
+    for (const item of data[kind]?.items ?? []) {
+      if (seen.has(item.id) || !item.id || !Number.isSafeInteger(item.bytes) || item.bytes < 0) continue;
       seen.add(item.id);
       const safety = classify(item, ignore);
-      return [{ kind, item, safety, allowed: safety !== 'Protected' }];
-    }),
-  );
+      rows.push({ kind, item, safety, allowed: safety !== 'Protected' });
+    }
+  }
+  return rows;
 }
 export interface Card {
   id: Section;
@@ -101,19 +103,33 @@ export interface Card {
   partial: boolean;
   safety: Safety;
 }
-export function findings(data: Observations, ignored: readonly string[], recents: boolean | undefined): Card[] {
+export function findings(
+  data: Observations,
+  ignored: readonly string[],
+  recents: boolean | undefined,
+  rows = eligibleRows(data, ignored),
+): Card[] {
   const { apps, storage, performance, maintenance } = data;
-  const rows = eligibleRows(data, ignored);
+  const held = recoveryTotal(data.recovery);
+  const caches: Record<CacheKind, { count: number; size: number; safety?: Safety }> = {
+    cleanup: { count: 0, size: 0 },
+    privacy: { count: 0, size: 0 },
+  };
+  for (const { kind, allowed, item, safety } of rows) {
+    if (!allowed || (kind !== 'cleanup' && kind !== 'privacy')) continue;
+    const entry = caches[kind];
+    entry.count++;
+    entry.size += item.bytes;
+    entry.safety = entry.safety && entry.safety !== safety ? 'Yours to judge' : safety;
+  }
   const cache = (kind: CacheKind): Card => {
     const browser = kind === 'privacy';
     const plan = data[kind];
-    const allowed = rows.filter((r) => r.kind === kind && r.allowed);
-    const items = allowed.map((r) => r.item);
+    const { count, size, safety } = caches[kind];
     const folders = browser ? undefined : data.folders;
     const partial = incomplete(plan) || (folders !== undefined && incomplete(folders));
     const gap = partial && coverageGaps(plan, folders)[0]?.rows[0];
-    const held = recoveryTotal(data.recovery);
-    const ready = plan && (!partial || items.length);
+    const ready = plan && (!partial || count);
     const reason = gap
       ? `${gap.name} · ${gap.words}`
       : folders === null
@@ -122,7 +138,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
           ? 'QuireHut remembers recent files.'
           : browser
             ? 'Passwords and sign-ins stay protected.'
-            : items.length
+            : count
               ? 'Check which downloads you still need.'
               : held
                 ? bytes(held) + ' is held in Recovery.'
@@ -137,17 +153,17 @@ export function findings(data: Observations, ignored: readonly string[], recents
         plan === undefined
           ? 'Checking…'
           : ready
-            ? items.length
-              ? (partial ? 'At least ' : '') + bytes(total(items))
+            ? count
+              ? (partial ? 'At least ' : '') + bytes(size)
               : browser && recents
                 ? 'Recent list on'
                 : 'No eligible files'
             : 'Not fully checked',
       detail: plan === null ? 'Could not check these caches.' : reason,
-      button: items.length ? 'Review files' : browser ? 'Review privacy' : 'See details',
-      state: total(items) >= 100_000_000 || (!browser && held) ? 'review' : 'quiet',
+      button: count ? 'Review files' : browser ? 'Review privacy' : 'See details',
+      state: size >= 100_000_000 || (!browser && held) ? 'review' : 'quiet',
       partial: partial || (!browser && held === null) || (browser && recents === undefined),
-      safety: allowed.every((r) => r.safety === allowed[0]?.safety) ? (allowed[0]?.safety ?? 'Protected') : 'Yours to judge',
+      safety: safety ?? 'Protected',
     };
   };
   const startup = apps?.sources.filter((s) => s.kind === 'startup') ?? [];

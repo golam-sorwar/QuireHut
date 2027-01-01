@@ -148,6 +148,7 @@ function counts(part: (typeof parts.value)[number]) {
     .map(([n, word]) => n + ' ' + word)
     .join(' · ');
 }
+const notes = computed(() => openNotes(rows.value.map((row) => row.item)));
 const facts = computed(() => beforeMoving(selection.value, settings.careAutoReleaseDays, binName.value));
 const found = computed(
   () =>
@@ -537,7 +538,7 @@ async function undoAll() {
       <p v-else-if="unsuggested && !selection.length" class="care-note" data-testid="sc-unsuggested">
         Nothing is selected for you. {{ found }} Tick what you no longer need. Keeping everything is fine too.
       </p>
-      <p v-for="n in openNotes(rows.map((r) => r.item))" :key="n.program" class="care-note" data-testid="sc-open-program">
+      <p v-for="n in notes" :key="n.program" class="care-note" data-testid="sc-open-program">
         {{ n.words }} {{ n.builds ? 'Its caches and build folders are not selected.' : 'Its caches are not selected.' }}
       </p>
       <template v-if="!detailed">

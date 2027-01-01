@@ -14,7 +14,6 @@ import {
   protectedSource,
   recoveryTotal,
   summarise,
-  total,
   verdict,
   type PlanKind,
   type Observations,
@@ -109,9 +108,15 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const checkedRecents = ref<boolean>();
   const keys = ref<string[]>([]);
   const confirmed = ref(false);
-  const cards = computed(() => findings(data.value, settings.careIgnored, checkedRecents.value));
+  // Independent readings replace data without changing any file plans.
+  const plans = computed<Observations>((previous) => {
+    const current = data.value;
+    if (previous && kinds.every((kind) => previous[kind] === current[kind])) return previous;
+    return Object.fromEntries(kinds.map((kind) => [kind, current[kind]]));
+  });
+  const rows = computed(() => eligibleRows(plans.value, settings.careIgnored));
+  const cards = computed(() => findings(data.value, settings.careIgnored, checkedRecents.value, rows.value));
   const summary = computed(() => verdict(cards.value));
-  const rows = computed(() => eligibleRows(data.value, settings.careIgnored));
   const reviewScope = ref<string[] | null>(null);
   const reviewed = computed(() => {
     if (!reviewScope.value) return rows.value;
@@ -119,12 +124,16 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     return rows.value.filter(({ item }) => ids.has(item.id));
   });
   const chosen = computed(() => new Set(keys.value));
-  const selection = computed(() => reviewed.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
+  const selection = computed(() => {
+    const scope = reviewed.value;
+    const ids = chosen.value;
+    return ids.size ? scope.filter((row) => row.allowed && ids.has(row.item.id)) : [];
+  });
   /** Only the person can say that these are closed. The broker refuses or asks about the others itself. */
   const toClose = computed(() => appsToClose(selection.value));
   const needsClosed = computed(() => toClose.value.length > 0);
   const idle = useIdle();
-  const amount = computed(() => total(selection.value.map((r) => r.item)));
+  const amount = computed(() => selection.value.reduce((sum, row) => sum + row.item.bytes, 0));
   const finished = computed(() =>
     cards.value
       .filter((c) => data.value[c.id] !== undefined && (c.id !== 'cleanup' || data.value.recovery !== undefined))

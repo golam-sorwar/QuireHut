@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 const props = defineProps<{ name: string }>();
-const icons = import.meta.glob<string>('../../assets/system-care/*.png', { eager: true, import: 'default' });
-const src = computed(() => icons['../../assets/system-care/' + props.name + '.png']);
+const icons = import.meta.glob<string>('../../assets/system-care/*.{png,webp}', { eager: true, import: 'default' });
+const src = computed(() => {
+  const path = '../../assets/system-care/' + props.name;
+  return icons[path + '.webp'] ?? icons[path + '.png'];
+});
 </script>
 <template>
   <img :src="src" class="care-object" alt="" aria-hidden="true" draggable="false" />

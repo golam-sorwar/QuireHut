@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, markRaw, ref, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
-import { groups, keyFor, protectedSource, total, type eligibleRows, type PlanKind } from '@/lib/system-care/check';
+import { groups, keyFor, protectedSource, type eligibleRows, type PlanKind, type Safety } from '@/lib/system-care/check';
 import { coverageGaps, incomplete } from '@/lib/system-care/coverage';
 import { savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
@@ -15,24 +15,30 @@ const sort = ref('size');
 const group = ref('');
 const focus = ref('');
 const here = computed(() => props.rows.filter((row) => row.kind === props.mode));
-const sources = computed(() =>
-  [...new Set(here.value.map((row) => row.item.source))]
-    .map((name) => {
-      const rows = here.value.filter((row) => row.item.source === name);
-      const safety = rows.every((row) => row.safety === rows[0]!.safety) ? rows[0]!.safety : 'Review individually';
-      return { name, size: total(rows.map((r) => r.item)), safety };
-    })
-    .sort((a, b) => b.size - a.size),
-);
-const items = computed(() =>
-  here.value
+const sources = computed(() => {
+  const byName = new Map<string, { name: string; size: number; safety: Safety | 'Review individually' }>();
+  for (const { item, safety } of here.value) {
+    const name = item.source;
+    const source = byName.get(name);
+    if (!source) byName.set(name, { name, size: item.bytes, safety });
+    else {
+      source.size += item.bytes;
+      if (source.safety !== safety) source.safety = 'Review individually';
+    }
+  }
+  return [...byName.values()].sort((a, b) => b.size - a.size);
+});
+const items = computed(() => {
+  const search = query.value.toLowerCase().trim();
+  const source = group.value;
+  const bySize = sort.value === 'size';
+  return here.value
     .filter(
       ({ item }) =>
-        (!group.value || group.value === item.source) &&
-        (item.name + ' ' + item.source).toLowerCase().includes(query.value.toLowerCase().trim()),
+        (!source || source === item.source) && (!search || (item.name + ' ' + item.source).toLowerCase().includes(search)),
     )
-    .sort(({ item: a }, { item: b }) => (sort.value === 'size' ? b.bytes - a.bytes : a.modified - b.modified)),
-);
+    .sort(({ item: a }, { item: b }) => (bySize ? b.bytes - a.bytes : a.modified - b.modified));
+});
 watch(items, () => {
   page.value = 0;
   focus.value = '';
@@ -42,7 +48,11 @@ const current = computed(() => shown.value.find((r) => r.item.id === focus.value
 const ignored = computed(() => current.value && protectedSource(current.value.item.source, settings.careIgnored));
 const gaps = computed(() => coverageGaps(props.plan));
 const visible = computed(() => shown.value.filter((r) => r.allowed).map((r) => r.item.id));
-const selected = computed(() => new Set(keys.value));
+// Each change replaces the set. Checkbox bindings need not traverse it for every visible file.
+const selected = computed<Set<string>>({
+  get: () => markRaw(new Set(keys.value)),
+  set: (ids: Set<string>) => (keys.value = [...ids]),
+});
 const all = computed(() => !!visible.value.length && visible.value.every((id) => selected.value.has(id)));
 function toggle() {
   const ids = new Set(visible.value);
@@ -107,7 +117,7 @@ function toggle() {
           <li v-for="row in shown" :key="row.item.id" :class="{ pointed: row === current }">
             <input
               type="checkbox"
-              v-model="keys"
+              v-model="selected"
               :value="row.item.id"
               :aria-label="'Select ' + row.item.source + ' ' + row.item.name"
               :disabled="!row.allowed"

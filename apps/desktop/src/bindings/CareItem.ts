@@ -16,6 +16,10 @@ releases?: boolean,
  */
 decision?: CareDecision, 
 /**
+ * In a cache reply only, reuse the previous row's identical review decision.
+ */
+repeat?: boolean, 
+/**
  * For Recovery listings, whether permanent removal requires typing DELETE.
  */
 typed?: boolean, 
