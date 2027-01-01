@@ -255,8 +255,36 @@ impl Style {
     }
 }
 
-fn picture(text: &str, (w, h): (u32, u32), style: Style) -> Result<Vec<u8>> {
-    let size = (h as f32 * style.factor()).max(12.);
+const FONT: &str =
+    r#"font-family="Liberation Sans, Noto Sans, Noto Sans Bengali, Arial, sans-serif" font-weight="700""#;
+
+fn line_box(line: &str, w: u32, size: f32) -> Result<Option<(f32, f32, f32, f32)>> {
+    let band_h = (size * 1.8).ceil().max(1.) as u32;
+    let base = size * 1.1;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{band_h}"><text x="{}" y="{base}" text-anchor="middle" font-size="{size}" {FONT} fill="#fff">{}</text></svg>"##,
+        w as f32 / 2.,
+        escape(line)
+    );
+    let rgba = render_svg(svg.as_bytes(), None, &mut vec![])?.to_rgba8();
+    let bounds = rgba
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[3] > 0)
+        .fold((w, band_h, 0u32, 0u32), |b, (x, y, _)| {
+            (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+        });
+    if bounds.0 > bounds.2 {
+        return Ok(None);
+    }
+    Ok(Some((
+        bounds.0 as f32,
+        (bounds.2 + 1) as f32,
+        bounds.1 as f32 - base,
+        (bounds.3 + 1) as f32 - base,
+    )))
+}
+
+fn picture(text: &str, (w, h): (u32, u32), size: f32, style: Style) -> Result<Vec<u8>> {
     // About as many letters as fit on a line, and never so many lines that they leave the strip.
     let most = ((w as f32 * 0.9 / (size * 0.52)) as usize).max(8);
     let mut lines: Vec<String> = Vec::new();
@@ -288,21 +316,23 @@ fn picture(text: &str, (w, h): (u32, u32), style: Style) -> Result<Vec<u8>> {
         let y = start_y + i as f32 * line_h;
         let x = w as f32 / 2.;
         if matches!(style.kind, StyleKind::Box) {
-            let chars = l.chars().count().max(1) as f32;
-            let bw = (chars * size * 0.56).min(w as f32 * 0.94);
-            let bx = (w as f32 - bw) / 2.;
-            let by = y - size * 0.92;
-            let bh = size * 1.15;
-            let br = size * 0.18;
-            let _ = write!(
-                boxes,
-                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"#000\" fill-opacity=\"0.72\"/>",
-                bx, by, bw, bh, br
-            );
+            if let Some((left, right, top, bottom)) = line_box(l, w, size)? {
+                let pad_x = size * 0.25;
+                let bx = (left - pad_x).max(0.);
+                let bw = ((right + pad_x).min(w as f32) - bx).max(0.);
+                let by = (y - size * 0.92).min(y + top - size * 0.06).max(0.);
+                let bb = (y + size * 0.23).max(y + bottom + size * 0.06).min(h as f32);
+                let bh = (bb - by).max(0.);
+                let br = size * 0.18;
+                let _ = write!(
+                    boxes,
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"#000\" fill-opacity=\"0.72\"/>",
+                    bx, by, bw, bh, br
+                );
+            }
         }
         let _ = write!(spans, r#"<tspan x="{x}" y="{y}">{}</tspan>"#, escape(l));
     }
-    let font = r#"font-family="Liberation Sans, Noto Sans, Noto Sans Bengali, Arial, sans-serif" font-weight="700""#;
     let text = match style.kind {
         StyleKind::Box => format!(r##"<text fill="#fff">{spans}</text>"##),
         StyleKind::Soft => format!(
@@ -320,7 +350,7 @@ fn picture(text: &str, (w, h): (u32, u32), style: Style) -> Result<Vec<u8>> {
     };
     // The outline is a copy of its own underneath, so letters keep their shape on every background.
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g text-anchor="middle" font-size="{size}" {font}>{boxes}{text}</g></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g text-anchor="middle" font-size="{size}" {FONT}>{boxes}{text}</g></svg>"##
     );
     let drawn = render_svg(svg.as_bytes(), None, &mut vec![])?;
     super::draw::png(&drawn)
@@ -335,6 +365,7 @@ pub fn drawn(
     dir: &Path,
     progress: &Progress<'_>,
 ) -> Result<PathBuf> {
+    let size = (h as f32 * style.factor()).max(12.);
     let strip = (w, ((h as f32 * 0.4) as u32).max(16));
     let blank = "caption-none.png";
     fs::write(
@@ -366,7 +397,7 @@ pub fn drawn(
             f.clone()
         } else {
             let f = format!("caption-{i}.png");
-            fs::write(dir.join(&f), picture(&text, strip, style)?)?;
+            fs::write(dir.join(&f), picture(&text, strip, size, style)?)?;
             made.insert(text, f.clone());
             f
         };

@@ -1958,7 +1958,11 @@ impl Plan<'_> {
                 let style = captions::Style::from_settings(&s.caption_style, &s.caption_place, &s.caption_size);
                 let list = captions::drawn(&cues, size, self.seconds, style, out, self.progress)?;
                 let n = add(self, &[], list, Some("concat"));
-                self.layers.push((n, "0:H-h"));
+                let at = match style.place {
+                    captions::Place::Top => "0:0",
+                    captions::Place::Bottom => "0:H-h",
+                };
+                self.layers.push((n, at));
             } else {
                 let file = out.join("added.srt");
                 fs::write(&file, captions::write(&cues))?;
