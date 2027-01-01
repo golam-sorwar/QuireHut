@@ -143,17 +143,24 @@ fn make_film(
     film: &ff_core::film::Film,
     format: &str,
     quality: Option<u8>,
+    max_bytes: Option<u64>,
     progress: &(dyn Fn(&str, u32, Option<u32>) + Sync),
 ) -> Result<Vec<Produced>> {
-    crate::media::film::make(work, film, format, quality, progress)
+    crate::media::film::make(work, film, format, quality, max_bytes, progress)
 }
 
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
     if let [Operation::Media { format, settings }] = work.steps.as_slice() {
         return crate::media::run(work, format, settings, progress);
     }
-    if let [Operation::MakeFilm { film, format, quality }] = work.steps.as_slice() {
-        return make_film(work, film, format, *quality, progress);
+    if let [Operation::MakeFilm {
+        film,
+        format,
+        quality,
+        max_bytes,
+    }] = work.steps.as_slice()
+    {
+        return make_film(work, film, format, *quality, *max_bytes, progress);
     }
     let parts = work
         .steps

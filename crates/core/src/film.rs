@@ -75,6 +75,8 @@ pub struct Clip {
     #[serde(default)]
     pub fit: Fit,
     #[serde(default)]
+    pub crop_position: CropPosition,
+    #[serde(default)]
     pub turn: u16,
     #[serde(default)]
     pub into: Transition,
@@ -93,6 +95,7 @@ impl Default for Clip {
             look: Adjust::default(),
             crop: None,
             fit: Fit::Contain,
+            crop_position: CropPosition::Center,
             turn: 0,
             into: Transition::default(),
         }
@@ -117,6 +120,19 @@ pub enum Fit {
     Contain,
     Cover,
     Fill,
+    Blur,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CropPosition {
+    #[default]
+    Center,
+    Top,
+    Bottom,
+    Left,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -619,5 +635,21 @@ mod tests {
         film.version = VERSION + 1;
         let err = film.check().unwrap_err().to_string();
         assert!(err.contains("not supported"), "{err}");
+    }
+
+    #[test]
+    fn clip_crop_position_defaults_for_old_projects() {
+        let json = r#"{"input":0,"from":0,"to":1000}"#;
+        let clip: Clip = serde_json::from_str(json).unwrap();
+        assert_eq!(clip.fit, Fit::Contain);
+        assert_eq!(clip.crop_position, CropPosition::Center);
+    }
+
+    #[test]
+    fn clip_fit_accepts_blur() {
+        let json = r#"{"input":0,"from":0,"to":1000,"fit":"blur","cropPosition":"top"}"#;
+        let clip: Clip = serde_json::from_str(json).unwrap();
+        assert_eq!(clip.fit, Fit::Blur);
+        assert_eq!(clip.crop_position, CropPosition::Top);
     }
 }

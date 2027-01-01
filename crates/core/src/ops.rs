@@ -1751,6 +1751,9 @@ pub enum Operation {
         #[serde(default)]
         #[ts(as = "Option<_>")]
         quality: Option<u8>,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        max_bytes: Option<u64>,
     },
 }
 

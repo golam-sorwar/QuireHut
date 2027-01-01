@@ -10,10 +10,11 @@ import SidePanel from '@/components/work/SidePanel.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
 import { call, asError } from '@/lib/bridge';
+import ResultPanel from '@/components/ResultPanel.vue';
 import { brief, mediaUrl, type Shown } from '@/lib/clip';
 import { explain } from '@/lib/format';
 import { writeTime } from '@/lib/media';
-import { identify, notify, report } from '@/lib/store';
+import { ended, finished, identify, jobs, notify, report, running, settings, track, underWay } from '@/lib/store';
 import {
   addFiles,
   addTitle,
@@ -61,7 +62,8 @@ const transitionFor = computed(() => {
   if (index <= 0) return null;
   return { clip, index };
 });
-const panelKind = computed<'transition' | 'title' | 'sound' | 'clip' | 'none'>(() => {
+const panelKind = computed<'transition' | 'title' | 'sound' | 'clip' | 'export' | 'none'>(() => {
+  if (showExport.value) return 'export';
   if (transitionFor.value) return 'transition';
   const c = selected.value;
   if (!c) return 'none';
@@ -85,6 +87,298 @@ const problem = ref('');
 let job = '';
 let gen = 0;
 let saveTimer: number | undefined;
+
+type ExportFormat = 'mp4' | 'webm' | 'mov' | 'gif';
+type ExportQuality = 'small' | 'balanced' | 'best';
+type FilmShape = '16:9' | '9:16' | '1:1' | '4:5';
+const showExport = ref(false);
+const exportFormat = ref<ExportFormat>('mp4');
+const exportQuality = ref<ExportQuality>('balanced');
+const filmShape = ref<FilmShape>('16:9');
+const sizeLimitMb = ref<number | null>(null);
+const exportJob = ref('');
+const exportStarting = ref(false);
+const exportStartedAt = ref<number | null>(null);
+
+const exportFormats: [ExportFormat, string][] = [
+  ['mp4', 'MP4'],
+  ['webm', 'WebM'],
+  ['mov', 'MOV'],
+  ['gif', 'GIF'],
+];
+const qualityOptions: [ExportQuality, string][] = [
+  ['small', 'Small'],
+  ['balanced', 'Balanced'],
+  ['best', 'Best'],
+];
+const shapeOptions: [FilmShape, string][] = [
+  ['16:9', 'Wide · 16:9'],
+  ['9:16', 'Tall · 9:16'],
+  ['1:1', 'Square · 1:1'],
+  ['4:5', 'Portrait · 4:5'],
+];
+
+function shapeSize(shape: FilmShape): { width: number; height: number } {
+  switch (shape) {
+    case '9:16':
+      return { width: 1080, height: 1920 };
+    case '1:1':
+      return { width: 1080, height: 1080 };
+    case '4:5':
+      return { width: 1080, height: 1350 };
+    case '16:9':
+    default:
+      return { width: 1920, height: 1080 };
+  }
+}
+
+const exportEstimate = computed(() => {
+  const secs = Math.max(0, total.value);
+  const q = exportQuality.value;
+  // Rough video bitrate kbps by quality and shape/format.
+  const base = q === 'small' ? 1200 : q === 'best' ? 5000 : 3000;
+  const gif = exportFormat.value === 'gif';
+  const videoKbps = gif ? (q === 'small' ? 3000 : q === 'best' ? 9000 : 6000) : base;
+  const audioKbps = gif ? 0 : 128;
+  const byBitrate = ((videoKbps + audioKbps) * 1000 * secs) / 8;
+  const limit = sizeLimitMb.value && sizeLimitMb.value > 0 ? sizeLimitMb.value * 1024 * 1024 : null;
+  const bytes = limit ? Math.min(byBitrate, limit) : byBitrate;
+  return { bytes, seconds: secs, limited: !!limit && limit < byBitrate };
+});
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 10 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+const exportState = computed(() => (exportJob.value ? jobs.get(exportJob.value) : undefined));
+const exportRunning = computed(() => exportStarting.value || underWay(exportJob.value));
+const exportStatus = computed(() => {
+  const s = exportState.value;
+  if (!s) return '';
+  if (s.state === 'completed') return 'Done';
+  if (s.state === 'failed') return 'Could not make the film';
+  if (s.state === 'cancelled') return 'Cancelled';
+  const item = s.items.find((i) => i.state === 'running' || i.state === 'committing');
+  if (!item) return s.state === 'paused' ? 'Paused' : 'Waiting';
+  const total = item.total ?? 0;
+  const done = item.done ?? 0;
+  if (total > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+    return `${pct}%`;
+  }
+  return 'Working…';
+});
+const exportTimeLeft = computed(() => {
+  const s = exportState.value;
+  if (!s || !exportStartedAt.value) return '';
+  const item = s.items.find((i) => i.state === 'running' || i.state === 'committing');
+  if (!item || !item.total || item.total <= 0 || !item.done) return '';
+  const pct = Math.max(0.01, Math.min(0.99, item.done / item.total));
+  const elapsed = (Date.now() - exportStartedAt.value) / 1000;
+  if (elapsed < 2) return '';
+  const left = Math.max(1, Math.round((elapsed / pct) * (1 - pct)));
+  if (left < 60) return `About ${left}s left`;
+  const m = Math.floor(left / 60);
+  const sec = left % 60;
+  return `About ${m}m ${sec}s left`;
+});
+
+function fileRevision(handle: string): string {
+  const f = props.files.find((x) => x.handle === handle);
+  return f?.revision ?? '';
+}
+
+function toCropPosition(pos: Clip['cropPosition']): 'center' | 'top' | 'bottom' | 'left' | 'right' {
+  if (pos === 'top' || pos === 'bottom' || pos === 'left' || pos === 'right') return pos;
+  return 'center';
+}
+
+function toFit(fit: Clip['fit']): 'cover' | 'contain' | 'blur' | 'fill' {
+  if (fit === 'bars') return 'contain';
+  if (fit === 'blur') return 'blur';
+  return 'cover';
+}
+
+function transitionKind(t: Clip['transition']): 'none' | 'fade' | 'slide' {
+  if (t === 'fade' || t === 'slide') return t;
+  return 'none';
+}
+
+function filmSize() {
+  return shapeSize(filmShape.value);
+}
+
+function buildFilm() {
+  const { width, height } = filmSize();
+  const inputs: { handle: string; revision: string }[] = [];
+  const indexOf = (handle: string) => {
+    let i = inputs.findIndex((x) => x.handle === handle);
+    if (i < 0) {
+      i = inputs.length;
+      inputs.push({ handle, revision: fileRevision(handle) });
+    }
+    return i;
+  };
+
+  const visual = clips.value.filter((c) => (c.kind === 'video' || c.kind === 'picture') && !c.missing && c.handle);
+  const soundClips = clips.value.filter((c) => c.kind === 'audio' && !c.missing && c.handle);
+  const titleClips = clips.value.filter((c) => c.kind === 'title' && (c.title || '').trim());
+
+  const filmClips = visual.map((c) => {
+    const startMs = Math.max(0, Math.round((c.start || 0) * 1000));
+    const end = clipEnd(c);
+    const endMs = end > 0 ? Math.max(startMs + 40, Math.round(end * 1000)) : 0;
+    const speed = Math.max(0.25, Math.min(4, c.speed ?? 1));
+    const vol = Math.max(0, Math.min(1, c.volume ?? 1));
+    const cropShape = c.crop ?? 'none';
+    // Map named shape to a crop by using cover/fit; engine crops to canvas. We keep the crop rect null
+    // and rely on fit+canvas. If a specific crop shape different from film shape was chosen, we express
+    // it by setting a crop aspect via fit cover on a target - simplest: store no rect, engine uses fit.
+    // The place of cut is honoured through crop_position.
+    void cropShape;
+    return {
+      input: indexOf(c.handle),
+      from: startMs,
+      to: endMs,
+      speed,
+      volume: vol,
+      muted: vol === 0,
+      deshake: c.deshake === true,
+      look: {
+        brightness: c.brightness ?? 0,
+        contrast: c.contrast ?? 0,
+        saturation: 0,
+        vibrance: 0,
+        hue: 0,
+        temperature: c.tint === 'warm' ? 25 : c.tint === 'cool' ? -25 : 0,
+        tint: 0,
+        exposure: 0,
+        gamma: 1,
+        shadows: 0,
+        highlights: 0,
+        whites: 0,
+        blacks: 0,
+        clarity: 0,
+        fade: 0,
+        vignette: 0,
+        grain: 0,
+        sharpen: 0,
+        blur: 0,
+        grayscale: c.tint === 'mono',
+      },
+      crop: null,
+      fit: toFit(c.fit),
+      cropPosition: toCropPosition(c.cropPosition),
+      turn: 0,
+      into: { kind: transitionKind(c.transition), seconds: c.transition === 'none' ? 0 : Math.max(0, c.transitionLength ?? 0.5) },
+    };
+  });
+
+  // Titles: place them at their timeline position.
+  const startsArr = clipStarts(clips.value);
+  const titles = titleClips.map((c) => {
+    const i = clips.value.indexOf(c);
+    const at = i >= 0 ? (startsArr[i] ?? 0) : 0;
+    const len = clipLength(c);
+    const place = c.titlePlace === 'top' ? 'top' : c.titlePlace === 'bottom' ? 'bottom' : 'center';
+    return {
+      text: (c.title || '').trim(),
+      from: Math.round(at * 1000),
+      to: Math.round((at + len) * 1000),
+      place,
+      size: c.titleStyle === 'bold' ? 64 : 48,
+      colour: '#ffffff',
+      background: c.titleStyle === 'card' ? '#000000' : null,
+      kind: 'plain',
+    };
+  });
+
+  const sounds = soundClips.map((c) => {
+    const startMs = Math.max(0, Math.round((c.start || 0) * 1000));
+    const end = clipEnd(c);
+    const endMs = end > 0 ? Math.max(startMs + 40, Math.round(end * 1000)) : 0;
+    return {
+      input: indexOf(c.handle),
+      from: startMs,
+      to: endMs,
+      at: 0,
+      volume: Math.max(0, Math.min(1, c.volume ?? 1)),
+      fadeIn: Math.round((c.fadeIn ?? 0) * 1000),
+      fadeOut: Math.round((c.fadeOut ?? 0) * 1000),
+      duck: c.duck === true,
+      repeat: false,
+      loud: false,
+    };
+  });
+
+  return {
+    film: {
+      version: 1,
+      width,
+      height,
+      fps: 30,
+      clips: filmClips,
+      titles,
+      overlays: [],
+      sounds,
+      subtitles: [],
+      loud: false,
+    },
+    inputs,
+  };
+}
+
+async function startExport() {
+  if (exportStarting.value || exportRunning.value) return;
+  if (!clips.value.some((c) => (c.kind === 'video' || c.kind === 'picture') && !c.missing && c.handle)) {
+    notify('Add at least one clip before exporting');
+    return;
+  }
+  const { film, inputs } = buildFilm();
+  if (!inputs.length || !film.clips.length) {
+    notify('Add at least one clip before exporting');
+    return;
+  }
+  exportStarting.value = true;
+  try {
+    const qMap: Record<ExportQuality, number> = { small: 1, balanced: 2, best: 3 };
+    const maxBytes = sizeLimitMb.value && sizeLimitMb.value > 0 ? Math.round(sizeLimitMb.value * 1024 * 1024) : null;
+    const id = await call('start', {
+      request: {
+        schema: 1,
+        inputs,
+        steps: [
+          {
+            op: 'make-film',
+            film,
+            format: exportFormat.value,
+            quality: qMap[exportQuality.value],
+            maxBytes,
+          } as unknown as Operation,
+        ],
+        pattern: `film.{ext}`,
+        combine: true,
+        resource: settings.resource,
+      },
+    });
+    await track(id);
+    exportJob.value = id;
+    exportStartedAt.value = Date.now();
+    void finished(id).catch(report);
+  } catch (e) {
+    report(e);
+  } finally {
+    exportStarting.value = false;
+  }
+}
 
 const zoom = ref(80);
 const playhead = ref(0);
@@ -499,6 +793,7 @@ watch(
 );
 
 onMounted(() => {
+  running.set(props.id, () => exportStarting.value || underWay(exportJob.value));
   const saved = loadProject();
   if (saved && saved.clips.length) {
     history.value = historyOf(saved);
@@ -523,6 +818,7 @@ onUnmounted(() => {
   stop();
   releaseLight();
   releaseSample();
+  running.delete(props.id);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
@@ -978,6 +1274,7 @@ function onKey(event: KeyboardEvent) {
           @click="void togglePlay()"
         />
         <button type="button" class="btn quiet" :disabled="!current || !!busy" @click="void showExactly()">Show exactly</button>
+        <button type="button" class="btn primary" :disabled="!clips.length" @click="showExport = !showExport">Export</button>
       </ToolRow>
       <span v-if="busy === 'sample'" class="hint">Making a sample…</span>
       <span v-else-if="busy === 'light'" class="hint">Preparing…</span>
@@ -1191,11 +1488,85 @@ function onKey(event: KeyboardEvent) {
 
       <SidePanel
         :title="
-          panelKind === 'transition' ? 'Transition' : panelKind === 'title' ? 'Title' : panelKind === 'sound' ? 'Sound' : 'Clip'
+          panelKind === 'export'
+            ? 'Export'
+            : panelKind === 'transition'
+              ? 'Transition'
+              : panelKind === 'title'
+                ? 'Title'
+                : panelKind === 'sound'
+                  ? 'Sound'
+                  : 'Clip'
         "
         size="film"
       >
-        <div v-if="panelKind === 'transition' && transitionFor" class="panel-body">
+        <div v-if="panelKind === 'export'" class="panel-body">
+          <p class="muted clip-file">Save this film as a new file.</p>
+          <label class="field">
+            <span class="label">Shape of the film</span>
+            <select class="select" :value="filmShape" @change="filmShape = ($event.target as HTMLSelectElement).value as any">
+              <option v-for="opt in shapeOptions" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Format</span>
+            <select
+              class="select"
+              :value="exportFormat"
+              @change="exportFormat = ($event.target as HTMLSelectElement).value as any"
+            >
+              <option v-for="opt in exportFormats" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Quality</span>
+            <select
+              class="select"
+              :value="exportQuality"
+              @change="exportQuality = ($event.target as HTMLSelectElement).value as any"
+            >
+              <option v-for="opt in qualityOptions" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Size limit (MB)</span>
+            <input
+              class="input"
+              type="number"
+              min="1"
+              step="1"
+              :value="sizeLimitMb ?? ''"
+              placeholder="No limit"
+              @change="
+                sizeLimitMb = ($event.target as HTMLInputElement).value
+                  ? Math.max(1, Number(($event.target as HTMLInputElement).value))
+                  : null
+              "
+            />
+            <span class="hint">Leave empty for no size limit.</span>
+          </label>
+          <div class="estimate" aria-live="polite">
+            <p class="muted"><strong>Estimate:</strong> about {{ formatBytes(exportEstimate.bytes) }}</p>
+            <p class="muted">Time: {{ writeTime(exportEstimate.seconds) }}</p>
+            <p v-if="exportEstimate.limited" class="hint">The size limit is smaller than the usual size for this quality.</p>
+          </div>
+          <button
+            type="button"
+            class="btn primary"
+            :disabled="exportStarting || exportRunning || !clips.length"
+            @click="void startExport()"
+          >
+            {{ exportStarting ? 'Starting…' : exportRunning ? 'Exporting…' : 'Export film' }}
+          </button>
+          <p v-if="exportJob && exportState && !ended(exportState.state)" class="hint" role="status">
+            {{ exportStatus }}<span v-if="exportTimeLeft"> · {{ exportTimeLeft }}</span
+            >. It keeps going if you close this tab and appears in running jobs.
+          </p>
+          <ResultPanel v-if="exportJob" :job="exportJob" source="FilmView" @again="exportJob = ''" />
+          <button type="button" class="btn" @click="showExport = false">Back to clips</button>
+        </div>
+
+        <div v-else-if="panelKind === 'transition' && transitionFor" class="panel-body">
           <p class="muted clip-file">Between “{{ clips[transitionFor.index - 1]?.name }}” and “{{ transitionFor.clip.name }}”</p>
           <label class="field">
             <span class="label">Transition</span>
@@ -1441,7 +1812,7 @@ function onKey(event: KeyboardEvent) {
               <option value="bars">Whole picture with black bars</option>
             </select>
           </label>
-          <label v-if="(selected.crop ?? 'none') !== 'none' && (selected.fit ?? 'crop') === 'crop'" class="field">
+          <label v-if="(selected.fit ?? 'crop') === 'crop'" class="field">
             <span class="label">Place of the cut</span>
             <select
               class="select"

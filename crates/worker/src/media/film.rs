@@ -114,6 +114,18 @@ fn place_xy(place: film::Place, fw: u32, fh: u32, ow: u32, oh: u32) -> (i64, i64
     }
 }
 
+fn crop_offset(pos: film::CropPosition, axis: char) -> &'static str {
+    match (pos, axis) {
+        (film::CropPosition::Top, 'y') | (film::CropPosition::Left, 'x') => "0",
+        (film::CropPosition::Bottom, 'y') | (film::CropPosition::Right, 'x') => "(in_h-out_h)",
+        _ if axis == 'x' => "(in_w-out_w)/2",
+        _ => "(in_h-out_h)/2",
+    }
+}
+fn crop_offset_pair(pos: film::CropPosition) -> (&'static str, &'static str) {
+    (crop_offset(pos, 'x'), crop_offset(pos, 'y'))
+}
+
 fn title_png(title: &film::Title, w: u32, h: u32, out: &Path, name: &str) -> Result<(PathBuf, u32, u32)> {
     let s = Settings {
         text: title.text.clone(),
@@ -403,6 +415,7 @@ pub fn make(
     film: &film::Film,
     format: &str,
     quality: Option<u8>,
+    max_bytes: Option<u64>,
     progress: &Progress<'_>,
 ) -> Result<Vec<Produced>> {
     if film.clips.is_empty() {
@@ -419,7 +432,6 @@ pub fn make(
     let fps = (film.fps as f64).clamp(1.0, 120.0);
     let target = container(format)?;
     let out = work.out.join("000000");
-    let _ = quality;
 
     // Validate titles early.
     for t in &film.titles {
@@ -584,6 +596,7 @@ pub fn make(
         let dur = ((to - from) / (c.speed.max(0.1) as f64)).max(0.04);
 
         let mut vf: Vec<String> = Vec::new();
+        let mut blur_chain = false;
         if is_img {
             vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"));
         } else {
@@ -591,10 +604,18 @@ pub fn make(
             if c.deshake {
                 vf.push("deshake".into());
             }
+            let (cx, cy) = crop_offset_pair(c.crop_position);
             match c.fit {
                 film::Fit::Fill => vf.push(format!("scale={width}:{height},setsar=1")),
-                film::Fit::Cover => vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1")),
-                film::Fit::Contain => vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")),
+                film::Fit::Cover => vf.push(format!(
+                    "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:{cx}:{cy},setsar=1"
+                )),
+                film::Fit::Contain => vf.push(format!(
+                    "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+                )),
+                film::Fit::Blur => {
+                    blur_chain = true;
+                }
             }
             if c.turn == 90 {
                 vf.push("transpose=clock".into());
@@ -624,7 +645,17 @@ pub fn make(
         vf.extend(color);
         vf.push("format=rgba".into());
         let vl = format!("v{i}");
-        graph.push_str(&format!("[{i}:v:0]{}[{vl}];", vf.join(",")));
+        if blur_chain {
+            // Blur fit: background is a cropped blurred fill, foreground is the whole picture.
+            let base = vf.join(",");
+            let bw = even((width as f64 / 8.0).max(2.0));
+            let bh = even((height as f64 / 8.0).max(2.0));
+            graph.push_str(&format!(
+                "[{i}:v:0]{base},split[v{i}bg][v{i}fg];[v{i}bg]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},gblur=sigma=8,scale={width}:{height},setsar=1[v{i}b];[v{i}fg]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[v{i}f];[v{i}b][v{i}f]overlay=(W-w)/2:(H-h)/2[{vl}];"
+            ));
+        } else {
+            graph.push_str(&format!("[{i}:v:0]{}[{vl}];", vf.join(",")));
+        }
         vlabels.push(vl);
 
         let has_audio = !is_img && src.map(|s| s.count(Kind::Audio) > 0).unwrap_or(false) && !c.muted;
@@ -875,24 +906,66 @@ pub fn make(
     graph.push_str(&format!("[{cur}]format=yuv420p[{vout}]"));
 
     cmd.arg("-filter_complex").arg(&graph);
-    cmd.args(["-map", &format!("[{vout}]"), "-map", "[aout]"]);
-    // Encoding
-    let vcodec = if target.mux == "webm" {
-        "libvpx-vp9"
-    } else if cfg!(target_os = "macos") {
-        "h264_videotoolbox"
-    } else {
-        "libx264"
-    };
-    cmd.args(["-c:v", vcodec]);
-    if vcodec == "libx264" {
-        cmd.args(["-preset", "veryfast", "-crf", "23"]);
-    } else if vcodec == "h264_videotoolbox" {
-        cmd.args(["-b:v", "3000k"]);
-    } else {
-        cmd.args(["-b:v", "0", "-crf", "30"]);
+    let is_gif = target.ext == "gif";
+    cmd.args(["-map", &format!("[{vout}]")]);
+    if !is_gif {
+        cmd.args(["-map", "[aout]"]);
     }
-    cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+
+    let audio_kbps: u64 = if is_gif { 0 } else { 128 };
+    // Quality: 1=small, 2=balanced, 3=best (default balanced).
+    let q = quality.unwrap_or(2).clamp(1, 3);
+    let (crf_x264, crf_vp9, vt_bitrate) = match q {
+        1 => (28, 36, "1500k"),
+        3 => (20, 28, "5000k"),
+        _ => (23, 32, "3000k"),
+    };
+    let mut video_kbps: Option<u64> = None;
+    if let Some(limit) = max_bytes {
+        let total_kbps = (limit as f64 * 8.0 / total.max(0.1) / 1000.0).max(64.0);
+        let vk = (total_kbps - audio_kbps as f64 - 16.0).max(64.0) as u64;
+        video_kbps = Some(vk);
+    }
+
+    if is_gif {
+        // GIF: simple palette-less gif via ffmpeg gif muxer (already handled by filter chain).
+        cmd.args(["-c:v", "gif"]);
+    } else {
+        let vcodec = if target.mux == "webm" {
+            "libvpx-vp9"
+        } else if cfg!(target_os = "macos") {
+            "h264_videotoolbox"
+        } else {
+            "libx264"
+        };
+        cmd.args(["-c:v", vcodec]);
+        if let Some(vk) = video_kbps {
+            let rate = format!("{vk}k");
+            if vcodec == "libx264" {
+                cmd.args([
+                    "-preset",
+                    "veryfast",
+                    "-b:v",
+                    &rate,
+                    "-maxrate",
+                    &rate,
+                    "-bufsize",
+                    &format!("{}k", vk * 2),
+                ]);
+            } else if vcodec == "h264_videotoolbox" {
+                cmd.args(["-b:v", &rate]);
+            } else {
+                cmd.args(["-b:v", &rate, "-crf", &crf_vp9.to_string()]);
+            }
+        } else if vcodec == "libx264" {
+            cmd.args(["-preset", "veryfast", "-crf", &crf_x264.to_string()]);
+        } else if vcodec == "h264_videotoolbox" {
+            cmd.args(["-b:v", vt_bitrate]);
+        } else {
+            cmd.args(["-b:v", "0", "-crf", &crf_vp9.to_string()]);
+        }
+        cmd.args(["-c:a", "aac", "-b:a", &format!("{audio_kbps}k")]);
+    }
     cmd.args(["-t", &format!("{total:.3}")]);
     cmd.args(["-f", target.mux, "-y"]).arg(&out);
 
@@ -912,6 +985,18 @@ pub fn make(
     }
 
     let bytes = fs::metadata(&out)?.len();
+    if let Some(limit) = max_bytes {
+        if bytes > limit {
+            return Err(FfError::SizeUnreachable {
+                max_bytes: limit,
+                smallest_bytes: bytes,
+                width,
+                height,
+                quality: Some(q as u16),
+                dpi: None,
+            });
+        }
+    }
     progress("done", 100, Some(100));
     Ok(vec![Produced {
         file: out,

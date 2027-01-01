@@ -322,4 +322,4 @@ files?: Array<number>,
 /**
  * For Markdown files alone.
  */
-markdown?: MarkdownOptions, } | { "op": "publish-markdown", format: MdFormat, width: number, height: number, margin: number, files?: Array<number>, markdown?: MarkdownOptions, } | { "op": "make-film", film: Film, format: string, quality?: number | null, };
+markdown?: MarkdownOptions, } | { "op": "publish-markdown", format: MdFormat, width: number, height: number, margin: number, files?: Array<number>, markdown?: MarkdownOptions, } | { "op": "make-film", film: Film, format: string, quality?: number | null, maxBytes?: number | null, };
