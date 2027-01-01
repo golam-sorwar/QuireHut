@@ -1060,6 +1060,21 @@ fn check_matches(what: &str, session: &mut Window, input: &Input, sheet: &str, m
             );
         }
     }
+    // A window scrolled to the last cell must use the same view coordinates after edits.
+    if let (Some(&mr), Some(&mc)) = (vr.last(), vc.last()) {
+        let corner = session
+            .run(
+                "table.window",
+                input,
+                &json!({"sheet":sheet,"rows":[vr.len()],"columns":[vc.len()]}),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{what} scrolled window fail: {e}"));
+        assert_eq!(
+            corner["data"][0]["values"][0], model.rows[mr][mc],
+            "{what} scrolled cell"
+        );
+    }
     if let Some(out) = save_to {
         match session.run("table.save", input, &json!({}), Some(out)) {
             Ok(_) => {}
