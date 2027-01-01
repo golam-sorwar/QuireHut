@@ -118,14 +118,27 @@ pub(super) fn folder() -> Option<PathBuf> {
     folder?.canonicalize().ok().filter(|folder| folder.is_dir())
 }
 
+/// In bytes, as `NAME_MAX` of Linux. macOS and Windows allow at least as much.
+const LONGEST: usize = 255;
+
+/// The name for a file whose own name is taken. A very long name loses its end, never the number or the extension.
+pub(super) fn numbered(stem: &str, number: u32, extension: &str) -> String {
+    let end = format!(" ({number}){extension}");
+    let room = stem.floor_char_boundary(LONGEST.saturating_sub(end.len()));
+    format!("{}{end}", stem[..room].trim_end())
+}
+
 pub(super) fn safe(name: &str) -> bool {
     if name.is_empty()
-        || name.len() > 255 // NAME_MAX on Linux file systems
+        || name.len() > LONGEST
         || name.trim() != name
         || name.starts_with(['.', '-'])
         || name.ends_with('.')
         || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(|c| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
     {
         return false;
     }

@@ -1,6 +1,9 @@
 //! A download is staged next to its destination. WebKit never gets the final
 //! name, and a name that is taken gets a number instead of being replaced.
-use super::{backend::public_destination, download_item::safe};
+use super::{
+    backend::public_destination,
+    download_item::{numbered, safe},
+};
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -86,7 +89,7 @@ fn numbered_copy(destination: &Path) -> io::Result<String> {
     let root = fd_path(&parent);
     let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
     for n in 2..=1000 {
-        let candidate = format!("{stem} ({n}){extension}");
+        let candidate = numbered(stem, n, extension);
         if !safe(&candidate) {
             break;
         }
@@ -514,7 +517,9 @@ mod tests {
     fn numbering_respects_name_and_folder_checks() {
         let dir = workspace();
         assert_eq!(numbered_copy(&dir.path().join("report")).unwrap(), "report (2)");
-        assert!(numbered_copy(&dir.path().join("x".repeat(255))).is_err());
+        // A name without room for the number loses its end.
+        let long = numbered_copy(&dir.path().join("x".repeat(255))).unwrap();
+        assert_eq!(long, format!("{} (2)", "x".repeat(251)));
         assert!(numbered_copy(&dir.path().join("bad.desktop")).is_err());
         let link = dir.path().join("alias");
         symlink(dir.path(), &link).unwrap();
