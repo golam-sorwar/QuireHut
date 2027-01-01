@@ -879,9 +879,15 @@ impl Session {
             Movement::Forward => self.view.go_forward(),
             Movement::Reload => self.view.reload(),
             Movement::ReloadFresh => self.view.reload_bypass_cache(),
+            // The dialog holds the window up until it closes. The menu needs a moment to go away first.
             Movement::Print => {
-                let window = self.view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
-                webkit2gtk::PrintOperation::new(&self.view).run_dialog(window.as_ref());
+                let view = self.view.clone();
+                gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                    let window = view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+                    if view.is_drawable() {
+                        webkit2gtk::PrintOperation::new(&view).run_dialog(window.as_ref());
+                    }
+                });
             }
             Movement::Stop => self.view.stop_loading(),
         }
