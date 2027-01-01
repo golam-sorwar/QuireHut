@@ -9,10 +9,10 @@ defineEmits<{ open: [task: string] }>();
 const uid = useId();
 const refId = (name: string) => `url(#${uid}-${name})`;
 
-const icons = import.meta.glob<string>('../../assets/system-care/*.png', { eager: true, import: 'default' });
+const icons = import.meta.glob<string>('../../assets/system-care/*.webp', { eager: true, import: 'default' });
 const iconName = computed(() => rooms[props.room][1]);
 const iconMask = computed(() => {
-  const src = icons['../../assets/system-care/' + iconName.value + '.png'];
+  const src = icons['../../assets/system-care/' + iconName.value + '.webp'];
   return src ? `url("${src}")` : 'none';
 });
 </script>
