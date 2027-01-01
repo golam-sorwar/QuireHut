@@ -2498,9 +2498,12 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             let w = std::mem::take(&mut d.warnings);
             let b = d.save()?;
             let marks = redact::marks(&b, marks, repeat, whole_pages)?;
-            let (b, _) = redact::redact(&b, &marks, *dpi, colour, must_not_contain)?;
+            let (b, _, extra_warnings) = redact::redact_with_warnings(&b, &marks, *dpi, colour, must_not_contain)?;
             d = Doc::open(&b, None)?;
             d.warnings = w;
+            for warning in extra_warnings {
+                d.warn(&warning.code, warning.detail);
+            }
             if searchable.is_empty() {
                 d.warn(
                     "text-became-pixels",

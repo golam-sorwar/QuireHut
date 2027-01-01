@@ -4,7 +4,7 @@ use ff_core::{Area, FfError, NamedPlace, NumberStyle, OutlineItem, Result};
 use lopdf::{Dictionary, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
 
-fn named(doc: &Doc) -> HashMap<Vec<u8>, Object> {
+pub(crate) fn named(doc: &Doc) -> HashMap<Vec<u8>, Object> {
     let mut m = HashMap::new();
     let Ok(cat) = doc.catalog() else { return m };
     if let Some(d) = doc.sub(cat, "Dests") {
@@ -36,7 +36,7 @@ fn named(doc: &Doc) -> HashMap<Vec<u8>, Object> {
     m
 }
 /// Resolves any destination form to an explicit array.
-fn explicit(doc: &Doc, names: &HashMap<Vec<u8>, Object>, o: &Object) -> Option<Object> {
+pub(crate) fn explicit(doc: &Doc, names: &HashMap<Vec<u8>, Object>, o: &Object) -> Option<Object> {
     let mut o = doc.get(o).clone();
     for _ in 0..4 {
         o = match o {

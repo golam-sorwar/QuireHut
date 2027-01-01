@@ -471,6 +471,12 @@ export function note(w: Warning): string {
   if (w.code === 'direction-unknown') return 'It has too few clear letters to tell which way is up';
   if (w.code === 'crop-hides') return 'The hidden part of the picture stays in the file';
   if (w.code === 'pictures-skipped') return `Pictures not extracted: ${w.detail}`;
+  if (w.code === 'same-words-elsewhere')
+    return `The same words are also on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail}. Mark them too if they are private.`;
+  if (w.code === 'comments-left-out')
+    return w.detail
+      ? `Comments on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail} could not be drawn and were left out`
+      : 'Comments on other pages could not be drawn and were left out';
   if (w.code === 'comments-skipped') return `Comments not taken over: ${w.detail}`;
   if (w.code === 'comments-known')
     return `${plural(Number(w.detail), 'comment was', 'comments were')} already there and left alone`;
