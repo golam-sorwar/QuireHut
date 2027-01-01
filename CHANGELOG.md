@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.0 · Websites in Browser, as a Preview
+
+- Open websites as they are in Browser, on Linux and on a Mac with macOS 14 or later. It is a Preview and starts off. Turn it on in **Settings → Manage Features**. On Windows and older Macs, Browser opens websites in your default browser.
+- Press Enter and the page opens. Before, each address and each link had to be confirmed first. Words that look like a password still ask before they go to a search engine.
+- Keep sign-ins in profiles, add more of them and erase one at a time. Private tabs share one session that ends with the last of them.
+- No website can reach your computer or your own network. This was checked on the finished programs for Linux and Mac with a page that tries many ways.
+- Save several files at once to your Downloads folder. A taken name gets a number.
+- Answer questions of a page, allow or refuse your location and notifications for each request, use sign-in windows, print, and choose files for a website. Camera and microphone stay blocked.
+- See at once why a page did not load, with its name and a way to your default browser.
+- Send the text of the page you see to Markdown Studio. Nothing is loaded again for it.
+- Browser asks before it closes a page with unsaved changes or a running download, also when you quit QuireHut.
+- More shortcuts in Browser, which also work while a website has the keyboard. On a Mac, bookmarks and history moved from ⌘H to ⌘Y, and ⌘H hides the window again.
+- Reader Mode and the automatic unloading of its pages are gone. Bookmarks, saved tabs and drafts stay.
+- Not yet possible: video calls, passkeys on a Mac and films with copy protection. Signing in to a Google account was not tried.
+- On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from the system. The download does not contain them. Browser says what is missing.
+
 ## 1.6.0 · Clean up with a clear way back
 
 - Send cells to a note right after opening a spreadsheet. Before, this could stop with “Processing stopped unexpectedly” while QuireHut was still looking for unsaved work.

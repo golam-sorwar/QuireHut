@@ -1,5 +1,5 @@
 {
-  "linux": "reader",
-  "macos": "reader",
+  "linux": "live",
+  "macos": "live",
   "windows": "reader"
 }

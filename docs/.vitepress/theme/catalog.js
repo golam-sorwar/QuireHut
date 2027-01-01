@@ -754,19 +754,19 @@ export const capabilities = [
   },
   {
     id: 'browser-writing',
-    name: 'Writing Assistant and Browser upgrades',
+    name: 'Browser and Writing Assistant',
     category: 'files',
     status: 'optional',
     minVersion: '1.3.0',
     platforms: ALL_OS,
     icon: 'globe',
-    path: 'Settings → Manage Features → Writing Assistant',
+    path: 'Settings → Manage Features',
     appTools: ['Browser'],
-    summary: 'Rewrite selected text in Markdown Studio with rules on this computer, or use Browser Reader Mode on Linux, Mac and Windows.',
+    summary: 'Rewrite selected text in Markdown Studio with rules on this computer, or open websites in Browser, a Preview for Linux and macOS 14 or later.',
     inputsOutputs: 'Selected text → suggested edits',
-    offlineNote: 'Writing Assistant works on this computer. New profiles start with Browser off; enable or disable it in Settings → Manage Features and your choice carries over across updates.',
-    limitation: 'Interactive browsing requires the Linux preview build.',
-    keywords: ['browser', 'reader mode', 'writing assistant', 'ollama', 'rephrase', 'web browser'],
+    offlineNote: 'Writing Assistant works on this computer. Browser connects when you ask. It starts off; turn it on in Settings → Manage Features.',
+    limitation: 'On Windows and older Macs, websites open in your default browser. No video calls, passkeys on a Mac or films with copy protection.',
+    keywords: ['browser', 'website', 'private browsing', 'writing assistant', 'ollama', 'rephrase', 'web browser'],
     link: '/help#browser-and-writing-assistant'
   }
 ]

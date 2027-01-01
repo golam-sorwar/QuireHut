@@ -165,16 +165,16 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 
 ## Browser preview
 
-Browser Reader Mode is available on Linux, Mac and Windows after you enable it in **Settings → Manage Features**. Your saved choice and bookmarks carry over across updates.
+On Linux and on a Mac with macOS 14 or later, Browser opens ordinary websites with an encrypted connection (https). An address that starts with http is tried with https first and is not opened without it. Which pictures, sounds and films play depends on your system. Films with copy protection do not play.
+
+Browser saves any kind of file that a website offers, without changing it. It does not open the file.
 
 Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
 
-In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
-
-**Send to Studio** copies article tables as Markdown tables or, when a few rows are much wider than the others, as lists. Captions appear above the table. Merged cells become text and blank spaces, not a merged layout. Tables inside cells become plain text.
+**Send to Markdown Studio** copies tables as Markdown tables or, when a few rows are much wider than the others, as lists. Captions appear above the table. Merged cells become text and blank spaces, not a merged layout. Tables inside cells become plain text. Pictures are left out.
 
 If the page uses formatting to raise or lower text, Studio shows it as `10^(2)` for ten squared or `H_(2)O` for water. For a link around several paragraphs or a table, Studio may keep only the content.
 
-In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
+On Linux, developers can also open [a local web project](help.md#test-a-local-project-on-linux) that allows access.
 
-Writing Assistant remains available for plain-text edits in Markdown Studio without Browser. The edits use rules on this computer. A Browser draft needs Browser to be enabled. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text. If Browser loses contact with QuireHut, copy the text into a document instead. Website fields and sign-ins are not recovered. The Linux preview also offers rewriting in some website text boxes. For rich text, check the formatting after pasting a suggestion.
+Writing Assistant remains available for plain-text edits in Markdown Studio without Browser. The edits use rules on this computer. A Browser draft needs Browser to be enabled. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text.

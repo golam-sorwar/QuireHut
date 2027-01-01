@@ -6,7 +6,7 @@
   "component": {
    "type": "application",
    "name": "QuireHut",
-   "version": "1.6.0"
+   "version": "1.7.0"
   }
  },
  "components": [
@@ -2535,6 +2535,17 @@
     }
    ],
    "purl": "pkg:cargo/httparse@1.10.1"
+  },
+  {
+   "type": "library",
+   "name": "httpdate",
+   "version": "1.0.4",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "purl": "pkg:cargo/httpdate@1.0.4"
   },
   {
    "type": "library",

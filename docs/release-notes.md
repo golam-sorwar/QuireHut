@@ -1,28 +1,30 @@
 One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
-## New in 1.6.0
+## New in 1.7.0
 
-Computer Care shows what it would change, asks before anything moves and lets you take moves back.
+Browser now opens websites as they are. It is a **Preview** and starts off. Turn it on in **Settings → Manage Features**.
 
-**Clean up**
+**Where it works**
 
-- **One page to review:** see what would move, what stays and why, and what needs the Trash. Then confirm once.
-- **A result you can check:** it shows the free space measured before and after, apart from the size of the files.
-- **Look at another tab:** a check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay. **Stop** ends a change before the next file.
-- **Recovery** is the new name of Safety Net. Your held files and settings are the same.
-- **Auto-release held caches** is off until you turn it on. It covers only what you move while it is on.
+- **Linux**, with WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your system. If one is missing, Browser names it.
+- **Mac with macOS 14 or later.** It was tried on Macs with Apple silicon, not on Intel.
+- **Windows and older Macs:** Browser cannot open websites there yet. It opens them in your default browser.
 
-**Find more**
+**What you can do**
 
-- Caches of a closed Firefox, and of a Chrome that crashed, are offered again. On Linux, browsers from Snap, Flatpak and other usual places are found too.
-- Projects are found in **Documents** with hundreds of folders. A folder that stays is named with the reason.
-- Large libraries are compared for copies in parts, the largest files first.
-- See phone backups and Xcode support files by device. Nothing is removed.
-- See the other files of an app before you remove it. They stay until you choose.
+- Open websites in tabs, sign in, print, and save or upload files.
+- Keep work and personal sign-ins apart in profiles. Private tabs keep nothing after you close them.
+- Send the text of a page to Markdown Studio.
 
-**Also fixed:** cells can be sent to a note right after a spreadsheet opens.
+**What protects you**
 
-Computer Care was tried with made-up files on Linux. On Windows and Mac, automatic tests cover parts of it, but not finding a closed browser, and nobody has used these changes there by hand yet.
+- No website can reach your computer or the devices on your network.
+- Camera and microphone are always blocked. A site asks before it uses your location or shows notifications.
+- Typing sends nothing. Browser connects when you press Enter or follow a link.
+
+**What does not work:** video calls, passkeys on a Mac, and films with copy protection. Nobody has tried to sign in to a Google account. Many addresses are saved without their last part for privacy, so a bookmark of a video opens the start page of its site.
+
+Reader Mode is gone. Your bookmarks, saved tabs and drafts stay.
 
 ## Download
 
@@ -30,10 +32,10 @@ One file for each system. Check it against the checksum on this page before you 
 
 | Your computer | Download | Size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-windows-x64-setup.exe) | about 444 MB | Open the file. Everything is included, and set-up needs no internet |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-macos-apple-silicon.dmg) | about 138 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-macos-intel.dmg) | about 149 MB | Drag the application to *Applications* |
-| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-linux-x64.AppImage) | about 236 MB | Allow the file to run under *Properties*, then open it |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-windows-x64-setup.exe) | about 444 MB | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-macos-apple-silicon.dmg) | about 138 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-macos-intel.dmg) | about 149 MB | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/QuireHut-linux-x64.AppImage) | about 236 MB | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
@@ -41,7 +43,7 @@ The other files in the list below are for updates and for checking. You don't ne
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.7.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
