@@ -43,8 +43,8 @@ function reportPageError(nav) {
   byId('issueSite').textContent = site;
   issueReason.textContent = message;
   byId('issueStatus').textContent = site ? site + '. ' + message : message;
-  // An older page can still be in view, and its site is not the one to open elsewhere.
-  byId('issueReview').hidden = !!site && new URL(nav.current).hostname !== nav.failed;
+  // An older page can still be in view, and its site is not the one to open elsewhere. An empty pop-up has no site.
+  byId('issueReview').hidden = !/^https?:/.test(nav?.current ?? '') || (!!site && !!nav.older && hostOf(nav.current) !== nav.failed);
   // A page that did not open explains itself. A blocked link waits for a click.
   if (message && nav.failed != null) openIssue();
 }
@@ -74,25 +74,29 @@ byId('issueReview').onclick = () => {
   byId('external').click();
 };
 // One symbol left of the address: secure, not secure, or search while there is no
-// address. A load problem takes its place.
+// address. A load problem takes its place. Only a website has a connection to speak of.
 function showProtocol(url) {
+  const web = /^https?:/.test(url ?? '');
   const http = url?.startsWith('http:') ?? false;
   const info = byId('siteInfo');
   info.classList.toggle('unsafe', http);
   info.querySelector('use').setAttribute('href', http ? '#warning' : '#lock');
   info.title = 'Site information · ' + (http ? 'Not secure' : 'Secure connection');
   info.setAttribute('aria-label', info.title);
-  byId('addressIcon').toggleAttribute('hidden', !!url || !issue.hidden);
-  info.hidden = !url || !issue.hidden;
+  byId('addressIcon').toggleAttribute('hidden', web || !issue.hidden);
+  info.hidden = !web || !issue.hidden;
   const domain = byId('domain');
   domain.replaceChildren();
   address.classList.toggle('committed', !!url);
-  if (url) {
+  if (web) {
     const site = new URL(url);
     domain.append(element('strong', site.host), document.createTextNode(site.pathname === '/' ? '' : site.pathname));
     byId('sitePopup').replaceChildren(element('h2',site.origin), element('p',http ? 'Unencrypted connection.' : 'HTTPS connection.'),
       element('p',byId('permissionsPosture').textContent));
-  } else byId('sitePopup').replaceChildren();
+  } else {
+    domain.append(url ?? '');
+    byId('sitePopup').replaceChildren();
+  }
 }
 byId('siteInfo').onclick = () => popup === byId('sitePopup') ? closePopup() : openPopup(byId('sitePopup'),byId('siteInfo'));
 // Edited words show the search symbol until they are opened or Escape brings the address back.

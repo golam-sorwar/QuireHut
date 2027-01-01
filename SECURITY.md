@@ -150,7 +150,7 @@ Browser opens live websites on Linux and on macOS 14 or later. This is a Preview
 - A page gets a file only through the file window of the system, which names the site.
 - A bad certificate cannot be accepted.
 - A window that a page opens without a click is blocked. One that follows a click becomes a tab with the sign-ins of its opener.
-- Programs for other kinds of addresses, such as mail, start only after the person agrees.
+- Links for another program, such as mail, do not open.
 
 **What stays**
 
@@ -158,7 +158,7 @@ Browser opens live websites on Linux and on macOS 14 or later. This is a Preview
 - Bookmarks, saved tabs and addresses handed to another program use strict cleaning. Queries, fragments, opaque codes and sign-in addresses are left out. It cannot identify every secret. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application.
 - A download is written under an unfinished name, gets its own name without replacing a file, and carries the mark of the system for files from the internet. These checks do not certify the contents as safe.
 
-Typed words are checked before a search. Words that look like a secret ask first, and names and addresses of local devices are never sent. A sign-in handoff must not use a later history entry or an unopened restored address. Changes to theme and search engine in a private tab stay in memory until the last private tab closes.
+Typed words are checked before a search. Words that look like a secret ask first, and addresses of local devices are refused when they are typed alone. Browser does not recognise every name of a device. A sign-in handoff must not use a later history entry or an unopened restored address. Changes to theme and search engine in a private tab stay in memory until the last private tab closes.
 
 Websites see the normal name of the system's web engine and not the name QuireHut, because some sites refuse names they do not know. Browser does not add a name of another product beyond what that engine and system send.
 

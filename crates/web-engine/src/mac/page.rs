@@ -51,12 +51,6 @@ pub(super) struct Ivars {
     pub ready: Cell<bool>,
     /// Waits for the rule list.
     pub held: RefCell<Option<Url>>,
-    /// The document that is shown.
-    address: RefCell<Option<Url>>,
-    /// A document has arrived. A window that opens only for a file never gets one.
-    filled: Cell<bool>,
-    /// Another document is on its way, and WebKit already names that one.
-    pub ahead: Cell<bool>,
     /// Where the page wants to go, until it is there.
     pub aim: RefCell<Option<Url>>,
     /// It did not get there, so Reload means the aim and not the document before it.
@@ -171,7 +165,6 @@ define_class!(
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn started(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.ivars().ahead.set(true);
             self.touch();
         }
 
@@ -203,7 +196,6 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn stopped(&self, _view: &WKWebView) {
-            self.ivars().ahead.set(false);
             self.leave_stopped();
             self.drop_questions();
             self.send(Event::Stopped(self.id()));
@@ -376,9 +368,6 @@ impl Page {
             bounds: Cell::new(seat.bounds),
             ready: Cell::new(false),
             held: RefCell::default(),
-            address: RefCell::default(),
-            filled: Cell::default(),
-            ahead: Cell::new(false),
             aim: RefCell::default(),
             missed: Cell::new(false),
             fresh: Cell::new(seat.opened_by_page),
@@ -535,27 +524,19 @@ impl Page {
         }
     }
 
-    /// While another document is on its way WebKit gives the address of that one. The person must never see it above
-    /// the document that is still there.
+    /// The address of the document that is there. The public one of WebKit already names a document that is only on its
+    /// way, and the person must never see that above another one.
     pub fn shown_address(&self) -> Option<Url> {
-        let this = self.ivars();
-        // SAFETY: Plain values of a view that is alive.
-        unsafe {
-            if this.filled.get() && !(this.ahead.get() && this.view.isLoading()) {
-                this.address.replace(address(this.view.URL()));
-            }
-        }
-        this.address.borrow().clone()
+        let view = &self.ivars().view;
+        // SAFETY: The view is alive, and `support` made sure that the method exists. It gives an address or nothing.
+        address(unsafe { msg_send![&**view, _committedURL] })
     }
 
     fn arrived(&self) {
         let this = self.ivars();
-        this.ahead.set(false);
-        this.filled.set(true);
         this.missed.set(false);
         this.upgrades.set(0);
         this.aim.take();
-        self.shown_address();
         self.drop_questions();
         self.touch();
     }

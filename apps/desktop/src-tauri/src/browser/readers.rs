@@ -304,6 +304,7 @@ impl Readers {
                 "live":live,"muted":muted,
                 "pageTitle":status.as_ref().map(|s| s.title.as_str()).filter(|s| !s.trim().is_empty()),
                 "audible":status.as_ref().is_some_and(|s| s.playing),
+                "failed":status.as_ref().is_some_and(|s| s.failure.is_some()),
                 "downloads":downloads,
                 "current":current,"split":split_member,"private":t.private,"pinned":t.pinned,"profile":profile,
                 "loaded":t.loaded(),"suspended":suspended,"canSuspend":t.can_sleep(self.active, self.split),

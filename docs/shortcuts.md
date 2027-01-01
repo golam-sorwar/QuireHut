@@ -95,14 +95,14 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | --- | --- | --- |
 | Go to the address bar | ⌘L | Ctrl+L |
 | New tab | ⌘T | Ctrl+T |
-| New private tab | ⌘⇧N or ⌘⇧P | Ctrl+Shift+N or Ctrl+Shift+P |
+| New private tab | ⌘⇧N | Ctrl+Shift+N or Ctrl+Shift+P |
 | Close current tab | ⌘W | Ctrl+W |
 | Reopen closed tab | ⌘⇧T | Ctrl+Shift+T |
 | Switch to tab 1–8 / last tab | ⌘1–⌘8 / ⌘9 | Ctrl+1–Ctrl+8 / Ctrl+9 |
 | Next / previous tab | Ctrl+Tab / Ctrl+⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Move focus across tabs | ← / → / Home / End | ← / → / Home / End |
 | Back / forward | The arrows in the toolbar | Alt+← / Alt+→ |
-| Reload page | ⌘R or F5 | Ctrl+R or F5 |
+| Reload page | ⌘R | Ctrl+R or F5 |
 | Reload everything afresh | ⌘⇧R | Ctrl+Shift+R |
 | Find in page (or filter tabs and bookmarks) | ⌘F | Ctrl+F |
 | Next / previous match | ⌘G / ⌘⇧G | Ctrl+G / Ctrl+Shift+G |
@@ -113,7 +113,7 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Open Tabs and resources | ⌘⇧A | Ctrl+Shift+A |
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
-| Move between the toolbar and the page | F6 / ⇧F6 | F6 / Shift+F6 |
+| Move between the toolbar and the page | F6 in the toolbar | F6 / Shift+F6 |
 | Close panel, find bar, or cancel review | Escape | Escape |
 
 ### API Studio {#request-editor}

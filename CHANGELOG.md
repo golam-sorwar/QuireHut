@@ -8,7 +8,7 @@
 - No website can reach your computer or your own network. This was checked on the finished programs for Linux and Mac with a page that tries many ways.
 - Save several files at once to your Downloads folder. A taken name gets a number.
 - Answer questions of a page, allow or refuse your location and notifications for each request, use sign-in windows, print, and choose files for a website. Camera and microphone stay blocked.
-- See at once why a page did not load, with its name and a way to your default browser.
+- See at once why a page did not load, with the name of the site.
 - Send the text of the page you see to Markdown Studio. Nothing is loaded again for it.
 - Browser asks before it closes a page with unsaved changes or a running download, also when you quit QuireHut.
 - More shortcuts in Browser, which also work while a website has the keyboard. On a Mac, bookmarks and history moved from ⌘H to ⌘Y, and ⌘H hides the window again.

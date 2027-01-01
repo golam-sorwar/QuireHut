@@ -56,14 +56,12 @@ pub(super) enum Movement {
 }
 
 pub(super) struct Project {
-    start: Url,
+    /// The site where a tab began. A pop-up has none: any page that knows it can fill it while it is empty.
+    start: Option<Url>,
     session: Box<dyn NativeSession>,
     last_site: std::cell::RefCell<Option<Url>>,
     /// Where a tab goes that has not shown a page yet. It may never arrive.
     asked: std::cell::RefCell<Option<Url>>,
-    /// A pop-up starts without a page and keeps the last site of its opener until it has one.
-    #[cfg(feature = "project-preview")]
-    arrived: std::cell::Cell<bool>,
     #[cfg(feature = "project-preview")]
     profile: Option<Shared>,
 }
@@ -239,20 +237,26 @@ fn route(start: &Url, current: &Url) -> Option<Url> {
 
 impl Project {
     pub fn duplicate_url(&self) -> Option<Url> {
-        route(&self.start, &self.status().url?)
+        route(self.start.as_ref()?, &self.status().url?)
     }
 
     pub fn browse(&self, url: &Url) -> bool {
         let goes = self.live() && self.session.navigate(url);
-        if goes {
+        // The page that opened a pop-up could stop this and stay there under the name of the new site.
+        if goes && self.start.is_some() {
             self.asked.replace(Some(url.clone()));
         }
         goes
     }
 
-    /// The website in view, or the one that was asked for while there is none.
+    /// The website in view, or the one that was asked for while there never was one.
     pub fn url(&self) -> Option<Url> {
-        self.status().url.or_else(|| self.asked.borrow().clone())
+        let waiting = || self.asked.borrow().clone().filter(|_| !self.arrived());
+        self.status().url.or_else(waiting)
+    }
+
+    pub fn arrived(&self) -> bool {
+        self.session.arrived()
     }
 
     pub fn supported(url: &Url) -> bool {
@@ -299,9 +303,9 @@ impl Project {
 
     #[cfg(feature = "project-preview")]
     pub fn changed(&self, status: &Status) -> bool {
-        // Same-document navigation can leave a sign-in route without another load.
-        self.arrived.set(self.arrived.get() || status.url.is_some());
-        if self.live() && self.arrived.get() {
+        // Same-document navigation can leave a sign-in route without another load. A pop-up keeps the last site of its
+        // opener until it has a page.
+        if self.live() && self.arrived() {
             remember_site(&mut self.last_site.borrow_mut(), status);
         }
         self.session.changed()
@@ -351,8 +355,11 @@ impl Project {
         self.session.muted()
     }
 
+    /// The name of the site in view. A page without an address never gets the name of another one.
     pub fn origin(&self) -> String {
-        self.session.origin()
+        let began = || self.start.clone().filter(|_| !self.arrived());
+        let url = self.url().or_else(began);
+        url.map_or_else(|| "about:blank".into(), |url| url.origin().ascii_serialization())
     }
 
     /// The session that other private tabs can join.
@@ -385,12 +392,10 @@ impl Project {
     #[cfg(feature = "project-preview")]
     pub fn adopt(&self, view: u64) -> Option<Self> {
         Some(Self {
-            start: self.start.clone(),
+            start: None,
             session: backend::active().adopt(view)?,
             last_site: self.last_site.clone(),
             asked: Default::default(),
-            #[cfg(feature = "project-preview")]
-            arrived: Default::default(),
             profile: self.profile.clone(),
         })
     }
@@ -443,12 +448,10 @@ impl Project {
         };
         let session = backend::active().open(host, spec, proxy)?;
         Ok(Self {
-            start: url.join("/")?,
+            start: Some(url.join("/")?),
             session,
             last_site: Default::default(),
             asked: Some(url.clone()).into(),
-            #[cfg(feature = "project-preview")]
-            arrived: Default::default(),
             #[cfg(feature = "project-preview")]
             profile,
         })
@@ -458,12 +461,10 @@ impl Project {
     #[cfg(test)]
     pub fn made_up(url: Url) -> Self {
         let project = Self {
-            start: url.clone(),
+            start: Some(url.clone()),
             session: Box::new(fake::Page(std::cell::RefCell::new(url.clone()))),
             last_site: Default::default(),
             asked: Default::default(),
-            #[cfg(feature = "project-preview")]
-            arrived: Default::default(),
             #[cfg(feature = "project-preview")]
             profile: None,
         };
@@ -511,12 +512,12 @@ mod fake {
         }
         fn status(&self) -> Status {
             Status {
-                url: Some(self.0.borrow().clone()),
+                url: Some(self.0.borrow().clone()).filter(Url::has_host),
                 ..Status::default()
             }
         }
-        fn origin(&self) -> String {
-            self.0.borrow().origin().ascii_serialization()
+        fn arrived(&self) -> bool {
+            true
         }
         fn navigate(&self, url: &Url) -> bool {
             self.0.replace(url.clone());
@@ -747,6 +748,25 @@ mod route_tests {
             assert_eq!(handoff(&callback, tab).as_ref().map(Url::as_str), expected, "{input}");
             assert_eq!(last.as_ref().map(Url::as_str), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn a_page_without_an_address_gets_no_name_of_another_site() {
+        let typed = Url::parse("https://bank.example.org/account").unwrap();
+        let project = Project::made_up(typed.clone());
+        project.asked.replace(Some(typed.clone()));
+        assert_eq!(project.url(), Some(typed.clone()));
+        project.visit(&Url::parse("about:blank").unwrap());
+        assert_eq!(project.url(), None);
+        assert_eq!(project.origin(), "about:blank");
+
+        // Whoever opened a pop-up could stay in it under the name of the address that was typed there.
+        let popup = Project {
+            start: None,
+            ..Project::made_up(typed.clone())
+        };
+        assert!(popup.browse(&typed));
+        assert_eq!(*popup.asked.borrow(), None);
     }
 
     #[test]

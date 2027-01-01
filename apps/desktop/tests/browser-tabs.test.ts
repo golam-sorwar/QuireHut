@@ -941,7 +941,7 @@ describe('Browser tabs and library', () => {
     const { dom, reader, nav, render, el, address } = setup();
     render({ readers: [{ ...reader, live: true }] });
     address.focus();
-    const failed = { ...nav, message: 'No site has this name.', failed: 'missing.example' };
+    const failed = { ...nav, message: 'No site has this name.', failed: 'missing.example', older: true };
     dom.updatePage({ id: '47', nav: failed, saved: false });
     expect(el('#issueBar').hidden).toBe(false);
     expect(el('#issueBar').textContent).toContain('missing.example didn’t open');
@@ -953,6 +953,18 @@ describe('Browser tabs and library', () => {
       saved: false,
     });
     expect(el('#issueReview').hidden).toBe(false);
+    dom.updatePage({ id: '47', nav: { ...failed, older: false }, saved: false });
+    expect(el('#issueReview').hidden).toBe(false);
+  });
+
+  it('shows no secure connection for a page without an address', () => {
+    const { dom, reader, nav, render, el, address } = setup();
+    render({ readers: [{ ...reader, live: true }] });
+    expect(el('#siteInfo').hidden).toBe(false);
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'about:blank' }, saved: false });
+    expect(el('#siteInfo').hidden).toBe(true);
+    expect(el('#domain').textContent).toBe('about:blank');
+    expect(address.value).toBe('about:blank');
   });
 
   it('retires failure details when navigating, switching tabs or entering another tool', () => {

@@ -926,9 +926,9 @@ Nobody has tried signing in to a Google account yet. Google may refuse it. Use y
 
 ### Profiles and private tabs
 
-A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. To keep work apart, choose **More → Add profile…** and give it a name. Choose the profile button in the toolbar to open a tab in another profile.
+A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. The round button with a letter, beside **More**, shows the profile. To keep work apart, choose it, then **Add profile…**, and give the profile a name. Choose the button again to open a tab in another profile.
 
-To sign out everywhere in a profile, choose it there and then **Erase**. This removes its cookies and site data. Its open tabs go to sleep first, and text you typed on those pages is lost. Bookmarks, history and downloaded files stay.
+To sign out everywhere in a profile, choose the same button and then the bin beside the profile. This removes its cookies and site data. Its open tabs go to sleep first, and text you typed on those pages is lost. Bookmarks, history and downloaded files stay.
 
 Choose **More → New private tab** for a tab that leaves no cookies, history or bookmarks. Private tabs share one temporary session, which ends when you close the last one. Files you download stay. The site and your network can still see your visit. Writing Assistant is not available there.
 
@@ -964,11 +964,11 @@ If Browser says the saved tabs changed elsewhere, copy any new addresses you nee
 
 ### When a page doesn’t load
 
-A bar under the address says what went wrong, such as a typing mistake in the name, no connection or a certificate that is not valid. Browser never opens a page with a bad certificate. Choose **Open in default browser…** there, or press Escape to close the bar.
+A bar under the address says what went wrong, such as a typing mistake in the name, no connection or a certificate that is not valid. Browser never opens a page with a bad certificate. If nothing else was open in the tab, choose **Open in default browser…** there. Otherwise the page before stays in view, and **Open in default browser…** under **More** is for that page. Press Escape to close the bar.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other page, click that page or choose its tab. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
 
 ### Darken a page
 

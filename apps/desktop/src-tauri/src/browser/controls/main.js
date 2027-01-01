@@ -186,7 +186,7 @@ function render(next, failed) {
   }
   reportChrome();
 }
-window.updatePage = ({id, nav, saved, sitePrefs, title, audible, studioSource, studioState}) => {
+window.updatePage = ({id, nav, saved, sitePrefs, title, audible, failed, studioSource, studioState}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) {
@@ -213,7 +213,7 @@ window.updatePage = ({id, nav, saved, sitePrefs, title, audible, studioSource, s
   reportPageError(page.local ? null : nav);
   reportChrome();
   const url = nav.current || '';
-  window.updateTab({id:page.id, origin:url && new URL(url).origin, title, audible});
+  window.updateTab({id:page.id, origin:/^https?:/.test(url) ? new URL(url).origin : url, title, audible, failed});
   address.title = url;
   if (document.activeElement !== address) address.value = url;
   showProtocol(url);

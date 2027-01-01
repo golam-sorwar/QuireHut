@@ -279,7 +279,8 @@ pub trait NativeSessionBackend {
 pub trait NativeSession {
     fn mode(&self) -> SessionMode;
     fn status(&self) -> Status;
-    fn origin(&self) -> String;
+    /// Whether a website was ever in view here. From then on, a page without an address has none.
+    fn arrived(&self) -> bool;
     fn navigate(&self, url: &Url) -> bool;
     fn move_history(&self, step: Movement);
     fn show(&self, visible: bool);
