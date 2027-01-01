@@ -1,9 +1,10 @@
-//! Per-site Browser preferences (remembered external-browser hosts and opt-in
-//! Darken page hosts) plus known system-browser-only host detection.
+//! Per-site Browser preferences (remembered external-browser hosts, opt-in
+//! Darken page hosts and zoom) plus known system-browser-only host detection.
 //! Stored atomically with symlink/reparse-point refusal.
 use super::library;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tauri::Url;
 
@@ -20,6 +21,9 @@ const CHANGED: &str = "Site preferences changed elsewhere. Reopen Browser before
 struct StoredPrefs {
     always_external: Vec<String>,
     darkened: Vec<String>,
+    /// Percent, only for sites that are not shown at 100. Left out when empty, so an older version can read the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    zoom: BTreeMap<String, i32>,
 }
 
 /// A site that has just refused a sign-in says so in its own address. Every other site is simply tried.
@@ -64,6 +68,15 @@ pub(super) fn valid_host(host: &str) -> bool {
         })
 }
 
+/// Whether the name of this site may be written down.
+fn can_remember(host: &str) -> bool {
+    valid_host(host)
+        && Url::parse(&format!("https://{host}/"))
+            .ok()
+            .and_then(|url| library::clean(&url))
+            .is_some()
+}
+
 #[derive(Default)]
 pub(super) struct SitePrefs {
     root: Option<PathBuf>,
@@ -103,6 +116,10 @@ impl SitePrefs {
                     return None;
                 }
             }
+        }
+        let level = |(host, percent): (&String, &i32)| valid_host(host) && (50..=300).contains(percent);
+        if stored.zoom.len() > MAX_HOSTS || !stored.zoom.iter().all(level) {
+            return None;
         }
         Some(Self {
             root: Some(dir),
@@ -155,12 +172,7 @@ impl SitePrefs {
             return Err(UNAVAILABLE);
         }
         // An older choice must remain removable even if its host can no longer be saved.
-        if enabled
-            && Url::parse(&format!("https://{host}/"))
-                .ok()
-                .and_then(|url| library::clean(&url))
-                .is_none()
-        {
+        if enabled && !can_remember(&host) {
             return Err("Browser cannot remember preferences for this site.");
         }
         hosts.retain(|h| h != &host);
@@ -185,8 +197,32 @@ impl SitePrefs {
         self.change(|next| Self::set(&mut next.darkened, &host, enabled))
     }
 
+    /// The zoom of a site in percent.
+    pub(super) fn zoom(&self, host: &str) -> i32 {
+        self.stored.zoom.get(host).copied().unwrap_or(100)
+    }
+
+    #[cfg(any(test, feature = "project-preview"))]
+    /// A site whose name may not be kept is zoomed in its tab only, which needs no message.
+    pub(super) fn set_zoom(&mut self, host: &str, percent: i32) -> Result<(), &'static str> {
+        if !can_remember(host) {
+            return Ok(());
+        }
+        self.change(|next| {
+            next.zoom.remove(host);
+            if percent != 100 {
+                if next.zoom.len() >= MAX_HOSTS {
+                    return Err(UNAVAILABLE);
+                }
+                next.zoom.insert(host.to_owned(), percent);
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn clear_host(&mut self, host: &str) -> Result<(), &'static str> {
         self.change(|next| {
+            next.zoom.remove(&host.trim().to_ascii_lowercase());
             Self::set(&mut next.always_external, host, false)?;
             Self::set(&mut next.darkened, host, false)
         })
@@ -207,6 +243,7 @@ impl SitePrefs {
         for h in &self.stored.darkened {
             hosts.insert(h.as_str());
         }
+        hosts.extend(self.stored.zoom.keys().map(String::as_str));
         hosts
             .into_iter()
             .map(|h| {
@@ -214,6 +251,7 @@ impl SitePrefs {
                     "host": h,
                     "alwaysExternal": self.stored.always_external.iter().any(|x| x == h),
                     "darkened": self.stored.darkened.iter().any(|x| x == h),
+                    "zoom": self.zoom(h),
                 })
             })
             .collect()
@@ -345,6 +383,23 @@ mod tests {
         prefs.clear_host("123456.example.org").unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved, json!({"alwaysExternal": [], "darkened": ["example.org"]}));
+    }
+
+    #[test]
+    fn a_site_keeps_its_zoom_until_it_is_reset() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        prefs.set_zoom("news.example.org", 130).unwrap();
+        prefs.set_zoom("token.example.org", 150).unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        assert_eq!(prefs.zoom("news.example.org"), 130);
+        assert_eq!(prefs.zoom("example.org"), 100);
+        assert_eq!(prefs.zoom("token.example.org"), 100);
+        prefs.set_zoom("news.example.org", 100).unwrap();
+        // The file is again one that an older version can read.
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved, json!({"alwaysExternal": [], "darkened": []}));
     }
 
     #[test]
