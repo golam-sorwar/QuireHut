@@ -269,6 +269,7 @@ impl Page {
         // SAFETY: A plain value of an object that is alive.
         let url = address(unsafe { action.request() }.URL());
         let click = by_click(action);
+        let empty = !url.as_ref().is_some_and(|url| matches!(url.scheme(), "https" | "http"));
         if let Some(url) = url {
             if decide(
                 &url,
@@ -291,7 +292,7 @@ impl Page {
             return None;
         }
         let view = Retained::into_super(page.ivars().view.clone());
-        self.hand_over(page, click, new_tab(action).unwrap_or(false));
+        self.hand_over(page, click, new_tab(action).unwrap_or(false), empty);
         Some(view)
     }
 
@@ -302,7 +303,7 @@ impl Page {
             // A pop-up shares the sheet of this page through its controller; a new tab has a controller of its own.
             page.darken(&self.darkened());
             page.load(url);
-            self.hand_over(page, by_click, background);
+            self.hand_over(page, by_click, background, false);
         }
     }
 
@@ -324,7 +325,7 @@ impl Page {
         Some(Page::new(&this.shared, config, seat))
     }
 
-    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool) {
+    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool, empty: bool) {
         let view = page.id();
         self.ivars().shared.wait_for_adoption(page);
         self.send(Event::Popup {
@@ -332,6 +333,7 @@ impl Page {
             view,
             by_click,
             background,
+            empty,
         });
     }
 }

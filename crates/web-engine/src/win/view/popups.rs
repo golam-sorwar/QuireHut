@@ -38,6 +38,7 @@ impl View {
             ),
             Err(_) => Verdict::Refuse(Failure::Unsupported),
         };
+        let empty = !url.as_ref().is_ok_and(|url| matches!(url.scheme(), "https" | "http"));
         let shared = self.shared.upgrade();
         let blocked = match (&verdict, &shared) {
             // `Secure` is upgraded by the pop-up itself when its first address starts.
@@ -62,6 +63,7 @@ impl View {
                 view: self.id,
                 by_click: false,
                 background: false,
+                empty,
             });
             // SAFETY: a COM call on the UI thread on arguments of this event.
             return unsafe { args.SetHandled(true) };
@@ -109,6 +111,7 @@ impl View {
                             view: id,
                             by_click,
                             background: false,
+                            empty,
                         });
                         let weak_shared = Rc::downgrade(&shared);
                         later(Duration::from_secs(5), move || {

@@ -288,6 +288,8 @@ impl Navigation {
             self.review(Intent::Open(url), tabs.readers.active());
             if let Some(review) = &mut self.pending {
                 review.remembered = true;
+                // Whoever gets here has already agreed to send these words.
+                review.sensitive_search = false;
             }
             tabs.show_controls();
             return false;
@@ -310,6 +312,11 @@ impl Navigation {
             }
             Err(_) => {
                 self.message = "Websites can’t open here because the system web engine or its protection is missing.";
+                // The profile says what is wrong with it. The words of an engine are not for people.
+                #[cfg(feature = "project-preview")]
+                if let Err(problem) = host.join(tabs.membership()) {
+                    self.message = problem;
+                }
                 tabs.show_controls();
                 false
             }

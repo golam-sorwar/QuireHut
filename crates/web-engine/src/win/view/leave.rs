@@ -40,7 +40,7 @@ impl WinView {
             _ if view.closed.get() || view.ended.get() => return Closing::Free,
             Leave::Idle | Leave::Done => {}
             Leave::Prompted(_) => return Closing::Prompted,
-            Leave::Asked(since) if since.elapsed() >= SILENT_AFTER => return Closing::Free,
+            Leave::Asked(since) if since.elapsed() >= SILENT_AFTER => return Closing::Silent,
             Leave::Asked(_) | Leave::Agreed => return Closing::Asked,
         }
         let Some(core) = view.core() else { return Closing::Free };

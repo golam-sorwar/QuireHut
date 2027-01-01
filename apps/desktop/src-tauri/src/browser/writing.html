@@ -471,10 +471,11 @@
         'Any unsaved changes, temporary sign-ins and drafts will be lost. Keep Browser open to save your work.' :
         'Your temporary sign-in and any unsaved changes in this tab will be lost.';
     }
-    if (mode === 'sites' || mode === 'reload-site') {
-      get('closeDraftTitle').textContent = reload ? 'Reload this page?' : 'A page does not answer. Close Browser?';
+    if (mode === 'site' || mode === 'sites' || mode === 'reload-site') {
+      get('closeDraftTitle').textContent = reload ? 'Reload this page?' :
+        mode === 'site' ? 'This page does not answer. Close the tab?' : 'A page does not answer. Close Browser?';
       get('closeDraftMessage').textContent = reload ? 'Reloading may discard unsaved changes. Save your work first.' :
-        'It may hold unsaved work, which is lost when you close. Copy any drafts first.';
+        'It may hold unsaved work, which is lost when you close.' + (mode === 'site' ? '' : ' Copy any drafts first.');
     }
     const downloading = mode === 'download' || mode === 'downloads';
     if (downloading) {

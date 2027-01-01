@@ -96,6 +96,10 @@ pub(super) fn source(view: &WebView, done: Box<dyn FnOnce(Option<String>)>) {
         done(text.filter(|text| !text.is_empty()));
     });
 }
+/// Runs when the page has handled everything that was sent to it before, or is gone.
+pub(super) fn after_all(view: &WebView, run: impl FnOnce() + 'static) {
+    view.evaluate_javascript("0", Some(WORLD), None, None::<&gio::Cancellable>, move |_| run());
+}
 pub(super) fn finish(view: &WebView, serial: u64, text: Option<String>, tx: EventLoopProxy<Action>) {
     let manager = view.user_content_manager();
     let applying = text.is_some();

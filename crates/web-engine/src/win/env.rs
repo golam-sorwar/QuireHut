@@ -41,6 +41,9 @@ enum State {
     Closing(ICoreWebView2Environment),
 }
 
+/// How long the engine's process may take to end after the last view.
+const CLOSE_WITHIN: Duration = Duration::from_secs(10);
+
 fn live(view: &Weak<View>) -> bool {
     view.upgrade().is_some_and(|view| !view.closed.get())
 }
@@ -166,7 +169,7 @@ pub(super) fn join(shared: &Shared, view: &Rc<View>) -> Option<ICoreWebView2Envi
 }
 
 /// A view closed. After the last one the environment waits for the engine's process to end.
-pub(super) fn leave(shared: &Shared, view: &View) {
+pub(super) fn leave(shared: &Rc<Shared>, view: &View) {
     let mut envs = shared.envs.borrow_mut();
     let Some(env) = envs.get_mut(&view.profile) else { return };
     let this = |other: &Weak<View>| std::ptr::eq(other.as_ptr(), view);
@@ -178,6 +181,16 @@ pub(super) fn leave(shared: &Shared, view: &View) {
     if env.views.is_empty() {
         if let State::Ready(ready) = &env.state {
             env.state = State::Closing(ready.clone());
+            // Without a controller the engine never had a process, and then nothing says that it ended.
+            let (weak, profile, generation) = (Rc::downgrade(shared), view.profile, env.generation);
+            later(CLOSE_WITHIN, move || {
+                let Some(shared) = weak.upgrade() else { return };
+                let waits = |env: &Env| env.generation == generation && matches!(env.state, State::Closing(_));
+                let still = shared.envs.borrow().get(&profile).is_some_and(waits);
+                if still {
+                    exited(&shared, profile, generation);
+                }
+            });
         }
     }
 }

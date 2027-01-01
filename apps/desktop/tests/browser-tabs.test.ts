@@ -1740,7 +1740,8 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#reviewSummary').textContent).toContain('search engine');
     expect(dom.document.activeElement).toBe(el('#cancelReview'));
     expect(el('#cancelReview').textContent).toBe("Don't send");
-    expect(el('#search-review').textContent).toBe('Review search');
+    expect(el('#search-review').textContent).toBe('Search anyway');
+    expect(el('#reviewSummary').textContent).not.toContain('without sending');
     for (const id of ['local', 'outside']) {
       expect(el('#' + id).hidden).toBe(true);
       click('#' + id);

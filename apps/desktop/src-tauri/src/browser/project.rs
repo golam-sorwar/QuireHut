@@ -262,6 +262,11 @@ impl Project {
     }
 
     #[cfg(feature = "project-preview")]
+    pub fn stop_downloads(&self) {
+        self.session.stop_downloads();
+    }
+
+    #[cfg(feature = "project-preview")]
     pub fn change_download(&self, id: u64, step: super::download_item::Step) {
         self.session.change_download(id, step);
     }
@@ -365,7 +370,7 @@ impl Project {
         Some(Self {
             start: self.start.clone(),
             session: backend::active().adopt(view)?,
-            last_site: Default::default(),
+            last_site: self.last_site.clone(),
             profile: self.profile.clone(),
         })
     }
@@ -517,6 +522,8 @@ mod fake {
         fn quiet(&self) {}
         #[cfg(feature = "project-preview")]
         fn change_download(&self, _id: u64, _step: crate::browser::download_item::Step) {}
+        #[cfg(feature = "project-preview")]
+        fn stop_downloads(&self) {}
         #[cfg(feature = "project-preview")]
         fn acknowledge_download(&self) {}
         #[cfg(feature = "project-preview")]

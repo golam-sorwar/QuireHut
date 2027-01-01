@@ -140,12 +140,14 @@ pub const SILENT_AFTER: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closing {
-    /// Nothing to wait for: the caller closes the view. Also a page that was asked before and stays silent.
+    /// Nothing to wait for: the caller closes the view.
     Free,
     /// The page was asked, now or a moment ago.
     Asked,
     /// The person sees the question of the page. Only their answer counts.
     Prompted,
+    /// The page was asked before and does not answer. It may hold unsaved work, so the person decides.
+    Silent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +190,8 @@ pub enum Event {
         view: ViewId,
         by_click: bool,
         background: bool,
+        /// It has no address of a website: the page that opened it fills it.
+        empty: bool,
     },
     Question {
         view: ViewId,

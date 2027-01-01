@@ -426,7 +426,9 @@ impl Session {
                 return None;
             }
             let id = NEXT.replace(NEXT.get() + 1);
-            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files.as_ref()).ok()?;
+            // A window without an address is filled by the page, so it is more than the way to a file.
+            let files = files.as_ref().filter(|_| wanted.starts_with("http"));
+            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files).ok()?;
             let widget = session.view.clone().upcast();
             WAITING.set(Some(session));
             let _ = opener.channel.send_event(Action::Engine(Event::Popup {
@@ -434,6 +436,7 @@ impl Session {
                 view: ViewId(id),
                 by_click: true,
                 background: false,
+                empty: !wanted.starts_with("http"),
             }));
             gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
                 if let Some(other) = WAITING.take().filter(|s| s.id != id) {
@@ -539,7 +542,9 @@ impl Session {
         );
         let outdated = guard.clone();
         view.connect_close(move |_| {
-            if !outdated.outdated() {
+            // WebKit gives a page 50 ms to object and then says that it closed, also when the page was only busy.
+            // So nobody listens while the page is asked, and `answered` decides.
+            if outdated.closing.get().is_none() && !outdated.outdated() {
                 close();
             }
         });
@@ -899,6 +904,11 @@ impl NativeSession for Session {
             Step::Show => downloads.reveal(id),
         }
     }
+    fn stop_downloads(&self) {
+        if let Some(downloads) = &self.downloads {
+            downloads.cancel_all();
+        }
+    }
     fn acknowledge_download(&self) {
         if let Some(downloads) = &self.downloads {
             downloads.acknowledge();
@@ -934,10 +944,17 @@ impl NativeSession for Session {
             return if since.elapsed() < SILENT_AFTER {
                 Closing::Asked
             } else {
-                Closing::Free
+                Closing::Silent
             };
         }
         self.view.try_close();
+        // The page handles this after the request, so an answer means that it had nothing to ask.
+        let (guard, now) = (Rc::downgrade(&self.guard), self.guard.closing.get());
+        crate::browser::selection::after_all(&self.view, move || {
+            if let Some(guard) = guard.upgrade() {
+                guard.answered(now);
+            }
+        });
         Closing::Asked
     }
     fn stay(&self) {

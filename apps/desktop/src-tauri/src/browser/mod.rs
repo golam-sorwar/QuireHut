@@ -152,6 +152,12 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut pending: Option<Action> = None;
     #[cfg(feature = "project-preview")]
     let mut quitting: Option<quit::Round> = None;
+    // The last question of a page whether it may be left, by tab and number.
+    #[cfg(feature = "project-preview")]
+    let mut parting: Option<(u64, u64)> = None;
+    // The open question is about a tab whose page does not answer.
+    #[cfg(feature = "project-preview")]
+    let mut given_up = false;
     let proxy = events.create_proxy();
     let live_problem = project::Project::live_problem();
     let mut nav = Navigation::new(live_problem.is_none());
@@ -423,6 +429,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     Question::Confirm(text) => ("confirm", text, String::new()),
                     Question::Prompt { message, default } => ("prompt", message, default),
                     Question::LeavePage => {
+                        parting = Some((view.0, id));
                         if let Some(round) = &mut quitting { round.shown(view.0); }
                         ("leave", String::new(), String::new())
                     }
@@ -443,7 +450,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Answer(id, question, answer)) => {
-                if matches!(answer, web_engine::Answer::No) && quitting.as_ref().is_some_and(|round| round.asks(id)) {
+                let stays = matches!(answer, web_engine::Answer::No) && parting == Some((id, question));
+                if stays && quitting.as_ref().is_some_and(|round| round.asks(id)) {
                     quitting = None;
                     stay(&mut tabs, &mut owner_close);
                 }
@@ -566,6 +574,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if let Some(id) = owner_close.take() { close_reply(id, "stay"); }
                 pending = None;
                 tabs.dialog = false;
+                // A page that already agreed to close is asked again the next time.
+                #[cfg(feature = "project-preview")]
+                tabs.stay();
                 let _ = host.layout(&toolbar, &tabs);
                 // A Studio reply may have settled while the question was in front.
                 Action::ResourceTick
@@ -590,6 +601,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 *flow = ControlFlow::Exit;
                 return;
+            }
+            // Giving up a download does not give up what the person typed into the page.
+            #[cfg(feature = "project-preview")]
+            if let Some(project) = tabs.closes(&confirmed).filter(|_| !given_up) {
+                project.stop_downloads();
+                // The page comes back into view, because it may ask something now.
+                let _ = host.layout(&toolbar, &tabs);
+                match project.close() {
+                    web_engine::Closing::Free => {}
+                    web_engine::Closing::Silent => {
+                        let _ = proxy.send_event(confirmed);
+                        return;
+                    }
+                    _ => return,
+                }
             }
             confirmed
         } else {
@@ -625,7 +651,18 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     }
                 }
             }
-            if let Some(mode) = tabs.prompt(&action) {
+            let mode = tabs.prompt(&action);
+            #[cfg(feature = "project-preview")]
+            let mode = match tabs.closes(&action).filter(|_| mode.is_none()).map(project::Project::close) {
+                None | Some(web_engine::Closing::Free) => mode,
+                Some(web_engine::Closing::Silent) => Some("site"),
+                Some(_) => return,
+            };
+            if let Some(mode) = mode {
+                #[cfg(feature = "project-preview")]
+                {
+                    given_up = mode == "site";
+                }
                 let session = match &action {
                     Action::Reader(readers::Command::Tab("reset-tab", id)) => {
                         let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == *id) else { return };
@@ -661,13 +698,6 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             action
         };
-        #[cfg(feature = "project-preview")]
-        if let Action::Reader(readers::Command::Tab("close-tab", id)) = &action {
-            let tab = tabs.readers.slots.iter().find(|t| t.id == *id);
-            if tab.and_then(|t| t.project.as_ref()).is_some_and(|p| p.close() != web_engine::Closing::Free) {
-                return;
-            }
-        }
         #[cfg(feature = "project-preview")]
         if matches!(&action, Action::Navigate(Request::Link(..))) && editor.target.is_some() {
             return;

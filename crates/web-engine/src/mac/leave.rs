@@ -22,6 +22,8 @@ pub(super) enum Leave {
     Idle,
     /// WebKit asks the page since then.
     Asked(Instant),
+    /// The person stayed before the page answered. WebKit may still close it, and that no longer counts.
+    Kept,
     /// The page asks the person this question.
     Prompted(u64),
     /// The person agreed. `Close` follows, from WebKit or from here.
@@ -36,9 +38,9 @@ impl Page {
         let this = self.ivars();
         match this.leave.get() {
             _ if self.closed() => return Closing::Free,
-            Leave::Idle | Leave::Done => {}
+            Leave::Idle | Leave::Kept | Leave::Done => {}
             Leave::Prompted(_) => return Closing::Prompted,
-            Leave::Asked(since) if since.elapsed() >= SILENT_AFTER => return Closing::Free,
+            Leave::Asked(since) if since.elapsed() >= SILENT_AFTER => return Closing::Silent,
             Leave::Asked(_) | Leave::Agreed => return Closing::Asked,
         }
         let view = &this.view;
@@ -51,14 +53,22 @@ impl Page {
         if now {
             return Closing::Free;
         }
-        this.leave.set(Leave::Asked(Instant::now()));
+        let asked = Leave::Asked(Instant::now());
+        this.leave.set(asked);
+        // The page handles this after the request, so an answer means that it had nothing to ask.
+        let page = objc2::rc::Weak::new(self);
+        self.after_all(move || {
+            if let Some(page) = page.load().filter(|page| page.ivars().leave.get() == asked) {
+                page.leave_now();
+            }
+        });
         Closing::Asked
     }
 
     /// `closes_itself` then takes no notice of a late answer.
     pub(super) fn keep(&self) {
         if let Leave::Asked(_) = self.ivars().leave.get() {
-            self.ivars().leave.set(Leave::Idle);
+            self.ivars().leave.set(Leave::Kept);
         }
     }
 
@@ -101,7 +111,10 @@ impl Page {
     /// its to close, unless it was asked.
     pub(super) fn closes_itself(&self) {
         match self.ivars().leave.get() {
-            Leave::Asked(_) | Leave::Prompted(_) | Leave::Agreed => self.leave_now(),
+            // WebKit gives a page 50 ms to object and then says that it closed, also when the page was only busy.
+            Leave::Asked(_) => {}
+            Leave::Prompted(_) | Leave::Agreed => self.leave_now(),
+            Leave::Kept => self.ivars().leave.set(Leave::Idle),
             // Also a pop-up that the Browser kept after an earlier `Close`.
             Leave::Idle | Leave::Done if self.ivars().opened_by_page => {
                 self.ivars().leave.set(Leave::Idle);

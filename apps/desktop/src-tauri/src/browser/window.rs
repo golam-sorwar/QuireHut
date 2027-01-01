@@ -262,14 +262,14 @@ impl Host {
 
     /// The session that a website needs. Tabs of one profile, and all private tabs, share it.
     #[cfg(feature = "project-preview")]
-    pub fn join(&self, member: Membership) -> Result<Shared> {
+    pub fn join(&self, member: Membership) -> std::result::Result<Shared, &'static str> {
         let mut members = self.members.borrow_mut();
         match member {
             Membership::Private(Some(session)) => Ok(session),
-            Membership::Private(None) => Ok(members.enter_private()?),
+            Membership::Private(None) => members.enter_private(),
             Membership::Kept(id) => match id.or(members.list().first().map(|entry| entry.id)) {
-                Some(id) => Ok(members.enter(web_engine::Profile::Kept(id))?),
-                None => Err(members.problem().unwrap_or_default().into()),
+                Some(id) => members.enter(web_engine::Profile::Kept(id)),
+                None => Err(members.problem().unwrap_or_default()),
             },
         }
     }
