@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { detach, diskImage } from '../../scripts/package.mjs';
+import { appImageRuntime, detach, diskImage, standardInstaller } from '../../scripts/package.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -33,13 +33,33 @@ test('standard Windows installer checks WebView2 offline without downloading and
   assert.match(common, /NSIS_HOOK_POSTUNINSTALL/);
 });
 
-test('packaging and collection scripts produce both Windows installers with stable names', () => {
+test('packaging and collection scripts produce both Windows installers with stable names', (t) => {
   const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
   const collect = readFileSync(join(root, 'scripts/collect.mjs'), 'utf8');
   assert.match(pkg, /webviewInstallMode:\s*\{\s*type:\s*'skip'\s*\}/);
   assert.match(pkg, /installer-standard\.nsh/);
   assert.match(collect, /nsis:\s*'-setup\.exe'/);
   assert.match(collect, /'nsis-standard':\s*'-standard-setup\.exe'/);
+  const dir = mkdtempSync(join(tmpdir(), 'qh-nsis-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const full = join(dir, 'nsis', 'app-setup.exe');
+  mkdirSync(dirname(full));
+  writeFileSync(full, 'offline');
+  const build = () => {
+    assert.equal(existsSync(full), false);
+    writeFileSync(full, 'standard');
+  };
+  standardInstaller(dir, build);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.equal(readFileSync(join(dir, 'nsis-standard', 'app-standard-setup.exe'), 'utf8'), 'standard');
+  assert.throws(() => standardInstaller(dir, () => {
+    build();
+    throw new Error('incomplete');
+  }), /incomplete/);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.throws(() => standardInstaller(dir, () => {}), /Expected one standard/);
+  assert.equal(readFileSync(full, 'utf8'), 'offline');
+  assert.deepEqual(readdirSync(dir).sort(), ['nsis', 'nsis-standard']);
 });
 
 test('the Windows trial checks the standard upgrade before installing the full edition', () => {
@@ -90,6 +110,25 @@ test('updater manifest uses the standard Windows installer and verifies signed v
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a smaller AppImage keeps the exact runtime and refuses an invalid filesystem offset', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'qh-appimage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [image, body, result] = ['image', 'body', 'result'].map((name) => join(dir, name));
+  const runtime = Buffer.from('ELF\0hsqs\xff', 'latin1');
+  const original = Buffer.from('hsqs larger filesystem');
+  writeFileSync(image, Buffer.concat([runtime, original]));
+  for (const offset of [-1, 0, 1, 2.5, 800]) await assert.rejects(appImageRuntime(image, offset), /Cannot locate/);
+  const assemble = await appImageRuntime(image, runtime.length);
+  writeFileSync(body, original);
+  assert.equal(await assemble(body, result), false);
+  assert.equal(existsSync(result), false);
+  const smaller = Buffer.from('hsqs\0small');
+  writeFileSync(body, smaller);
+  assert.equal(await assemble(body, result), true);
+  assert.deepEqual(readFileSync(result), Buffer.concat([runtime, smaller]));
+  assert.deepEqual(readFileSync(image), Buffer.concat([runtime, original]));
 });
 
 test('stronger Linux and Mac repacking preserves contents byte for byte', () => {

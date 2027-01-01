@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # Each engine is built only when its feature is on, so an unfinished one never stops the app.
 mac-live = []
-win-live = []
+win-live = ["dep:webview2-com"]
 
 [dependencies]
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
@@ -98,7 +98,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-webview2-com = "0.39"
+webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -1029,18 +1029,25 @@ fn seed_xlsx(path: &Path, sheets: &[(&str, &[Vec<String>])]) {
 fn check_matches(what: &str, session: &mut Window, input: &Input, sheet: &str, model: &Model, save_to: Option<&Path>) {
     let vr = model.visible_rows();
     let vc = model.visible_cols();
-    // Compare visible grid cell by cell (using view coordinates!).
+    // Ask for the same rectangle the page would, in view coordinates. Even after all
+    // the insertions in a sequence this fits in a single window.
+    let rows: Vec<_> = (1..=vr.len()).collect();
+    let columns: Vec<_> = (1..=vc.len()).collect();
+    let got = session
+        .run(
+            "table.window",
+            input,
+            &json!({"sheet":sheet,"rows":rows,"columns":columns}),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{what} window fail: {e}"));
+    let data = got["data"].as_array().unwrap();
+    assert_eq!(data.len(), vr.len(), "{what} row count");
     for (vi, &mr) in vr.iter().enumerate() {
+        let values = data[vi]["values"].as_array().unwrap();
+        assert_eq!(values.len(), vc.len(), "{what} column count");
         for (vj, &mc) in vc.iter().enumerate() {
-            let got = session
-                .run(
-                    "table.window",
-                    input,
-                    &json!({"sheet":sheet,"rows":[vi+1],"columns":[vj+1]}),
-                    None,
-                )
-                .unwrap_or_else(|e| panic!("{what} window fail: {e}"));
-            let cell = got["data"][0]["values"][0].as_str().unwrap_or("");
+            let cell = values[vj].as_str().unwrap();
             let want = &model.rows[mr][mc];
             assert_eq!(
                 cell,
@@ -1052,6 +1059,21 @@ fn check_matches(what: &str, session: &mut Window, input: &Input, sheet: &str, m
                 mc + 1
             );
         }
+    }
+    // A window scrolled to the last cell must use the same view coordinates after edits.
+    if let (Some(&mr), Some(&mc)) = (vr.last(), vc.last()) {
+        let corner = session
+            .run(
+                "table.window",
+                input,
+                &json!({"sheet":sheet,"rows":[vr.len()],"columns":[vc.len()]}),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{what} scrolled window fail: {e}"));
+        assert_eq!(
+            corner["data"][0]["values"][0], model.rows[mr][mc],
+            "{what} scrolled cell"
+        );
     }
     if let Some(out) = save_to {
         match session.run("table.save", input, &json!({}), Some(out)) {

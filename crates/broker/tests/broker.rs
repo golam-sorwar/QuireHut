@@ -1245,6 +1245,9 @@ fn recognition_through_the_whole_application() {
     let empty = ff_pdf::pages::blank_page(&mut d, 595.0, 842.0, None).unwrap();
     let ids = d.page_ids();
     d.set_pages(&[ids[0], empty, ids[2]]).unwrap();
+    // Keep the text at its original size. Each format would otherwise recognise
+    // three full sheets at print resolution for just two lines of text.
+    ff_pdf::pages::crop(&mut d, &[0, 1, 2], 0.0, 0.0, 355.0, 682.0).unwrap();
     let f = a.file("three.pdf", &d.save().unwrap());
     let g = a.folder();
     for format in ["text", "hocr", "tsv", "json", "markdown", "html", "docx"] {

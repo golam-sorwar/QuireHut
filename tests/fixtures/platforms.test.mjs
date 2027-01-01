@@ -25,14 +25,18 @@ test('only code that names a system asks for a check on it', () => {
     'crates/a/src/battery/deep.rs': 'fn d() {}\n',
     'crates/a/src/battery/shared.rs': 'fn e() {}\n',
     'crates/a/src/wide.rs': 'if cfg!(target_arch = "aarch64") {}\n',
+    'crates/a/src/multi.rs': '#[cfg_attr(\n    target_env = "msvc",\n    path = "other.rs"\n)] mod other;\n',
+    'crates/a/src/multi/other.rs': 'fn a() {}\n',
+    'crates/a/src/live.rs': '#[cfg(feature = "project-preview")]\nfn open() {}\n',
   };
   const of = (...names) => systemsOf(names, (file) => files[file] ?? '');
   deepEqual(of('crates/a/src/plain.rs', 'docs/help.md', 'apps/desktop/src/App.vue', 'crates/a/src/deleted.rs'), []);
   deepEqual(of('crates/a/src/own.rs'), ['windows', 'linux']);
   // A file of one system often says so only where it is declared, or further up.
-  for (const name of ['engine', 'engine/parts', 'battery/deep'])
+  for (const name of ['engine', 'engine/parts', 'battery/deep', 'multi', 'multi/other'])
     deepEqual(of(`crates/a/src/${name}.rs`), ['windows', 'linux'], name);
   deepEqual(of('crates/a/src/battery/shared.rs'), []);
+  deepEqual(of('crates/a/src/live.rs'), ['linux']);
   const all = ['windows', 'mac-intel', 'mac', 'linux', 'linux-amd64'];
   for (const name of ['crates/a/src/wide.rs', 'Cargo.lock', 'crates/a/Cargo.toml', '.cargo/config.toml'])
     deepEqual(of(name), all, name);

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, stripVTControlCharacters } from 'node:util';
 import { affected, changedFiles, hasHeif, hasNextest, machine, WEBSITE } from './affected.mjs';
 import { systems, systemsOf } from './platforms.mjs';
+import { browserBinaries } from '../tests/ui/workflows.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const page = join(root, 'apps/desktop');
@@ -70,6 +71,19 @@ if (touched(/\.rs$|(^|\/)Cargo\.(toml|lock)$|^\.cargo\/|^apps\/desktop\/src-taur
   // The window is compiled with the built page. An empty folder is enough to read its code.
   mkdirSync(join(page, 'dist'), { recursive: true });
   slow.push(['Rust', 'cargo', [...rust, ...lint, ...(ready ? ['--', '-D', 'warnings'] : [])], root]);
+  // On Linux the ordinary checks replace the container. Both Linux and macOS ship the live Browser.
+  if (all && !windowless.length && ['linux', 'darwin'].includes(process.platform)) {
+    const preview = ['--features', 'quirehut-desktop/project-preview'];
+    later.push(
+      ['Browser lint', 'cargo', [...rust, ...lint, ...preview, ...(ready ? ['--', '-D', 'warnings'] : [])], root],
+      [
+        'Browser security tests',
+        'cargo',
+        [...rust, 'test', '--locked', '--workspace', '--bin', 'QuireHut', ...(hasHeif() ? ['--features', 'ff-worker/heif'] : []), ...preview, 'browser::'],
+        root,
+      ],
+    );
+  }
 }
 
 const own = changed
@@ -142,7 +156,7 @@ if (all) {
       [
         'Programs',
         'cargo',
-        ['build', '--locked', '--workspace', ...windowless, ...(hasHeif() ? ['--features', 'ff-worker/heif'] : [])],
+        ['build', '--locked', '--workspace', ...windowless, ...browserBinaries, ...(hasHeif() ? ['--features', 'ff-worker/heif'] : [])],
         root,
       ],
       ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],

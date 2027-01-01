@@ -242,8 +242,7 @@ fn recognised(b: &[u8]) -> Vec<String> {
 
 #[test]
 fn an_invoice_scan_fits_into_half_a_megabyte_with_or_without_a_range() {
-    let (plain, ranged) = (invoice(false), invoice(true));
-    for (what, src) in [("plain", &plain), ("with a range", &ranged)] {
+    let check = |what: &str, src: &[u8]| {
         assert!((1_300_000..1_500_000).contains(&src.len()), "{}", src.len());
         let (out, w) = shrink(src, Preset::Screen, Some(500_000)).unwrap();
         println!("{what}: {} to {} bytes, {w:?}", src.len(), out.len());
@@ -253,8 +252,9 @@ fn an_invoice_scan_fits_into_half_a_megabyte_with_or_without_a_range() {
         sound(&out);
         // Searchable text, read by Poppler and by PDFium.
         let text = |b: &[u8]| run("pdftotext", &["-layout", "a.pdf", "-"], b);
-        assert_eq!(text(src), text(&out));
-        assert!(text(&out).contains("Total due within 30 days: 4 316.55"));
+        let extracted = text(&out);
+        assert_eq!(text(src), extracted);
+        assert!(extracted.contains("Total due within 30 days: 4 316.55"));
         let lib = Pdfium::get().unwrap();
         let plain = |b: &[u8]| lib.open(b.to_vec(), None).unwrap().text(0).unwrap().plain();
         assert_eq!(plain(src), plain(&out));
@@ -269,16 +269,12 @@ fn an_invoice_scan_fits_into_half_a_megabyte_with_or_without_a_range() {
         let kept = numbers.iter().filter(|n| seen.contains(n)).count();
         println!("{what}: {kept} of {} item numbers recognised", numbers.len());
         assert!(kept * 100 >= numbers.len() * 95, "{what}: {kept} of {}", numbers.len());
-    }
-    let (a, b) = (
-        shrink(&plain, Preset::Screen, Some(500_000)).unwrap().0,
-        shrink(&ranged, Preset::Screen, Some(500_000)).unwrap().0,
-    );
-    assert_eq!(size(&image_of(&a)), size(&image_of(&b)));
-    assert!(
-        image_of(&a).content == image_of(&b).content,
-        "the same scan gave two results"
-    );
+        image_of(&out)
+    };
+    let a = check("plain", &invoice(false));
+    let b = check("with a range", &invoice(true));
+    assert_eq!(size(&a), size(&b));
+    assert!(a.content == b.content, "the same scan gave two results");
 }
 
 /// Letters drawn as hard black and white at the given resolution, without any grain.

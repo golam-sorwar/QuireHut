@@ -228,7 +228,7 @@ const keep = (rule, why, page = false) => ({ run: false, rule, why, page });
  * Whether the change between the commit that passed and the current one can reach `job`.
  * `change` is `{ same: true }` for equal files, or `{ files, unsafe, selection }` with the answer of ci-scope.mjs.
  * The rows follow the conditions of the jobs in ci.yml for a pull request: a check that a pull request with these
- * files would run in any form runs again here, completely.
+ * files would run in any form runs again here, completely, except for individual browser flows below.
  */
 export function reached(change, job) {
   if (change?.same === true) return keep('same-files', 'no file differs from the commit that passed');
@@ -254,6 +254,13 @@ export function reached(change, job) {
       ? keep('page', 'only the page or its tests changed, and the tests of the page run on this system', true)
       : everything('page', 'the tests of the page have to run on this system');
   if (s.route === 'frontend' && narrow) {
+    // Only the browser job imports individual flows. Shared helpers can also feed
+    // the native checks, so keep the wider selection for everything outside flows/.
+    if (s.heavy === 'run' && change.files.every((path) => /^tests\/ui\/flows\/[\w-]+\.mjs$/.test(path))) {
+      if (kind === 'browser') return everything('flows', 'a browser workflow changed');
+      if (kind === 'test' && (system === 'linux' || job.page))
+        return keep('flows', 'only browser workflows changed');
+    }
     if (kind === 'lint') return keep('page', 'only the page or its tests changed, and the lints read neither');
     if (kind === 'test' && system !== 'linux') return pageTests();
     return everything('page', 'the page or its workflows changed');

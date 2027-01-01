@@ -13,7 +13,7 @@ import { requiredJobs } from './prepare-release.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 const parallel = readFileSync('.github/ci-parallel-runner.mjs', 'utf8');
-test('the cache includes the ff dependency and excludes every workspace package', () => {
+test('adding a workspace package leaves the Rust cache path list and version intact', () => {
   const block = workflow.match(/cache-directories: \|\n((?: +!?target\/.*\n)+)/)[1];
   const [include, ...exclude] = block.trim().split(/\s+/);
   strictEqual(include, 'target/debug/build/*');
@@ -24,21 +24,36 @@ test('the cache includes the ff dependency and excludes every workspace package'
       return suffix.endsWith('*') ? name.startsWith(suffix.slice(0, -1)) : name === suffix;
     });
   strictEqual(excluded('ff'), false);
-  for (const { name } of readWorkspace(process.cwd())) ok(excluded(name), name);
+  for (const name of ['ff-core', 'quirehut-desktop', 'web-engine']) ok(excluded(name), name);
+  deepStrictEqual(exclude, ['ff-*', 'quirehut-desktop', 'web-engine'].map((name) => '!target/debug/build/' + name));
 });
 
 test('restored dependencies never bring outputs of the workspace into a build', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'restored-cache-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const env = { ...process.env, RUNNER_TEMP: cwd, GITHUB_OUTPUT: join(cwd, 'output') };
-  const step = workflow.split('        id: found\n        run: |\n')[1].split('\n      - ')[0];
-  const probe = () => execFileSync('bash', ['-euc', step], { cwd, env });
+  const env = { ...process.env, GITHUB_OUTPUT: join(cwd, 'output') };
+  const jobs = jobsOf(workflow);
+  const restore = stepsOf(jobs.test).find((step) => valueOf(step, 'id') === 'found');
+  const save = stepsOf(jobs.test).find((step) => step.includes('Keep workspace outputs out'));
+  strictEqual(valueOf(restore, 'run'), 'node .github/ci-packages.mjs libraries');
+  strictEqual(valueOf(save, 'run'), valueOf(restore, 'run'));
+  ok(jobs.test.indexOf(save) > jobs.test.indexOf('Project preview security tests'));
+  for (const job of ['lint-linux', 'lint-windows', 'browser']) ok(jobs[job].includes(restore), job);
+  const packages = [...readWorkspace(process.cwd()).map((p) => p.name), 'another-engine'];
+  writeFileSync(join(cwd, 'Cargo.toml'), `[workspace]\nmembers = ${JSON.stringify(packages)}\n`);
+  for (const name of packages) {
+    mkdirSync(join(cwd, name));
+    writeFileSync(join(cwd, name, 'Cargo.toml'), `[package]\nname = "${name}"\nversion = "1.0.0"\n[lib]\npath = "lib.rs"\n`);
+    writeFileSync(join(cwd, name, 'lib.rs'), '');
+  }
+  const probe = () => execFileSync(process.execPath, [join(process.cwd(), '.github/ci-packages.mjs'), 'libraries'], { cwd, env });
   probe();
   const root = join(cwd, 'target/debug/build');
-  const packages = readWorkspace(process.cwd()).map((p) => p.name);
   for (const name of ['ff', 'image', ...packages]) mkdirSync(join(root, name), { recursive: true });
   probe();
-  strictEqual(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'libraries=false\nlibraries=true\n');
+  for (const name of packages) mkdirSync(join(root, name));
+  probe();
+  strictEqual(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'libraries=false\nlibraries=true\nlibraries=true\n');
   for (const name of packages) ok(!existsSync(join(root, name)), name);
   for (const name of ['ff', 'image']) ok(existsSync(join(root, name)), name);
 });
@@ -1597,10 +1612,10 @@ test('Linux lint restores the libraries of main, reads Linux once and then only 
   ok(cache < clippy);
   ok(format < clippy && clippy < targets && targets < platform);
   for (const step of [format, clippy, targets, platform]) ok(!/continue-on-error|^        if:/m.test(steps[step]), steps[step]);
-  // The default Linux workspace is linted once. The preview check selects only the desktop package;
+  // Each Linux feature set is linted once. The preview check reuses the ordinary dependencies,
   // the platform script leaves this system out, and no other step names the Linux target.
   strictEqual(workflow.split('platform-clippy.mjs').length, 2);
-  strictEqual(steps.filter((step) => /cargo clippy .*--workspace /.test(step)).length, 1);
+  strictEqual(steps.filter((step) => /cargo clippy .*--workspace /.test(step)).length, 2);
   ok(!/--target[ =]x86_64-unknown-linux-gnu/.test(workflow));
   // Windows keeps its own native Clippy and does not repeat the cross-target check.
   const windows = stepsOf(jobs['lint-windows']);
@@ -1612,9 +1627,9 @@ test('project preview lints and security tests run once on manual Linux jobs onl
   const jobs = jobsOf(workflow);
   const checks = [
     ['lint-linux', 'Project preview Clippy', 'Clippy',
-      'cargo clippy --config .github/ci-profile.toml --locked -p quirehut-desktop --all-targets --features quirehut-desktop/project-preview -- -D warnings'],
+      'cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets --features ff-worker/heif,quirehut-desktop/project-preview -- -D warnings'],
     ['test', 'Project preview security tests', 'Rust tests',
-      'cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::'],
+      'cargo test --config .github/ci-profile.toml --locked --workspace --bin QuireHut --features ff-worker/heif,quirehut-desktop/project-preview browser::'],
   ];
   for (const [job, name, after, command] of checks) {
     const steps = stepsOf(jobs[job]);
@@ -1766,9 +1781,9 @@ test('default test builds compile the workspace and preview security tests selec
     ...[...runner.matchAll(/\[\s*'(?:build|test)',\s*'--config'[^\]]*\]/g)].map((m) => m[0]),
   ];
   strictEqual(builds.length, 6);
-  strictEqual(builds.filter((build) => build.includes('--workspace')).length, 5);
-  deepStrictEqual(builds.filter((build) => !build.includes('--workspace')), [
-    'cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::',
+  ok(builds.every((build) => build.includes('--workspace')));
+  deepStrictEqual(builds.filter((build) => build.includes('project-preview')), [
+    'cargo test --config .github/ci-profile.toml --locked --workspace --bin QuireHut --features ff-worker/heif,quirehut-desktop/project-preview browser::',
   ]);
 });
 
@@ -1781,9 +1796,10 @@ test('a production run keeps its Rust libraries when a test fails, but never an 
   // After every build of the programs and the tests, and before the first test.
   ok(keep > at('name: Build the programs') && keep > at('name: Build the tests'));
   ok(keep < at('name: Rust tests'));
-  // Every system builds in these two steps, and no other step of the job compiles the workspace.
+  // Every system builds in these two steps. The extra Linux command targets the preview binary.
   for (const name of ['Build the programs', 'Build the tests']) ok(!/runner\.os/.test(valueOf(steps[at('name: ' + name)], 'if') ?? ''), name);
-  strictEqual(steps.filter((step) => /cargo (?:build|test) [^\n]*--workspace|ci-parallel-runner\.mjs build/.test(step)).length, 2);
+  const builds = steps.filter((step) => /cargo (?:build|test) [^\n]*--workspace|ci-parallel-runner\.mjs build/.test(step));
+  deepStrictEqual(builds.map((step) => valueOf(step, 'name')), ['Build the programs', 'Build the tests', 'Project preview security tests']);
   strictEqual(steps.filter((step) => /cargo (?:build|test) |ci-parallel-runner\.mjs build/.test(step)).length, 3);
   match(steps[keep], /\n        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'\n/);
   match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);

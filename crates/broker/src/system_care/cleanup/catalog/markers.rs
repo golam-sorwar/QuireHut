@@ -199,11 +199,15 @@ mod tests {
         ] {
             assert_eq!(sign(&unclear), Ok(Marker::Held), "{unclear}");
         }
-        // SAFETY: geteuid has no arguments or preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            // The first process belongs to the system, so the number was given to somebody else.
-            assert_eq!(sign("127.0.0.1:+1"), Ok(Marker::Left));
-        }
+        // The system usually owns the first process. In a container our account may own it.
+        // SAFETY: signal zero checks permission without sending a signal.
+        let expected = if unsafe { libc::kill(1, 0) } == 0 {
+            Marker::Held
+        } else {
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+            Marker::Left
+        };
+        assert_eq!(sign("127.0.0.1:+1"), Ok(expected));
         // A link in the place of the file, a folder and another name prove nothing.
         fs::rename(&file, dir.join("LOCK")).unwrap();
         assert_eq!(read(&dir.join("LOCK"), true), Ok(Marker::Held));
