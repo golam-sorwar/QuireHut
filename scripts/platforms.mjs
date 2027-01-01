@@ -6,6 +6,7 @@
 //   node scripts/platforms.mjs test [system…]             builds the tests, and runs them where that is possible
 //   node scripts/platforms.mjs installer [system…]        a trial installer, never for other people. On a Mac it is also tried
 //   node scripts/platforms.mjs run linux[-amd64] <command…>   anything else in the Linux machine
+//   node scripts/platforms.mjs forget                     deletes the builds, volumes and images that it made for this checkout
 //
 // Systems: windows, linux, linux-amd64, mac-intel, mac. Without one, all that are quick here: linux-amd64 is left out,
 // because another processor is imitated for it. --again repeats what already passed on exactly these files.
@@ -38,6 +39,9 @@ import { detach } from './package.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = 'x86_64-pc-windows-msvc';
+const crossed = join(root, 'target/platform-clippy');
+// As in CI. These builds are read and run once, so what only helps a debugger or the next small edit would fill the disk.
+const lean = { CARGO_PROFILE_DEV_DEBUG: '0', CARGO_PROFILE_TEST_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 const intel = 'x86_64-apple-darwin';
 const read = (command, args, options = {}) => {
   const { status, stdout } = spawnSync(command, args, { cwd: root, encoding: 'utf8', ...options });
@@ -84,6 +88,11 @@ export function linuxRecipe(workflow = readFileSync(join(root, '.github/workflow
   const lists = [...workflow.matchAll(/ci-linux\.sh prepare ((?:[^\n]*\\\n)*[^\n]*)/g)].map(([, list]) =>
     list.replaceAll('\\\n', ' ').trim().split(/\s+/),
   );
+  // What a package needs besides. The machines of GitHub already have CMake.
+  const release = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
+  const build = /install -y (libwebkit2gtk-4\.1-dev [^\n]*)/.exec(release)?.[1];
+  if (!build) throw new Error('release.yml no longer lists the packages for Linux. Correct scripts/platforms.mjs.');
+  lists.push(build.trim().split(/\s+/), ['cmake']);
   return {
     RUST: one(/rustup toolchain install (\d+\.\d+\.\d+)/),
     NODE: one(/node-version: (\d+)/),
@@ -129,27 +138,45 @@ function linuxImage(arch) {
   return name;
 }
 
+// Cargo would take the results of another checkout for its own, because all are /work in there.
+const own = createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 10);
+const packages = join(root, 'target/packages-linux');
+
+/** What this script made for this checkout, with its size. Fetched crates and engines are shared, so they are not in it. */
+function kept() {
+  const found = [];
+  const size = (dir) => `${(Number(read('du', ['-sk', dir]).split('\t')[0]) / 1024 ** 2).toFixed(1)} GB`;
+  for (const dir of [crossed, packages]) if (existsSync(dir)) found.push({ what: dir, size: size(dir), folder: true });
+  const volumes = read('docker', ['system', 'df', '-v', '--format', '{{range .Volumes}}{{println .Name .Size}}{{end}}']);
+  for (const [, name, much] of volumes.matchAll(/^(quirehut-\S+) (\S+)$/gm))
+    if (name.endsWith(own)) found.push({ what: name, size: much, remove: ['volume', 'rm', name] });
+  const images = read('docker', ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}} {{.Size}}', 'quirehut-linux']);
+  for (const [, name, much] of images.matchAll(/^(\S+) (.+)$/gm))
+    found.push({ what: name, size: much, remove: ['image', 'rm', name] });
+  return found;
+}
+
 /** Runs a shell command in the Linux machine. Whatever took time to fetch or compile stays in volumes. */
 function linux(arch, script, args = [], extra = {}) {
   const { jobs, missing } = dockerTools();
   if (missing) stop(`Linux: ${missing}.`);
   const image = linuxImage(arch);
-  // Cargo would take the results of another checkout for its own, because both are /work in there.
-  const own = createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 10);
   const vendor = join(root, 'vendor');
   const linked = lstatSync(vendor, { throwIfNoEntry: false })?.isSymbolicLink();
   const volumes = {
     '/cache/cargo': 'quirehut-cargo',
     '/cache/pnpm': `quirehut-pnpm-${arch}`,
-    '/cache/target': `quirehut-target-${arch}-${own}`,
+    // A folder of the checkout, so that a package made in there does not mix with one of this computer.
+    '/work/target': `quirehut-build-${arch}-${own}`,
     '/work/apps/desktop/node_modules': `quirehut-packages-${arch}-${own}`,
     // The engines here are those of this computer. A link in the checkout leads to the same place in there.
     [linked ? readlinkSync(vendor) : '/work/vendor']: `quirehut-vendor-${arch}`,
   };
   mkdirSync(join(root, 'apps/desktop/node_modules'), { recursive: true });
   mkdirSync(join(root, 'apps/desktop/dist'), { recursive: true });
+  mkdirSync(packages, { recursive: true });
   if (!linked) mkdirSync(vendor, { recursive: true });
-  const mounts = [`type=bind,source=${root},target=/work`];
+  const mounts = [`type=bind,source=${root},target=/work`, `type=bind,source=${packages},target=/packages`];
   for (const [target, source] of Object.entries(volumes)) mounts.push(`type=volume,source=${source},target=${target}`);
   if (existsSync(vendor)) mounts.push(`type=bind,source=${realpathSync(vendor)},target=/engines,readonly`);
   // Crates that were fetched here need no second download.
@@ -180,6 +207,8 @@ function linux(arch, script, args = [], extra = {}) {
     NEXTEST_TEST_THREADS: jobs,
     VITEST_MAX_WORKERS: Math.min(4, jobs),
     QHEAVY_HELD: 1,
+    CARGO_TARGET_DIR: '/work/target',
+    ...lean,
     [`CARGO_TARGET_${triple.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`]: '-Clink-arg=-fuse-ld=mold',
     ...extra,
   };
@@ -226,7 +255,7 @@ function cross(args, env = process.env) {
     spawnSync('cargo', args, {
       cwd: root,
       stdio: 'inherit',
-      env: { ...env, CARGO_TARGET_DIR: join(root, 'target/platform-clippy') },
+      env: { ...env, ...lean, CARGO_TARGET_DIR: crossed },
     }).status ?? 1
   );
 }
@@ -238,7 +267,7 @@ const intelEnv = () => {
 };
 /** Runs the Intel tests on this Mac. The other programs that they start may be those of the Mac itself. */
 function testIntel() {
-  const engine = join(root, 'target/platform-clippy/pdfium-mac-x64');
+  const engine = join(crossed, 'pdfium-mac-x64');
   mkdirSync(dirname(engine), { recursive: true });
   const { status } = spawnSync(process.execPath, ['scripts/setup.mjs', '--pdfium', 'mac-x64', engine], {
     cwd: root,
@@ -340,7 +369,8 @@ export const systems = {
 for (const system of [systems.linux, systems['linux-amd64']]) {
   system.lint = () => linux(system.arch(), lintLinux);
   system.test = () => linux(system.arch(), `${page}\nsh scripts/test.sh`);
-  system.installer = () => linux(system.arch(), `${page}\nnode scripts/package.mjs --trial`);
+  system.installer = () =>
+    linux(system.arch(), `${page}\nnode scripts/package.mjs --trial\ncp target/trial/release/bundle/deb/*.deb /packages/`);
 }
 
 const source = (file) => (existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '');
@@ -453,12 +483,22 @@ function main(given) {
   const own = given[0] === 'run' ? [] : ['--again', '--changed'];
   const again = own.length > 0 && given.includes('--again');
   const [task, ...rest] = given.filter((word) => !own.includes(word));
+  if (task === 'forget' && !rest.length) {
+    for (const { what, size, folder, remove } of kept()) {
+      const gone = folder ? !rmSync(what, { recursive: true }) : docker(remove, { stdio: 'ignore' }).status === 0;
+      console.log(`${gone ? 'Deleted' : 'Still in use:'} ${what} (${size})`);
+    }
+    return 0;
+  }
   if (!task) {
     for (const [id, system] of Object.entries(systems)) {
       const missing = system.ready();
       const can = ['lint', 'test', 'installer'].filter((name) => system[name]);
       console.log(`${id.padEnd(12)} ${missing ? `no: ${missing}` : `${can.join(', ')}${system.slow ? ' (slow)' : ''}`}`);
     }
+    const all = kept();
+    if (all.length) console.log('\nOn the disk for this, until "node scripts/platforms.mjs forget":');
+    for (const { what, size } of all) console.log(`  ${size.padEnd(9)} ${what}`);
     return 0;
   }
   const names = task === 'run' ? rest.splice(0, 1) : rest;
@@ -469,7 +509,7 @@ function main(given) {
     (task === 'run' && (!names.length || !rest.length))
   )
     stop(
-      'Usage: node scripts/platforms.mjs [lint | test | installer] [windows | linux | linux-amd64 | mac-intel | mac]… [--changed] [--again]',
+      'Usage: node scripts/platforms.mjs [forget | lint | test | installer] [windows | linux | linux-amd64 | mac-intel | mac]… [--changed] [--again]',
     );
   // One queue for all agents and checkouts, as for every other heavy command.
   if (!process.env.QHEAVY_HELD && process.platform !== 'win32') {

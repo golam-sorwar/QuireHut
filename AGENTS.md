@@ -98,7 +98,7 @@ Test by risk, not by habit.
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -139,7 +139,7 @@ This is the most delicate part. An edit may change only what the person chose.
 - Collect changes to `ff-core` before building, because everything depends on it.
 - One build at a time for each target folder, with the features of `.cargo/config.toml`. Never hard-link target folders, remove locks, delete caches or run `cargo clean` to get past waiting.
 - `scripts/check.mjs`, `scripts/affected.mjs` and `scripts/test.sh` share one queue for all agents and worktrees on a computer with less than 32 GB of memory, and use one compiler below 16 GB. Start other heavy commands there with `bash scripts/heavy …`. Reading, writing and reviewing stay parallel.
-- Code for Windows, Linux or Intel Macs: `node scripts/platforms.mjs` says what this computer can check, `lint --changed` reads what your change touches, and `test` runs it where that is possible. Windows code is only compiled, never run.
+- Code for Windows, Linux or Intel Macs: `node scripts/platforms.mjs` says what this computer can check and the disk it takes. `lint --changed` reads what your change touches, `test` runs it, except for Windows.
 - To try an installer here, run `node scripts/package.mjs --trial`. It is quicker to build, larger, and never for other people.
 - [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) and the installers belong to a release. Do not start them for a branch, a pull request or a merge. `node scripts/test-cli.mjs` tests the command line.
 

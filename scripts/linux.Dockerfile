@@ -42,9 +42,9 @@ RUN set -eu; \
 
 # Tests of folders that cannot be written mean nothing for an administrator.
 RUN useradd --create-home --uid 1001 builder \
-  && mkdir -p /work /cache/cargo /cache/target /cache/pnpm \
+  && mkdir -p /work /cache/cargo /cache/pnpm \
   && chown -R builder /work /cache
-ENV CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target pnpm_config_store_dir=/cache/pnpm \
+ENV CARGO_HOME=/cache/cargo pnpm_config_store_dir=/cache/pnpm \
   LANG=C.UTF-8
 USER builder
 WORKDIR /work

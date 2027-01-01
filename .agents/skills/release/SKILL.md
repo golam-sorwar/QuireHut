@@ -28,6 +28,8 @@ It stops after the first group with an error. Its steps are rules, formats and n
 
 For a change to code of one system, a library or the build, also run `node scripts/platforms.mjs test --changed`. `installer linux` builds a trial package. A result is kept in `target` and counts only for exactly the same files and compiler; `--again` repeats it.
 
+These builds take many gigabytes. `node scripts/platforms.mjs` shows how many, and `forget` deletes them for this checkout; the next check then compiles everything again. Ask the person before you use it.
+
 Report what you ran and what happened. If something failed or was not run, say so. A filtered run is no evidence for a release. Say what was only compiled and what really ran. Only the **ci** and **release** workflows prove Windows, an Intel processor and the real installers.
 
 ## From a change to a release
