@@ -319,7 +319,9 @@ document.addEventListener('keydown', event => {
   } else if (!event.altKey && event.ctrlKey !== event.metaKey && event[shortcutModifier(event.key)]) {
     const current = state.readers?.find(reader => reader.current);
     const key = event.key.toLowerCase();
-    if (/^[1-9]$/.test(key) && !event.shiftKey) {
+    if (mac && !event.shiftKey && (key === '[' || key === ']')) {
+      byId(key === '[' ? 'back' : 'forward').click();
+    } else if (/^[1-9]$/.test(key) && !event.shiftKey) {
       const tabs = byId('tabs').querySelectorAll('.label');
       tabs[key === '9' ? tabs.length - 1 : Number(key) - 1]?.click();
     } else if (key === 'tab') {

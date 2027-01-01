@@ -23,6 +23,8 @@ const FIND: &[Item] = &[
     ("Find Previous", "g", true),
 ];
 const VIEW: &[Item] = &[
+    ("Back", "[", false),
+    ("Forward", "]", false),
     ("Go to Address", "l", false),
     ("Reload", "r", false),
     ("Reload Without Cache", "r", true),

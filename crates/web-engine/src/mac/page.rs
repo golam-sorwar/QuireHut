@@ -387,6 +387,7 @@ impl Page {
         // before this object ends. Inspecting is a tool for developers and stays out of a release.
         unsafe {
             view.setInspectable(cfg!(debug_assertions));
+            view.setAllowsBackForwardNavigationGestures(true);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*page)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*page)));
             for key in watched(view) {

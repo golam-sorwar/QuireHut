@@ -88,7 +88,7 @@ fn kept_from_pages(event: &NSEvent) -> bool {
     let key = key.to_string().to_lowercase();
     if keys.contains(NSEventModifierFlags::Command) {
         !keys.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control)
-            && matches!(key.as_str(), "t" | "n" | "w" | "q" | "l")
+            && matches!(key.as_str(), "t" | "n" | "w" | "q" | "l" | "[" | "]")
     } else {
         // Tab arrives as another sign while Shift is held.
         keys.contains(NSEventModifierFlags::Control) && matches!(key.as_str(), "\t" | "\u{19}")
