@@ -110,11 +110,11 @@ it('offers Prepare a preview when the video cannot play, and shows a missing fil
   await flushPromises();
 
   // Missing file is shown clearly.
-  const items = view.findAll('.clip');
+  const items = view.findAll('.clip-block');
   expect(items.some((i) => i.text().includes('gone.mp4'))).toBe(true);
   await items
     .find((i) => i.text().includes('gone.mp4'))!
-    .find('.clip-main')
+    .find('.clip-body')
     .trigger('click');
   await flushPromises();
   expect(view.text()).toContain('is missing');
@@ -122,7 +122,7 @@ it('offers Prepare a preview when the video cannot play, and shows a missing fil
   // A video the player can't show offers Prepare a preview.
   await items
     .find((i) => i.text().includes('one.mp4'))!
-    .find('.clip-main')
+    .find('.clip-body')
     .trigger('click');
   await flushPromises();
   const video = view.find('video');
