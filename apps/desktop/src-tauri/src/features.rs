@@ -158,7 +158,7 @@ impl Record {
             _ => "disabled",
         };
         Snapshot {
-            browser: if !crate::browser::reader_available() {
+            browser: if !crate::browser::available() {
                 BrowserStatus::Unavailable
             } else if self.choices.browser == State::Ready {
                 BrowserStatus::Ready
@@ -180,7 +180,7 @@ impl Record {
         let guide = self.snapshot().guide;
         let c = &mut self.choices;
         match (id, action) {
-            ("browser", "enable") if c.browser == Disabled && crate::browser::reader_available() => c.browser = Ready,
+            ("browser", "enable") if c.browser == Disabled && crate::browser::available() => c.browser = Ready,
             ("browser", "disable") if c.browser == Ready => c.browser = Disabled,
             ("writing-assistant", "enable") if matches!(c.writing_assistant, Setup | Disabled) => {
                 c.writing_assistant = Ready
@@ -376,11 +376,12 @@ impl Registry {
         }
         let mut record = Record::read(&dir.join(FILE))?;
         // A preview can share a release's version. Only replace an exact copy
-        // of the sample guide or the Browser guide shipped in 1.3.0.
+        // of the sample guide or a Browser guide of an earlier release.
         let previous = match record.payload.len() {
             4393 => Some("8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b"),
             2424 => Some("7fb47966da74dc49b705896020f8bcc802658f0f729d728411698370d3e460e8"),
             2601 => Some("9ab5f4f42fd7abe1c19031022df44ccc2402dc5760ef54bd7b16fff9408602d9"),
+            2695 => Some("d683c774de7ef2103482c52dad39e579eb35c8dfec12aec12eff0fb0cc7e6c1d"),
             _ => None,
         };
         let upgrade = previous.is_some_and(|hash| {
@@ -435,7 +436,7 @@ mod tests {
         assert_eq!(state["writing"], "setup");
         assert_eq!(
             state["browser"],
-            if crate::browser::reader_available() {
+            if crate::browser::available() {
                 "disabled"
             } else {
                 "unavailable"
@@ -455,7 +456,7 @@ mod tests {
             assert!(registry.change(id, action).is_err());
         }
         assert_eq!(fs::read(&file).unwrap(), bytes);
-        if !crate::browser::reader_available() {
+        if !crate::browser::available() {
             assert!(registry.change("browser", "enable").is_err());
             assert_eq!(fs::read(file).unwrap(), bytes);
             return;
@@ -470,14 +471,14 @@ mod tests {
     #[test]
     fn saved_browser_choice_syncs_across_version_updates() {
         #[cfg(target_os = "macos")]
-        assert!(crate::browser::reader_available());
+        assert!(crate::browser::available());
         let (_home, registry, file) = setup();
         let mut old = Record::fresh();
         old.choices.version = "1.3.0".into();
         old.choices.browser = State::Ready;
         old.choices.writing_assistant = State::Ready;
         old.write(file.parent().unwrap()).unwrap();
-        assert_eq!(registry.browser_ready(), crate::browser::reader_available());
+        assert_eq!(registry.browser_ready(), crate::browser::available());
         assert!(registry.writing_ready());
         let synced = Record::read(&file).unwrap();
         assert_eq!(synced.choices.version, format!("{VERSION}{OPT_IN}"));
@@ -485,7 +486,7 @@ mod tests {
 
         registry.change("sample-guide", "remove").unwrap();
         assert!(Record::read(&file).unwrap().choices.browser == State::Ready);
-        if crate::browser::reader_available() {
+        if crate::browser::available() {
             registry.change("browser", "disable").unwrap();
             assert!(!registry.browser_ready());
             let mut disabled_old = Record::read(&file).unwrap();
@@ -532,6 +533,7 @@ mod tests {
         for guide in [
             include_bytes!("sample-guide.txt").as_slice(),
             include_bytes!("browser-guide-1.3.0.txt").as_slice(),
+            include_bytes!("browser-guide-1.5.0.txt").as_slice(),
         ] {
             check_guide_upgrade(guide);
         }
@@ -563,7 +565,7 @@ mod tests {
         previous.choices.sample_guide = State::Ready;
         previous.write(dir).unwrap();
         assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
-        assert_eq!(registry.browser_ready(), crate::browser::reader_available());
+        assert_eq!(registry.browser_ready(), crate::browser::available());
         previous.payload[0] ^= 1;
         previous.write(dir).unwrap();
         let damaged = registry.status().unwrap();

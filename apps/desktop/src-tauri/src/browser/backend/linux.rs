@@ -1,63 +1,89 @@
 use super::{
-    public_destination, public_navigation, BackendCapabilities, BackendError, Intent, IsolationMode, NativeSession,
-    NativeSessionBackend, ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_destination, BackendError, NativeSession, NativeSessionBackend, ProbeResult, SessionMode, SessionSpec,
+    UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
     attachments::Picker,
-    downloads::Downloads,
+    download_item::Step,
+    downloads::{self, Downloads},
     keys_gtk,
     leave::Guard,
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
-    public_proxy::PublicProxy,
-    reader, Action, Host, Result,
+    profiles, public_proxy, readers, Action, Host, Result,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    os::unix::fs::DirBuilderExt,
+    process::{Command, Stdio},
     rc::Rc,
+    sync::OnceLock,
+    time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
+use web_engine::{
+    site_policy::{decide, shown, Verdict, Visit},
+    Answer, Closing, Erase, EraseKind, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
+};
 use webkit2gtk::{
-    DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NavigationType, NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt,
-    UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt,
-    WebView, WebViewExt, WebsiteDataManagerExt,
+    AuthenticationRequest, AuthenticationRequestExt, CookieManagerExt, CookiePersistentStorage, DownloadExt,
+    FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, NotificationPermissionRequest,
+    PermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyDecisionType,
+    PrintOperationExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt,
+    URIRequestExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet,
+    WebContext, WebContextExt, WebResourceExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
-/// Pictures and films are turned back, so they keep their colours.
-const DARK: &str =
-    "@media not (forced-colors:active){html{background:#fff;filter:invert(.9) hue-rotate(180deg)!important}
-img,video{filter:invert(1) hue-rotate(180deg)!important}}";
-
 pub(super) struct LinuxBackend;
-
-impl LinuxBackend {
-    const CAPABILITIES: BackendCapabilities = BackendCapabilities {
-        ephemeral: true,
-        isolated_persistent: false,
-        local_project: true,
-        public_browse: true,
-        downloads: true,
-        find_in_page: true,
-        site_writing: true,
-        mute: true,
-        denies_media_permissions: true,
-    };
-}
 
 fn sandbox_helper(path: &std::path::Path) -> bool {
     // Absolute paths make GLib check execute access without searching PATH.
     path.is_absolute() && path.is_file() && gtk::glib::find_program_in_path(path).is_some()
 }
 
+/// Whether the web engine in use belongs to the computer and not to an AppImage.
+fn own_engine() -> bool {
+    std::fs::read_to_string("/proc/self/maps").is_ok_and(|maps| {
+        maps.lines()
+            .filter_map(|line| line.find('/').map(|at| &line[at..]))
+            .any(|path| path.starts_with("/usr/") && path.contains("/libwebkit2gtk-4.1.so"))
+    })
+}
+
+/// Starts the sandbox once with nothing in it. Some systems forbid it, and WebKitGTK then ends the whole Browser.
+fn sandbox_starts() -> bool {
+    static STARTS: OnceLock<bool> = OnceLock::new();
+    *STARTS.get_or_init(|| {
+        Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-pid",
+                "--unshare-uts",
+                "--unshare-ipc",
+                "--unshare-net",
+                "--ro-bind",
+                "/",
+                "/",
+            ])
+            .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "/usr/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
 impl NativeSessionBackend for LinuxBackend {
     fn probe(&self, url: &Url) -> ProbeResult {
         if env!("QUIREHUT_BROWSER_MODE") != "live" {
-            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable("Interactive browsing is off"));
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "Websites are turned off in this version.",
+            ));
         }
         // SAFETY: these version getters have no parameters or initialization
         // preconditions and return the version of the linked system library.
@@ -75,7 +101,7 @@ impl NativeSessionBackend for LinuxBackend {
         }
         if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some() {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
-                "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS is set",
+                "The setting WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS turns the protection off. Remove it to open websites.",
             ));
         }
         if !["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
@@ -83,13 +109,23 @@ impl NativeSessionBackend for LinuxBackend {
             .all(|p| sandbox_helper(std::path::Path::new(p)))
         {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
-                "bwrap or xdg-dbus-proxy is missing or not executable",
+                "Websites need the packages bubblewrap and xdg-dbus-proxy. Install them, then open Browser again.",
             ));
         }
-        if !permitted(url) && public_destination(url).is_none() {
+        if !own_engine() {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "Websites need WebKitGTK 4.1 from your system. Install it, then open Browser again.",
+            ));
+        }
+        if !sandbox_starts() {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "This system doesn’t let the protection for websites start. Your default browser opens them.",
+            ));
+        }
+        if !permitted(url) && !public_destination(url) {
             return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
         }
-        ProbeResult::Supported(Self::CAPABILITIES)
+        ProbeResult::Supported
     }
 
     fn open(
@@ -102,121 +138,338 @@ impl NativeSessionBackend for LinuxBackend {
         if !self.probe(&spec.url).is_supported() {
             return Err(BackendError("Interactive browsing is unavailable.".into()));
         }
-        if spec.isolation != IsolationMode::Ephemeral {
-            return Err(BackendError(
-                "Persistent isolated profiles are not yet enabled on Linux.".into(),
-            ));
-        }
-        let session = Session::open(host, &spec.url, proxy, spec.tab_id, spec.mode).map_err(BackendError::from)?;
+        let session = Session::open(host, &spec, proxy).map_err(BackendError::from)?;
         Ok(Box::new(session))
+    }
+
+    fn site_data(
+        &self,
+        session: Rc<profiles::Session>,
+        data: &std::path::Path,
+        host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    ) {
+        let Ok(context) = profile_context(&session, data) else {
+            return done(None);
+        };
+        let Some(manager) = context.website_data_manager() else {
+            return done(None);
+        };
+        manager.fetch(WebsiteDataTypes::all(), None::<&gtk::gio::Cancellable>, move |result| {
+            let _held = (context, session);
+            done(result.ok().and_then(|records| {
+                let names = records
+                    .iter()
+                    .filter_map(|record| record.name().map(|name| name.to_string()));
+                web_engine::site_policy::site_record(&host, names)
+            }));
+        });
+    }
+
+    fn erase(&self, session: Rc<profiles::Session>, data: &std::path::Path, scope: Erase, done: Box<dyn FnOnce(bool)>) {
+        // WebKitGTK does not remove cookies with a nonzero timespan, even when clear reports success.
+        if !scope.valid() || (scope.hours.is_some() && scope.kind != EraseKind::Cache) {
+            return done(false);
+        }
+        let Ok(context) = profile_context(&session, data) else {
+            return done(false);
+        };
+        let Some(manager) = context.website_data_manager() else {
+            return done(false);
+        };
+        let kinds = match scope.kind {
+            EraseKind::All => WebsiteDataTypes::all(),
+            EraseKind::Cookies => WebsiteDataTypes::COOKIES,
+            EraseKind::Cache => WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE,
+        };
+        // The data belongs to this context, which has to stay until all of it is gone. WebKit answers on this thread.
+        let held = gtk::glib::thread_guard::ThreadGuard::new((context, session, done));
+        let finish = move |worked| {
+            let (_context, _session, done) = held.into_inner();
+            done(worked);
+        };
+        let cancel = None::<&gtk::gio::Cancellable>;
+        if let Some(site) = scope.site {
+            let store = manager.clone();
+            manager.fetch(kinds, cancel, move |result| {
+                let Ok(records) = result else {
+                    return finish(false);
+                };
+                let mut matches = records
+                    .iter()
+                    .filter(|record| record.name().as_deref() == Some(site.as_str()));
+                let (Some(record), None) = (matches.next(), matches.next()) else {
+                    return finish(false);
+                };
+                store.remove(kinds, &[record], cancel, move |result| finish(result.is_ok()));
+            });
+        } else {
+            let span = gtk::glib::TimeSpan::from_hours(i64::from(scope.hours.unwrap_or(0)));
+            manager.clear(kinds, span, cancel, move |result| finish(result.is_ok()));
+        }
+    }
+
+    fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {
+        let session = WAITING.take().into_iter().find(|s| s.id == view)?;
+        Some(Box::new(session))
+    }
+}
+
+thread_local! {
+    /// The pop-up that no tab has taken yet. A page cannot collect hidden windows, because a new one ends the last.
+    static WAITING: Cell<Option<Session>> = const { Cell::new(None) };
+    /// The engine data of each open profile. The views keep a context alive.
+    static CONTEXTS: RefCell<Vec<(Profile, gtk::glib::WeakRef<WebContext>)>> = const { RefCell::new(Vec::new()) };
+    /// Pop-ups get their number here, far above the numbers of tabs that a person opens.
+    static NEXT: Cell<u64> = const { Cell::new(1 << 40) };
+}
+
+/// What every view of a tab and of its pop-ups shares.
+#[derive(Clone)]
+struct Maker {
+    channel: EventLoopProxy<Action>,
+    body: gtk::Box,
+    mode: SessionMode,
+    start: Url,
+    profile: Option<Rc<profiles::Session>>,
+    local: Option<Rc<LocalProxy>>,
+}
+
+/// One store for cookies, site data and cache for each profile.
+fn profile_context(session: &profiles::Session, data: &std::path::Path) -> Result<WebContext> {
+    let known = CONTEXTS.with_borrow_mut(|all| {
+        all.retain(|(_, context)| context.upgrade().is_some());
+        all.iter()
+            .find(|(profile, _)| *profile == session.profile)
+            .and_then(|(_, context)| context.upgrade())
+    });
+    let context = match (known, session.profile) {
+        (Some(context), _) => context,
+        (None, Profile::Private(_)) => WebContext::new_ephemeral(),
+        (None, Profile::Kept(id)) => {
+            let root = data.join(format!("{:032x}", u128::from_be_bytes(id)));
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+            let root = root.to_str().ok_or("The Browser data folder has an unusual name.")?;
+            let manager = WebsiteDataManager::builder()
+                .base_data_directory(format!("{root}/data"))
+                .base_cache_directory(format!("{root}/cache"))
+                .build();
+            let cookies = manager.cookie_manager().ok_or("No cookie store")?;
+            cookies.set_persistent_storage(&format!("{root}/cookies"), CookiePersistentStorage::Sqlite);
+            WebContext::with_website_data_manager(&manager)
+        }
+    };
+    if context.is_ephemeral() != matches!(session.profile, Profile::Private(_)) {
+        return Err("The profile could not be separated.".into());
+    }
+    guarded(&context, &session.proxy.address())?;
+    CONTEXTS.with_borrow_mut(|all| {
+        if !all.iter().any(|(profile, _)| *profile == session.profile) {
+            downloads::watch(&context);
+            all.push((session.profile, context.downgrade()));
+        }
+    });
+    Ok(context)
+}
+
+/// Nothing opens before the sandbox is on and all traffic goes to the guard.
+fn guarded(context: &WebContext, guard: &str) -> Result<()> {
+    // WebKit ends the program when this is called for a profile that already has an open page.
+    if !context.is_sandbox_enabled() {
+        context.set_sandbox_enabled(true);
+    }
+    if !context.is_sandbox_enabled() {
+        return Err("The sandbox of the web engine is unavailable.".into());
+    }
+    let manager = context.website_data_manager().ok_or("No WebKit data manager")?;
+    let mut proxy = NetworkProxySettings::new(Some(guard), &[]);
+    manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
+    Ok(())
+}
+
+/// How often a page may come back without encryption before it counts as having none.
+const MOST_UPGRADES: usize = 5;
+
+/// A question of a page that waits for the person.
+enum Waiting {
+    Script(ScriptDialog),
+    Permission(PermissionRequest),
+    Password(AuthenticationRequest),
+}
+
+impl Waiting {
+    fn answer(self, answer: Answer) {
+        match (self, answer) {
+            (Self::Script(dialog), answer) => {
+                match (dialog.dialog_type(), answer) {
+                    (ScriptDialogType::Confirm, answer) => {
+                        dialog.confirm_set_confirmed(matches!(answer, Answer::Yes));
+                    }
+                    (ScriptDialogType::Prompt, Answer::Text(text)) => dialog.prompt_set_text(&text),
+                    _ => (),
+                }
+                dialog.close();
+            }
+            (Self::Permission(request), Answer::Yes) => request.allow(),
+            (Self::Permission(request), _) => request.deny(),
+            (Self::Password(request), Answer::Password { user, password }) => {
+                public_proxy::answer(&request, &user, &password);
+            }
+            (Self::Password(request), _) => request.cancel(),
+        }
+    }
+}
+
+struct Questions {
+    channel: EventLoopProxy<Action>,
+    last: Cell<u64>,
+    /// The person wants no more questions from this page.
+    quiet: Cell<bool>,
+    waiting: RefCell<Vec<(u64, Waiting)>>,
+}
+
+impl Questions {
+    /// One page may ask a few things at once. More than that is refused.
+    fn ask(&self, view: &WebView, id: u64, site: String, ask: Question, waiting: Waiting) {
+        if self.quiet.get() || !view.is_drawable() || self.waiting.borrow().len() >= 4 {
+            // WebKit answers a dialog with No when nobody keeps it, and crashes when it is closed while it opens.
+            if !matches!(waiting, Waiting::Script(_)) {
+                waiting.answer(Answer::No);
+            }
+            return;
+        }
+        self.last.set(self.last.get() + 1);
+        self.waiting.borrow_mut().push((self.last.get(), waiting));
+        let _ = self.channel.send_event(Action::Engine(Event::Question {
+            view: ViewId(id),
+            id: self.last.get(),
+            site,
+            ask,
+        }));
+    }
+
+    fn answer(&self, question: u64, answer: Answer) {
+        let found = {
+            let mut all = self.waiting.borrow_mut();
+            let index = all.iter().position(|(id, _)| *id == question);
+            index.map(|i| all.remove(i).1)
+        };
+        if let Some(waiting) = found {
+            waiting.answer(answer);
+        }
+    }
+
+    fn refuse_all(&self) {
+        for (_, waiting) in self.waiting.take() {
+            waiting.answer(Answer::No);
+        }
     }
 }
 
 pub(super) struct Session {
+    id: u64,
     mode: SessionMode,
-    start: Url,
-    search: Rc<SearchApproval>,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
     guard: Rc<Guard>,
+    closed: Rc<Cell<bool>>,
     pub(in crate::browser) links: Option<Rc<Links>>,
     pub(in crate::browser) downloads: Option<Rc<Downloads>>,
-    _local: Option<LocalProxy>,
-    _public: Option<PublicProxy>,
-    failed: Rc<Cell<bool>>,
+    questions: Rc<Questions>,
+    /// The guard stops with the last view that holds this.
+    _maker: Maker,
+    failed: Rc<Cell<Option<Failure>>>,
+    /// The address that did not open.
+    missed: Rc<RefCell<Option<Url>>>,
     blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
+    arrived: Rc<Cell<bool>>,
+    /// The encrypted addresses that were tried since the last page arrived.
+    upgraded: Rc<RefCell<Vec<Url>>>,
     visited: Rc<Cell<bool>>,
-    origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
     darkened: RefCell<Vec<String>>,
 }
 
-// Only a reviewed load_uri may start a sensitive search. WebKit asks twice:
-// once before sending the request and again before showing its response.
-#[derive(Default)]
-struct SearchApproval {
-    request: Cell<Option<Url>>,
-    response: Cell<Option<Url>>,
-}
-
-impl SearchApproval {
-    fn reviewed_load(&self, url: &Url) -> bool {
-        self.clear();
-        let Some(intent) = public_destination(url) else {
-            return false;
-        };
-        if let Intent::Search(url) = intent {
-            self.request.set(Some(url));
-        }
-        true
-    }
-
-    fn clear(&self) {
-        self.request.set(None);
-        self.response.set(None);
-    }
-
-    fn action(&self, uri: &str, method: Option<&str>, kind: NavigationType, redirect: bool) -> bool {
-        self.response.set(None);
-        let Some(url) = self.request.take() else { return false };
-        if redirect || kind != NavigationType::Other || method != Some("GET") || uri != url.as_str() {
-            return false;
-        }
-        self.response.set(Some(url));
-        true
-    }
-
-    fn response(&self, request: &str, response: &str, main: bool) -> bool {
-        main && self
-            .response
-            .take()
-            .is_some_and(|url| request == url.as_str() && response == request)
-    }
-}
-
+/// Whether a page or a frame inside it may go to an address. WebKit does not say which of the two asks, so this
+/// uses the rules for frames. A page without encryption is caught when its answer arrives.
 fn within(origin: &Url, uri: &str) -> bool {
-    uri.len() <= 4096
-        && Url::parse(uri).is_ok_and(|url| match origin.scheme() {
-            "https" => public_navigation(&url),
-            "http" => url.origin() == origin.origin() && permitted(&url),
-            _ => false,
-        })
+    Url::parse(uri).is_ok_and(|url| match origin.scheme() {
+        "https" => decide(&url, Visit::default()) == Verdict::Open,
+        "http" => url.origin() == origin.origin() && permitted(&url),
+        _ => false,
+    })
+}
+
+/// The encrypted address of a page that a site opened without encryption.
+fn secure(uri: &str) -> Option<Url> {
+    let visit = Visit {
+        main: true,
+        ..Visit::default()
+    };
+    match decide(&Url::parse(uri).ok()?, visit) {
+        Verdict::Secure(url) => Some(url),
+        _ => None,
+    }
+}
+
+/// The page that arrived. The view itself already names another one that the program asked for in the meantime. It is
+/// only right about the part after `#`, which the document it loaded does not have.
+fn arrival(page: &WebView) -> Option<Url> {
+    let here = Url::parse(&page.main_resource()?.uri()?).ok()?;
+    let site = shown(&here).or_else(|| permitted(&here).then_some(here))?;
+    current_uri(page)
+        .filter(|url| url.origin() == site.origin())
+        .or(Some(site))
 }
 
 // A same-document change can contain a sign-in fragment. Report the actual
-// location for handoff checks; this is not permission to navigate to it.
+// location; this is not permission to keep it or to hand it over.
 fn current_uri(page: &WebView) -> Option<Url> {
     page.uri()
         .and_then(|u| Url::parse(&u).ok())
-        .filter(|u| reader::allowed(u) || permitted(u))
+        .and_then(|u| shown(&u).or_else(|| permitted(&u).then_some(u)))
 }
 
 impl Session {
-    fn open(host: &Host, url: &Url, channel: EventLoopProxy<Action>, id: u64, mode: SessionMode) -> Result<Self> {
-        if !LinuxBackend.probe(url).is_supported() {
+    fn open(host: &Host, spec: &SessionSpec, channel: EventLoopProxy<Action>) -> Result<Self> {
+        if !LinuxBackend.probe(&spec.url).is_supported() {
             return Err("The project sandbox is unavailable.".into());
         }
-        let context = WebContext::new_ephemeral();
-        context.set_sandbox_enabled(true);
-        if !context.is_sandbox_enabled() || !context.is_ephemeral() {
-            return Err("This project needs a temporary sandboxed profile.".into());
-        }
-        let manager = context
-            .website_data_manager()
-            .ok_or("No temporary WebKit data manager")?;
-        let live = mode == SessionMode::PublicBrowse;
-        let local = (!live).then(|| LocalProxy::start(url)).transpose()?;
-        let public = live.then(PublicProxy::start).transpose()?;
-        let endpoint = local
-            .as_ref()
-            .map(LocalProxy::address)
-            .or_else(|| public.as_ref().map(PublicProxy::address))
-            .ok_or("Missing network profile")?;
-        let mut proxy = NetworkProxySettings::new(Some(&endpoint), &[]);
-        manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
-        let view = WebView::with_context(&context);
+        let maker = Maker {
+            channel,
+            body: host.body.clone(),
+            mode: spec.mode,
+            start: spec.url.join("/")?,
+            local: match spec.mode {
+                SessionMode::LocalProject => Some(Rc::new(LocalProxy::start(&spec.url)?)),
+                SessionMode::PublicBrowse => None,
+            },
+            profile: spec.profile.clone(),
+        };
+        let context = match (&maker.profile, &maker.local) {
+            (Some(profile), None) => profile_context(profile, &spec.data)?,
+            (None, Some(local)) => {
+                let context = WebContext::new_ephemeral();
+                guarded(&context, &local.address())?;
+                if !context.is_ephemeral() {
+                    return Err("This project needs a temporary profile.".into());
+                }
+                context.connect_download_started(|_, d| d.cancel());
+                context
+            }
+            _ => return Err("Missing network profile".into()),
+        };
+        let session = Self::dress(maker, WebView::with_context(&context), spec.tab_id, None)?;
+        session.view.load_uri(spec.url.as_str());
+        Ok(session)
+    }
+
+    /// Puts every protection on a view before it loads anything.
+    fn dress(maker: Maker, view: WebView, id: u64, opener: Option<&Rc<Downloads>>) -> Result<Self> {
+        let live = maker.mode == SessionMode::PublicBrowse;
+        let channel = maker.channel.clone();
         let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
         // Some site workarounds change the browser identity. The setter returns
         // no status, so check the view's settings before its first request.
@@ -224,12 +477,10 @@ impl Session {
         if settings.enables_site_specific_quirks() {
             return Err("WebKit could not disable site-specific overrides. Use your default browser instead.".into());
         }
-        let downloads = if live {
-            Some(Downloads::install(&context, &view, id, channel.clone()))
-        } else {
-            context.connect_download_started(|_, d| d.cancel());
-            None
-        };
+        if live {
+            settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
+        }
+        let downloads = live.then(|| Downloads::install(&view, id, channel.clone(), opener));
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
         settings.set_allow_top_navigation_to_data_urls(false);
@@ -238,11 +489,23 @@ impl Session {
         settings.set_media_playback_requires_user_gesture(true);
         settings.set_enable_media_stream(false);
         settings.set_enable_webrtc(false);
-        settings.set_enable_webgl(false);
-        settings.set_enable_fullscreen(false);
+        settings.set_enable_webgl(live);
+        settings.set_enable_fullscreen(live);
+        if live {
+            let enter = channel.clone();
+            view.connect_enter_fullscreen(move |_| {
+                let _ = enter.send_event(Action::Fullscreen(id, true));
+                false
+            });
+            let leave = channel.clone();
+            view.connect_leave_fullscreen(move |_| {
+                let _ = leave.send_event(Action::Fullscreen(id, false));
+                false
+            });
+        }
         settings.set_javascript_can_access_clipboard(false);
         settings.set_javascript_can_open_windows_automatically(false);
-        settings.set_allow_modal_dialogs(false);
+        settings.set_allow_modal_dialogs(live);
         // Recent versions no longer support prefetching. Earlier versions
         // still expose the switch and must not perform speculative lookups.
         #[allow(deprecated)]
@@ -257,6 +520,15 @@ impl Session {
                 let _ = events.send_event(Action::PageChanged(id));
             }
         };
+        // The page in view. The address of the view can already name the next one while this one still runs.
+        let committed = Rc::new(RefCell::new(None::<Url>));
+        let arrived = Rc::new(Cell::new(false));
+        // An empty pop-up gets no name, as any page that knows it can fill it.
+        let page = committed.clone();
+        let speaker = Rc::new(move || {
+            let page = page.borrow();
+            page.as_ref().and_then(Url::host_str).unwrap_or_default().to_owned()
+        });
         // Report only intentional attempts. Never pass a rejected URL or
         // site-controlled message to the toolbar, history or external opener.
         let blocked = Rc::new(Cell::new(false));
@@ -268,25 +540,106 @@ impl Session {
             }
         };
         let popup = denied.clone();
+        let opener = maker.clone();
+        let source = id;
+        let files = downloads.clone();
         view.connect_create(move |page, action| {
-            popup(page, action.is_user_gesture());
-            None
+            let wanted = action.request().and_then(|r| r.uri()).unwrap_or_default();
+            let visit = Visit {
+                main: true,
+                popup: true,
+                click: true,
+            };
+            // An empty address is a window that the page fills itself.
+            let allowed = wanted.is_empty()
+                || Url::parse(&wanted).is_ok_and(|u| matches!(decide(&u, visit), Verdict::Open | Verdict::Secure(_)));
+            if !live || !allowed || !action.is_user_gesture() || !page.is_drawable() {
+                popup(page, action.is_user_gesture());
+                return None;
+            }
+            let id = NEXT.replace(NEXT.get() + 1);
+            // A window without an address is filled by the page, so it is more than the way to a file.
+            let files = files.as_ref().filter(|_| wanted.starts_with("http"));
+            let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files).ok()?;
+            let widget = session.view.clone().upcast();
+            WAITING.set(Some(session));
+            let _ = opener.channel.send_event(Action::Engine(Event::Popup {
+                opener: ViewId(source),
+                view: ViewId(id),
+                by_click: true,
+                background: false,
+                empty: !wanted.starts_with("http"),
+            }));
+            gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                if let Some(other) = WAITING.take().filter(|s| s.id != id) {
+                    WAITING.set(Some(other));
+                }
+            });
+            Some(widget)
         });
-        view.connect_enter_fullscreen(|_| true);
+        let closes = channel.clone();
+        let closed = Rc::new(Cell::new(false));
+        let done = closed.clone();
+        let close = move || {
+            // WebKit and the question about unsaved changes may both say it.
+            if !done.replace(true) {
+                let _ = closes.send_event(Action::Engine(Event::Close(ViewId(id))));
+            }
+        };
+        let left = close.clone();
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
-        if let Some(relay) = &public {
-            relay.install_auth(&view);
-        } else if let Some(relay) = &local {
+        let questions = Rc::new(Questions {
+            channel: channel.clone(),
+            last: Cell::default(),
+            quiet: Cell::default(),
+            waiting: RefCell::default(),
+        });
+        if maker.profile.is_some() {
+            let asked = questions.clone();
+            view.connect_authenticate(move |page, request| {
+                // The guard never asks. A website that asks as if it were a proxy gets no answer.
+                if request.is_for_proxy() {
+                    request.cancel();
+                    return true;
+                }
+                let realm = request.realm().unwrap_or_default().to_string();
+                // The page that is still loading asks, and not the one in view.
+                let site = request.host().unwrap_or_default().to_string();
+                let waiting = Waiting::Password(request.clone());
+                asked.ask(page, id, site, Question::Password { realm }, waiting);
+                true
+            });
+        } else if let Some(relay) = &maker.local {
             relay.install_auth(&view);
         }
-        // Contract invariant (wry #1918): explicitly deny all media/device/notification permissions.
-        view.connect_permission_request(|_, r| {
-            r.deny();
+        // Contract invariant (wry #1918): every request gets an answer here, never the default of the engine.
+        // Camera and microphone stay off with WebRTC, because calls could go past the guard.
+        let asked = questions.clone();
+        let site = speaker.clone();
+        view.connect_permission_request(move |page, request| {
+            let kind = if request.is::<GeolocationPermissionRequest>() {
+                Permission::Location
+            } else if request.is::<NotificationPermissionRequest>() {
+                Permission::Notifications
+            } else {
+                if live && request.is::<PointerLockPermissionRequest>() {
+                    request.allow();
+                } else {
+                    request.deny();
+                }
+                return true;
+            };
+            if live {
+                let waiting = Waiting::Permission(request.clone());
+                asked.ask(page, id, site(), Question::Permission(kind), waiting);
+            } else {
+                request.deny();
+            }
             true
         });
         let picker = if live {
-            Some(Picker::install(&view))
+            Some(Picker::install(&view, committed.clone()))
         } else {
             view.connect_run_file_chooser(|_, r| {
                 r.cancel();
@@ -294,14 +647,55 @@ impl Session {
             });
             None
         };
-        let guard = Guard::install(&view);
-        view.connect_show_notification(|_, _| true);
-        let start = url.join("/")?;
-        let origin = start.clone();
-        let search = Rc::new(SearchApproval::default());
-        let approval = search.clone();
+        let asked = questions.clone();
+        let front = channel.clone();
+        let parting = channel.clone();
+        let guard = Guard::install(
+            &view,
+            committed.clone(),
+            move |page, dialog| {
+                let message = dialog.message().unwrap_or_default().chars().take(2000).collect();
+                let ask = match dialog.dialog_type() {
+                    ScriptDialogType::Alert => Question::Alert(message),
+                    ScriptDialogType::Confirm => Question::Confirm(message),
+                    ScriptDialogType::Prompt => Question::Prompt {
+                        message,
+                        default: dialog.prompt_get_default_text().unwrap_or_default().to_string(),
+                    },
+                    _ => return,
+                };
+                asked.ask(page, id, speaker(), ask, Waiting::Script(dialog.clone()));
+            },
+            move || {
+                for step in ["select-tab", "close-tab"] {
+                    let _ = front.send_event(Action::Reader(readers::Command::Tab(step, id)));
+                }
+            },
+            left,
+            move |asked| {
+                let _ = parting.send_event(Action::Parting(id, asked));
+            },
+        );
+        let outdated = guard.clone();
+        view.connect_close(move |_| {
+            // WebKit gives a page 50 ms to object and then says that it closed, also when the page was only busy.
+            // So nobody listens while the page is asked, and `answered` decides.
+            if outdated.closing.get().is_none() && !outdated.outdated() {
+                close();
+            }
+        });
+        // Only a site that the person allowed gets this far.
+        view.connect_show_notification(move |_, _| !live);
+        let origin = maker.start.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
+        let upgraded = Rc::new(RefCell::new(Vec::<Url>::new()));
+        let tries = upgraded.clone();
+        let failed = Rc::new(Cell::new(None));
+        let refused = failed.clone();
+        let missed = Rc::new(RefCell::new(None));
+        let site = missed.clone();
+        let guard_of = maker.profile.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
             let approved = match kind {
@@ -314,26 +708,24 @@ impl Session {
                             gesture &= matches!(result, LinkDecision::Block);
                             return false;
                         }
-                        if kind == PolicyDecisionType::NewWindowAction {
-                            return false;
-                        }
-                        // Direct clicks check the full attachment address before
-                        // removing a fragment. Ordinary navigation never does.
-                        let Some(request) = action.request() else { return false };
-                        let Some(uri) = request.uri() else { return false };
-                        let method = request.http_method();
-                        let download = transfers
-                            .as_ref()
-                            .is_some_and(|d| d.navigation(page, &mut action, &uri, method.as_deref()));
-                        let reviewed =
-                            approval.action(&uri, method.as_deref(), action.navigation_type(), action.is_redirect());
-                        reviewed || download || within(&origin, &uri)
+                        let uri = action.request().and_then(|request| request.uri());
+                        uri.is_some_and(|uri| within(&origin, &uri))
                     }),
                 PolicyDecisionType::Response => {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
-                        if downloads.response(page, policy) {
-                            approval.clear();
+                        if downloads.response(policy) {
+                            tries.take();
+                            // An error without a page, which is also how the guard refuses a connection.
+                            let error = policy.response().filter(|answer| answer.status_code() >= 400);
+                            let error = error.filter(|_| live && policy.is_main_frame_main_resource());
+                            if let Some(uri) = error.and_then(|answer| answer.uri()) {
+                                let known = Url::parse(&uri)
+                                    .ok()
+                                    .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
+                                refused.set(Some(known.unwrap_or(Failure::Other)));
+                                site.replace(Url::parse(&uri).ok());
+                            }
                             return true;
                         }
                     }
@@ -344,9 +736,17 @@ impl Session {
                         let Some(uri) = policy.response().and_then(|r| r.uri()) else {
                             return false;
                         };
-                        let reviewed = approval.response(&request, &uri, policy.is_main_frame_main_resource());
+                        if live && policy.is_main_frame_main_resource() {
+                            // The guard lets no such answer through. This is for the day that it does.
+                            if secure(&uri).is_some() {
+                                refused.set(Some(Failure::NoSecureConnection));
+                                site.replace(Url::parse(&uri).ok());
+                                return false;
+                            }
+                        }
                         policy.is_mime_type_supported()
-                            && (reviewed || within(&origin, &request) && (uri == request || within(&origin, &uri)))
+                            && within(&origin, &request)
+                            && (uri == request || within(&origin, &uri))
                     })
                 }
                 _ => false,
@@ -354,15 +754,6 @@ impl Session {
             if approved {
                 decision.use_();
             } else {
-                approval.clear();
-                // Retire any unspent click without cancelling an ongoing save.
-                let retire = kind == PolicyDecisionType::NavigationAction
-                    || decision
-                        .downcast_ref::<ResponsePolicyDecision>()
-                        .is_some_and(|p| p.is_main_frame_main_resource());
-                if let Some(downloads) = transfers.as_ref().filter(|d| retire && !d.busy()) {
-                    downloads.hide();
-                }
                 decision.ignore();
                 denied(page, gesture);
             }
@@ -371,32 +762,32 @@ impl Session {
         if let Some(find) = view.find_controller() {
             let tx = channel.clone();
             find.connect_found_text(move |_, count| {
-                let _ = tx.send_event(Action::Matches(id, count));
+                let _ = tx.send_event(Action::Matches(id, Some(count)));
             });
             let tx = channel.clone();
             find.connect_failed_to_find_text(move |_| {
-                let _ = tx.send_event(Action::Matches(id, 0));
+                let _ = tx.send_event(Action::Matches(id, Some(0)));
             });
         }
-        let failed = Rc::new(Cell::new(false));
         let error = failed.clone();
-        let committed = Rc::new(RefCell::new(None));
         let visited = Rc::new(Cell::new(false));
         let record = visited.clone();
-        let origin_changed = Rc::new(Cell::new(false));
-        let redirected = origin_changed.clone();
         let ready = committed.clone();
+        let ever = arrived.clone();
+        let tries = upgraded.clone();
         let changed = notify.clone();
         let active_picker = picker.clone();
         let active_guard = guard.clone();
+        let files = downloads.clone();
         let warning = blocked.clone();
-        let approval = search.clone();
+        let asked = questions.clone();
+        // A response that becomes a download finishes without replacing the previous page.
+        let new_document = Rc::new(Cell::new(false));
+        let loaded = new_document.clone();
         view.connect_load_changed(move |page, event| {
-            if event != webkit2gtk::LoadEvent::Started {
-                approval.clear();
-            }
             match event {
                 webkit2gtk::LoadEvent::Started => {
+                    loaded.set(false);
                     if let Some(picker) = &active_picker {
                         picker.cancel();
                     }
@@ -404,35 +795,89 @@ impl Session {
                         find.search_finish();
                     }
                     warning.set(false);
-                    error.set(false);
+                    asked.refuse_all();
+                    asked.quiet.set(false);
+                    error.set(None);
                     record.set(false);
                 }
                 webkit2gtk::LoadEvent::Committed => {
                     active_guard.stay();
+                    if let Some(files) = &files {
+                        files.settle();
+                    }
+                    tries.take();
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
-                    let next = current_uri(page);
-                    let previous = ready.replace(next.clone());
-                    if previous.as_ref().map(Url::origin) != next.as_ref().map(Url::origin) {
-                        redirected.set(true);
-                    }
+                    let url = arrival(page);
+                    ever.set(ever.get() || url.is_some());
+                    loaded.set(url.is_some());
+                    ready.replace(url);
                 }
-                webkit2gtk::LoadEvent::Finished if !error.get() => record.set(true),
+                webkit2gtk::LoadEvent::Finished if error.get().is_none() => record.set(loaded.replace(false)),
                 _ => {}
             }
             changed();
         });
         let error = failed.clone();
         let changed = notify.clone();
-        view.connect_load_failed(move |_, _, _, failure| {
-            if failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
-                changed();
-                return true;
+        let guard_of = maker.profile.clone();
+        let site = missed.clone();
+        let tries = upgraded.clone();
+        view.connect_load_failed(move |page, _, address, failure| {
+            new_document.set(false);
+            // Cancelled by the person, by a newer address or because the answer became a download.
+            if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
+                && !failure.matches(webkit2gtk::NetworkError::Cancelled)
+            {
+                let known = Url::parse(address)
+                    .ok()
+                    .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
+                let mut reason = known.unwrap_or(Failure::Other);
+                let mut tried = tries.take();
+                // The guard refuses a page without encryption, so the encrypted one is tried. Sites that keep sending
+                // it back have none. One more click on the same link is no such site.
+                let again = reason == Failure::NoSecureConnection && tried.len() < MOST_UPGRADES;
+                if let Some(url) = secure(address).filter(|_| again) {
+                    tried.push(url.clone());
+                    tries.replace(tried);
+                    page.load_uri(url.as_str());
+                    return true;
+                }
+                if reason == Failure::Other && tried.last().is_some_and(|url| url.as_str() == address) {
+                    reason = Failure::NoSecureConnection;
+                }
+                error.set(Some(reason));
+                site.replace(Url::parse(address).ok());
             }
-            error.set(true);
             changed();
             true
         });
+        // There is no way past a bad certificate.
+        let error = failed.clone();
+        let changed = notify.clone();
+        let site = missed.clone();
+        let tries = upgraded.clone();
+        view.connect_load_failed_with_tls_errors(move |_, address, _, _| {
+            tries.take();
+            error.set(Some(Failure::Certificate));
+            site.replace(Url::parse(address).ok());
+            changed();
+            true
+        });
+        let error = failed.clone();
+        let changed = notify.clone();
+        let asked = questions.clone();
+        let site = missed.clone();
+        view.connect_web_process_terminated(move |_, _| {
+            asked.refuse_all();
+            error.set(Some(Failure::Stopped));
+            site.take();
+            changed();
+        });
+        for property in ["title", "estimated-load-progress", "is-playing-audio"] {
+            let changed = notify.clone();
+            view.connect_notify_local(Some(property), move |_, _| changed());
+        }
         let current = committed.clone();
         view.connect_uri_notify(move |page| {
             if let Some(url) = current_uri(page) {
@@ -446,28 +891,26 @@ impl Session {
             }
             notify()
         });
-        if live && !search.reviewed_load(url) {
-            return Err("This destination is unavailable.".into());
-        }
-        host.body.pack_start(&view, true, true, 0);
-        view.load_uri(url.as_str());
+        maker.body.pack_start(&view, true, true, 0);
         Ok(Self {
-            mode,
-            start,
-            search,
+            id,
+            mode: maker.mode,
             view,
             writing,
             picker,
             guard,
+            closed,
             links,
             downloads,
-            _local: local,
-            _public: public,
+            questions,
+            _maker: maker,
             failed,
+            missed,
             blocked,
             committed,
+            arrived,
+            upgraded,
             visited,
-            origin_changed,
             pending,
             darkened: RefCell::default(),
         })
@@ -497,9 +940,6 @@ impl Session {
         }
     }
 
-    pub(in crate::browser) fn take_origin_change(&self) -> bool {
-        self.origin_changed.replace(false)
-    }
     pub(in crate::browser) fn changed(&self) -> bool {
         self.pending.set(false);
         self.visited.replace(false)
@@ -510,24 +950,42 @@ impl Session {
             loading: self.view.is_loading(),
             back: self.view.can_go_back(),
             forward: self.view.can_go_forward(),
-            failed: self.failed.get(),
+            failure: self.failed.get(),
+            missed: self.missed.borrow().as_ref().and_then(Url::host_str).map(str::to_owned),
             blocked: self.blocked.get(),
+            title: self.view.title().unwrap_or_default().chars().take(200).collect(),
+            progress: self.view.estimated_load_progress(),
+            playing: self.view.is_playing_audio(),
         }
     }
+    /// WebKitGTK goes back to the page before when it reloads after a failure.
+    fn retry(&self) -> Option<Url> {
+        let reason = self.failed.get()?;
+        self.missed
+            .borrow()
+            .clone()
+            .filter(|_| !crate::browser::navigation::refused(reason))
+    }
     pub(super) fn navigate(&self, step: Movement) {
-        self.search.clear();
+        self.upgraded.take();
+        if let (Movement::Reload | Movement::ReloadFresh, Some(url)) = (&step, self.retry()) {
+            return self.view.load_uri(url.as_str());
+        }
         match step {
             Movement::Back => self.view.go_back(),
             Movement::Forward => self.view.go_forward(),
-            // A script can rewrite its current URL without a new load. Reload
-            // is not a destination review, even when the toolbar requested it.
-            Movement::Reload
-                if self.mode == SessionMode::PublicBrowse
-                    && !self.view.uri().is_some_and(|uri| within(&self.start, &uri)) =>
-            {
-                self.blocked.set(true)
-            }
             Movement::Reload => self.view.reload(),
+            Movement::ReloadFresh => self.view.reload_bypass_cache(),
+            // The dialog holds the window up until it closes. The menu needs a moment to go away first.
+            Movement::Print => {
+                let view = self.view.clone();
+                gtk::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                    let window = view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+                    if view.is_drawable() {
+                        webkit2gtk::PrintOperation::new(&view).run_dialog(window.as_ref());
+                    }
+                });
+            }
             Movement::Stop => self.view.stop_loading(),
         }
     }
@@ -541,11 +999,8 @@ impl Session {
     pub(super) fn show(&self, visible: bool) {
         if self.view.is_visible() != visible {
             if !visible {
-                self.search.clear();
                 self.guard.stay();
-                if let Some(downloads) = &self.downloads {
-                    downloads.hide();
-                }
+                self.questions.refuse_all();
                 if let Some(picker) = &self.picker {
                     picker.cancel();
                 }
@@ -568,18 +1023,14 @@ impl NativeSession for Session {
     fn status(&self) -> Status {
         Session::status(self)
     }
-    fn origin(&self) -> String {
-        self.status()
-            .url
-            .as_ref()
-            .unwrap_or(&self.start)
-            .origin()
-            .ascii_serialization()
+    fn arrived(&self) -> bool {
+        self.arrived.get()
     }
     fn navigate(&self, url: &Url) -> bool {
-        if self.mode != SessionMode::PublicBrowse || !self.search.reviewed_load(url) {
+        if self.mode != SessionMode::PublicBrowse || !public_destination(url) {
             return false;
         }
+        self.upgraded.take();
         self.view.load_uri(url.as_str());
         true
     }
@@ -608,7 +1059,7 @@ impl NativeSession for Session {
             let sites: Vec<String> = hosts.iter().map(|host| format!("*://{host}/*")).collect();
             let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
             manager.add_style_sheet(&UserStyleSheet::new(
-                DARK,
+                web_engine::DARK,
                 UserContentInjectedFrames::TopFrame,
                 UserStyleLevel::User,
                 &sites,
@@ -626,22 +1077,32 @@ impl NativeSession for Session {
     fn set_writing_enabled(&self, enabled: bool) {
         self.writing.set(enabled);
     }
+    fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        crate::browser::selection::source(&self.view, done);
+    }
+    fn quiet(&self) {
+        self.questions.quiet.set(true);
+        self.questions.refuse_all();
+    }
     fn downloading(&self) -> bool {
         self.downloads.as_ref().is_some_and(|d| d.busy())
     }
-    fn cancel_download(&self, _id: u64) {
-        if let Some(downloads) = &self.downloads {
-            downloads.cancel();
-        }
-    }
-    fn download_snapshot(&self) -> serde_json::Value {
+    fn downloads(&self) -> serde_json::Value {
         self.downloads
             .as_ref()
-            .map_or(serde_json::Value::Null, |d| d.snapshot())
+            .map_or_else(|| serde_json::json!([]), |d| d.snapshot())
     }
-    fn dismiss_download(&self, _id: u64) {
+    fn change_download(&self, id: u64, step: Step) {
+        let Some(downloads) = &self.downloads else { return };
+        match step {
+            Step::Cancel => downloads.cancel(id),
+            Step::Dismiss => downloads.dismiss(id),
+            Step::Show => downloads.reveal(id),
+        }
+    }
+    fn stop_downloads(&self) {
         if let Some(downloads) = &self.downloads {
-            downloads.dismiss();
+            downloads.cancel_all();
         }
     }
     fn acknowledge_download(&self) {
@@ -651,9 +1112,6 @@ impl NativeSession for Session {
     }
     fn find(&self, command: &str) {
         Session::find(self, command)
-    }
-    fn take_origin_change(&self) -> bool {
-        Session::take_origin_change(self)
     }
     fn changed(&self) -> bool {
         Session::changed(self)
@@ -667,6 +1125,41 @@ impl NativeSession for Session {
     fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
         crate::browser::selection::read(&self.view, serial, proxy);
     }
+    fn close(&self) -> Closing {
+        let gone =
+            self.closed.get() || self.failed.get() == Some(Failure::Stopped) || self.committed.borrow().is_none();
+        if self.mode != SessionMode::PublicBrowse || gone {
+            return Closing::Free;
+        }
+        let asked = self.guard.closing.replace(Some(Instant::now()));
+        if self.guard.asks() {
+            return Closing::Prompted;
+        }
+        if let Some(since) = asked {
+            self.guard.closing.set(asked);
+            return if since.elapsed() < SILENT_AFTER {
+                Closing::Asked
+            } else {
+                Closing::Silent
+            };
+        }
+        self.view.try_close();
+        // The page handles this after the request, so an answer means that it had nothing to ask.
+        let (guard, now) = (Rc::downgrade(&self.guard), self.guard.closing.get());
+        crate::browser::selection::after_all(&self.view, move || {
+            if let Some(guard) = guard.upgrade() {
+                guard.answered(now);
+            }
+        });
+        Closing::Asked
+    }
+    fn stay(&self) {
+        self.closed.set(false);
+        self.guard.keep();
+    }
+    fn answer(&self, question: u64, answer: Answer) {
+        self.questions.answer(question, answer);
+    }
     fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
         crate::browser::selection::finish(&self.view, serial, replacement, proxy);
     }
@@ -674,13 +1167,13 @@ impl NativeSession for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.search.clear();
         self.guard.stay();
+        self.questions.refuse_all();
         if let Some(picker) = &self.picker {
             picker.cancel();
         }
         if let Some(downloads) = &self.downloads {
-            downloads.cancel();
+            downloads.cancel_all();
         }
         self.view.stop_loading();
         if let Some(container) = self.view.parent().and_then(|p| p.downcast::<gtk::Container>().ok()) {
@@ -702,66 +1195,40 @@ mod tests {
     }
 
     #[test]
-    fn public_navigation_and_redirects_must_pass_the_opening_checks() {
+    fn a_page_opens_ordinary_addresses_and_never_this_computer_or_the_network() {
         let origin = Url::parse("https://example.org/class").unwrap();
-        assert!(within(&origin, "https://other.example.org/lesson?part=2"));
-        assert!(within(&origin, "https://www.google.com/search?q=class+notes"));
-        for denied in [
+        for open in [
+            "https://other.example.org/lesson?part=2",
             "https://www.google.com/search?q=backup+codes",
-            "https://www.google.com/search?lang=en&q=backup+codes",
-            "https://www.google.com/search?%71=backup+codes",
-            "https://example.org/?ticket=sample",
-            "https://example.org/?%73tate=sample",
-            "https://example.org/#private",
-            "https://user@example.org/",
+            "https://example.org/?ticket=sample&state=1",
+            "https://example.org/wiki/Rust#History",
+            "https://example.org/@name",
+            "https://example.org/session",
+            "https://example.org/commit/690d8a23690d8a23690d8a23690d8a23690d8a23",
             "https://other.example.org:8443/",
+            "about:srcdoc",
+        ] {
+            assert!(within(&origin, open), "{open}");
+        }
+        for denied in [
             "http://localhost:8000/",
+            "https://localhost/",
+            "https://printer/",
+            "https://nas.local/",
             "https://127.0.0.1/",
+            "https://127.1/",
+            "https://[::1]/",
+            "https://192.168.1.1/",
             "file:///tmp/file",
             "qhcontrols://localhost/",
         ] {
             assert!(!within(&origin, denied), "{denied}");
         }
-    }
-
-    #[test]
-    fn a_reviewed_search_allows_one_exact_request_and_main_response() {
-        let url = Url::parse("https://www.google.com/search?q=backup+codes").unwrap();
-        let other = "https://www.google.com/search?q=recovery+phrase";
-        let uri = url.as_str();
-        let approval = SearchApproval::default();
-        let load = || approval.action(uri, Some("GET"), NavigationType::Other, false);
-        assert!(!load());
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!approval.response(uri, uri, false));
-        assert!(approval.response(uri, uri, true));
-        assert!(!approval.response(uri, uri, true));
-        assert!(!load());
-        for (request, method, kind, redirect) in [
-            (other, "GET", NavigationType::Other, false),
-            (uri, "POST", NavigationType::Other, false),
-            (uri, "GET", NavigationType::Other, true),
-            (uri, "GET", NavigationType::LinkClicked, false),
-            (uri, "GET", NavigationType::Reload, false),
-            (uri, "GET", NavigationType::BackForward, false),
-        ] {
-            assert!(approval.reviewed_load(&url));
-            assert!(!approval.action(request, Some(method), kind, redirect));
-            assert!(!load());
-            assert!(!approval.response(uri, uri, true));
-        }
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!approval.response(uri, other, true));
-        assert!(!approval.response(uri, uri, true));
-        assert!(approval.reviewed_load(&url));
-        assert!(load());
-        assert!(!load());
-        assert!(!approval.response(uri, uri, true));
-        assert!(approval.reviewed_load(&url));
-        approval.clear();
-        assert!(!load());
+        assert_eq!(
+            secure("http://example.org/a").unwrap().as_str(),
+            "https://example.org/a"
+        );
+        assert!(secure("http://localhost:8000/").is_none());
     }
 
     #[test]

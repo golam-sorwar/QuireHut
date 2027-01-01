@@ -1,179 +1,194 @@
-//! A tab owns its view and back/forward stack. Only an explicit confirmation
-//! in trusted controls can turn a restored address into a network request.
-use super::{library, resources, Page, Tabs};
-use std::time::Instant;
+//! The tabs of the window. An open website belongs to its tab and ends with it.
+//! A tab without a page only remembers an address, and loads it when it is shown.
+use super::{
+    library,
+    profile_id::{spell, Id},
+    project::{Membership, Project},
+    resources,
+    studio::Sent,
+    Page, Tabs,
+};
 use tauri::Url;
 
-pub(super) struct ArticleTransfer {
-    pub id: String,
-    pub state: ArticleState,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ArticleState {
-    Pending(Instant),
-    Retry,
-    Opened,
-    Durable,
-    Closed,
-}
-
-pub(super) struct Tab<V> {
+pub(super) struct Tab {
     pub id: u64,
+    /// The tab that a pop-up returns to when it closes.
+    opener: Option<u64>,
     pub private: bool,
+    /// Whose sign-ins its websites get. Without one it is the first profile.
+    pub profile: Option<Id>,
     label: String,
     pub pinned: bool,
-    keep: bool,
     pub suspended: bool,
-    inactive_since: Option<Instant>,
     pub zoom: i32,
-    pub view: Option<V>,
-    #[cfg(target_os = "linux")]
-    pub palette: std::cell::Cell<Option<(ff_broker::Theme, u8, u8)>>,
-    pub markdown: Option<String>,
-    pub transfer: Option<ArticleTransfer>,
-    pub project: Option<super::project::Project>,
+    /// The site that the zoom belongs to.
+    #[cfg(feature = "project-preview")]
+    site: Option<String>,
+    pub project: Option<Project>,
+    /// Where a tab without a page goes when it is shown.
+    address: Option<Url>,
+    /// The page that is shown, by number, and its address. Another page gets another number.
     pub document: u64,
-    pub history: Vec<Url>,
-    pub index: usize,
+    #[cfg(any(test, feature = "project-preview"))]
+    seen: Option<Url>,
+    pub sent: Option<Sent>,
 }
 
-impl<V> Tab<V> {
-    fn blank(id: u64, private: bool) -> Self {
+impl Tab {
+    fn blank(id: u64, private: bool, profile: Option<Id>) -> Self {
         Self {
             id,
+            opener: None,
             private,
+            profile: profile.filter(|_| !private),
             label: String::new(),
             pinned: false,
-            keep: false,
             suspended: false,
-            inactive_since: None,
             zoom: 100,
-            view: None,
-            #[cfg(target_os = "linux")]
-            palette: std::cell::Cell::new(None),
-            markdown: None,
-            transfer: None,
+            #[cfg(feature = "project-preview")]
+            site: None,
             project: None,
+            address: None,
             document: 0,
-            history: Vec::new(),
-            index: 0,
+            #[cfg(any(test, feature = "project-preview"))]
+            seen: None,
+            sent: None,
         }
     }
     pub fn loaded(&self) -> bool {
-        self.project.is_some() || self.view.is_some()
+        self.project.is_some()
     }
-    pub fn url(&self) -> Option<&Url> {
-        self.history.get(self.index)
+    pub fn local_project(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| !p.live())
     }
+    /// The website of this tab, whether it is open or asleep.
+    pub fn url(&self) -> Option<Url> {
+        match &self.project {
+            Some(project) => project.url().filter(|_| project.live()),
+            None => self.address.clone(),
+        }
+    }
+    /// The address for opening the website again while the Browser runs. A sign-in only works once.
+    fn again(&self) -> Option<Url> {
+        self.url().filter(|url| !super::project::sign_in(url))
+    }
+    /// The address, when it may be kept on the disk as it is.
     fn restorable(&self) -> Option<Url> {
-        if self.private || self.project.is_some() {
-            return None;
-        }
-        let url = self.url()?;
-        library::clean(url).filter(|clean| clean == url)
+        let url = self.url().filter(|_| !self.private)?;
+        library::clean(&url).filter(|clean| *clean == url)
     }
-    pub fn article_deadline(&self) -> Option<Instant> {
-        match self.transfer.as_ref()?.state {
-            ArticleState::Pending(until) => Some(until),
-            _ => None,
-        }
-    }
-    pub fn unconfirmed_article(&self) -> bool {
-        self.transfer.as_ref().is_some_and(|t| {
-            matches!(
-                t.state,
-                ArticleState::Pending(_) | ArticleState::Retry | ArticleState::Opened
-            )
-        })
-    }
-    fn eligible(&self, active: u64, split: Option<u64>) -> bool {
+    fn can_sleep(&self, active: u64, split: Option<u64>) -> bool {
         self.id != active
             && split != Some(self.id)
             && !self.pinned
-            && !self.keep
-            && self.article_deadline().is_none()
-            && self.view.is_some()
-            && self.restorable().is_some()
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| p.live() && !p.downloading() && !p.status().playing)
+            && !self.private
+            && self.again().is_some()
     }
-    pub(super) fn unload(&mut self) {
-        self.view = None;
-        // An opened document is not necessarily recoverable. Until it is,
-        // retain the original text and identity for retry without a new fetch.
-        if !self.unconfirmed_article() {
-            self.markdown = None;
-            self.transfer = None;
-        }
-        self.inactive_since = None;
+    /// Ends the page and remembers where it was. What a person typed into it is gone.
+    fn sleep(&mut self, address: Option<Url>) {
+        self.project = None;
+        self.address = address;
         self.suspended = true;
     }
-    pub fn commit(&mut self, view: V, document: u64, url: Url, index: Option<usize>) {
-        if let Some(i) = index {
-            self.index = i;
-        } else {
-            self.history.truncate(self.index + 1);
-            self.history.push(url);
-            self.index = self.history.len() - 1;
+    pub fn show(&mut self, project: Project) {
+        // A local project has a session of its own. The tab stays in its profile for the next website.
+        if project.live() {
+            self.profile = project.kept();
         }
-        self.document = document;
-        self.transfer = None;
-        self.inactive_since = None;
+        self.project = Some(project);
+        self.address = None;
         self.suspended = false;
-        #[cfg(target_os = "linux")]
-        self.palette.set(None);
-        self.view = Some(view);
+    }
+    pub fn set_zoom(&mut self, percent: i32) {
+        if self.zoom == percent {
+            return;
+        }
+        if let Some(project) = &self.project {
+            project.zoom(f64::from(percent) / 100.);
+        }
+        self.zoom = percent;
+    }
+    /// Shows another site at its own zoom. Pages of the same site keep the one they have.
+    #[cfg(feature = "project-preview")]
+    pub fn arrive(&mut self, site: String, zoom: i32) {
+        if self.site.as_ref() != Some(&site) {
+            self.set_zoom(zoom);
+            self.site = Some(site);
+        }
+    }
+    /// Whether the saved zoom of this site applies here. Private tabs and local projects keep their own.
+    #[cfg(feature = "project-preview")]
+    pub fn zooms_with(&self, site: &str) -> bool {
+        !self.private && !self.local_project() && self.site.as_deref() == Some(site)
+    }
+    #[cfg(test)]
+    pub fn visit(&mut self, url: Url) {
+        match &self.project {
+            Some(project) => project.visit(&url),
+            None => self.show(Project::made_up(url)),
+        }
     }
 }
 
-pub(super) struct Readers<V> {
-    pub slots: Vec<Tab<V>>,
+pub(super) struct Readers {
+    pub slots: Vec<Tab>,
     active: u64,
     pub split: Option<u64>,
     /// The current tab is the right pane of the split.
     flipped: bool,
     last: u64,
-    closed: Vec<Url>,
+    #[cfg(any(test, feature = "project-preview"))]
+    documents: u64,
+    closed: Vec<(Url, Option<Id>)>,
     pub(super) scheduler: resources::Scheduler,
 }
 
-impl<V> Default for Readers<V> {
+impl Default for Readers {
     fn default() -> Self {
         Self {
-            slots: vec![Tab::blank(1, false)],
+            slots: vec![Tab::blank(1, false, None)],
             active: 1,
             split: None,
             flipped: false,
             last: 1,
+            #[cfg(any(test, feature = "project-preview"))]
+            documents: 0,
             closed: vec![],
             scheduler: resources::Scheduler::default(),
         }
     }
 }
 
-impl<V> Readers<V> {
+impl Readers {
     // A close always selects a neighbour or creates a new blank tab before
     // returning. No other operation removes slots or recycles their IDs.
-    pub fn active(&self) -> &Tab<V> {
+    pub fn active(&self) -> &Tab {
         self.slots.iter().find(|t| t.id == self.active).expect("live reader")
     }
-    pub fn active_mut(&mut self) -> &mut Tab<V> {
+    pub fn active_mut(&mut self) -> &mut Tab {
         self.slots
             .iter_mut()
             .find(|t| t.id == self.active)
             .expect("live reader")
     }
     pub fn add(&mut self, private: bool) {
+        // A new tab continues in the profile of the one in front.
+        let profile = self.active().profile;
         self.last += 1;
         self.active = self.last;
-        self.slots.push(Tab::blank(self.last, private));
+        self.slots.push(Tab::blank(self.last, private, profile));
         self.sanitize_split();
     }
-    pub fn split_tab(&self) -> Option<&Tab<V>> {
+    pub fn split_tab(&self) -> Option<&Tab> {
         let id = self.split?;
         self.slots.iter().find(|t| t.id == id && t.id != self.active)
     }
     /// The two visible tabs, left one first.
-    pub fn panes(&self) -> Option<(&Tab<V>, &Tab<V>)> {
+    pub fn panes(&self) -> Option<(&Tab, &Tab)> {
         let (current, other) = (self.active(), self.split_tab()?);
         Some(if self.flipped {
             (other, current)
@@ -190,10 +205,18 @@ impl<V> Readers<V> {
         self.active = id;
         self.sanitize_split();
     }
-    /// Makes the pane that shows this document current.
-    pub fn focus_document(&mut self, document: u64) {
-        if let Some(id) = self.split_tab().filter(|t| t.document == document).map(|t| t.id) {
-            self.focus(id);
+    /// Whether the tab shows another page than at the last look. It then gets a number of its own.
+    #[cfg(any(test, feature = "project-preview"))]
+    pub fn turn(&mut self, id: u64, visited: bool) {
+        let next = self.documents + 1;
+        let Some(tab) = self.slots.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let now = tab.url();
+        if visited || now != tab.seen {
+            self.documents = next;
+            tab.document = next;
+            tab.seen = now;
         }
     }
     fn sanitize_split(&mut self) {
@@ -217,7 +240,7 @@ impl<V> Readers<V> {
         }
         let active_id = self.active;
         let active_private = self.active().private;
-        // Prefer another loaded tab with matching privacy; fall back to any matching tab.
+        // Prefer another loaded tab with matching privacy; fall back to one that can be woken.
         let candidate = self
             .slots
             .iter()
@@ -225,7 +248,7 @@ impl<V> Readers<V> {
             .or_else(|| {
                 self.slots
                     .iter()
-                    .find(|t| t.id != active_id && t.private == active_private)
+                    .find(|t| t.id != active_id && t.private == active_private && t.address.is_some())
             })
             .map(|t| t.id);
         self.split = candidate;
@@ -268,9 +291,8 @@ impl<V> Readers<V> {
         }
         self.slots[index] = Tab {
             pinned: old.pinned,
-            keep: old.keep,
             zoom: old.zoom,
-            ..Tab::blank(self.last, old.private)
+            ..Tab::blank(self.last, old.private, old.profile)
         };
     }
     pub fn can_reopen(&self) -> bool {
@@ -278,35 +300,6 @@ impl<V> Readers<V> {
     }
     pub fn forget(&mut self) {
         self.closed.clear()
-    }
-    // Derive eligibility from native state, including on the timer event.
-    pub(super) fn background(&mut self, now: Instant) -> (usize, Option<(usize, Instant)>) {
-        let mut loaded = 0;
-        let mut oldest = None;
-        for (index, tab) in self.slots.iter_mut().enumerate() {
-            if let Some(transfer) = &mut tab.transfer {
-                if matches!(transfer.state, ArticleState::Pending(until) if now >= until) {
-                    transfer.state = ArticleState::Retry;
-                }
-                // Show still needs the original text during an active wake review.
-                if matches!(transfer.state, ArticleState::Durable | ArticleState::Closed)
-                    && tab.id != self.active
-                    && !tab.loaded()
-                {
-                    tab.unload();
-                }
-            }
-            loaded += usize::from(tab.loaded());
-            if tab.eligible(self.active, self.split) {
-                let since = *tab.inactive_since.get_or_insert(now);
-                if oldest.is_none_or(|(_, t)| since < t) {
-                    oldest = Some((index, since));
-                }
-            } else {
-                tab.inactive_since = None;
-            }
-        }
-        (loaded, oldest)
     }
     pub fn describe(&self, focused: bool) -> Vec<serde_json::Value> {
         let private = self.active().private;
@@ -320,7 +313,8 @@ impl<V> Readers<V> {
                 let origin = t.project.as_ref().filter(|_| !hidden).map(|p| p.origin());
                 let live = t.project.as_ref().is_some_and(|p| p.live());
                 let muted = t.project.as_ref().is_some_and(|p| p.muted());
-                let download = t.project.as_ref().filter(|_| shared).map(|p| p.download());
+                let status = t.project.as_ref().filter(|_| live && !hidden).map(|p| p.status());
+                let downloads = t.project.as_ref().filter(|_| shared).map(|p| p.downloads());
                 let title = if hidden {
                     "Private tab".to_owned()
                 } else if live {
@@ -328,16 +322,20 @@ impl<V> Readers<V> {
                 } else if origin.is_some() {
                     format!("Session {}", t.id)
                 } else {
-                    t.url().and_then(Url::host_str).unwrap_or("New tab").to_owned()
+                    t.address.as_ref().and_then(Url::host_str).unwrap_or("New tab").to_owned()
                 };
                 let split_member = self.split == Some(t.id);
-                let suspended = t.suspended || (!t.loaded() && t.url().is_some());
-                let eligible = t.eligible(self.active, self.split);
+                let suspended = t.suspended || t.address.is_some() && !t.loaded();
+                let profile = t.profile.filter(|_| t.loaded()).map(spell);
                 serde_json::json!({"id":t.id.to_string(),"title":title,"label":label,"local":origin.is_some()&&!live,"origin":origin,
-                "live":live,"muted":muted,"download":download,
-                "current":current,"split":split_member,"private":t.private,"pinned":t.pinned,"keep":t.keep,
-                "loaded":t.loaded(),"suspended":suspended,"canSuspend":eligible,
-                "blank":!t.loaded()&&t.url().is_none(),"eligible":eligible})
+                "live":live,"muted":muted,
+                "pageTitle":status.as_ref().map(|s| s.title.as_str()).filter(|s| !s.trim().is_empty()),
+                "audible":status.as_ref().is_some_and(|s| s.playing),
+                "failed":status.as_ref().is_some_and(|s| s.failure.is_some()),
+                "downloads":downloads,
+                "current":current,"split":split_member,"private":t.private,"pinned":t.pinned,"profile":profile,
+                "loaded":t.loaded(),"suspended":suspended,"canSuspend":t.can_sleep(self.active, self.split),
+                "blank":!t.loaded()&&t.address.is_none()})
             })
             .collect()
     }
@@ -413,7 +411,8 @@ pub(super) fn parse(text: &str) -> Option<Command> {
         "new-private" => Command::New(true),
         "reopen" => Command::Reopen,
         "library" => Command::Library,
-        "bookmark" | "clear-history" | "history-on" | "history-off" => Command::Saved(text.into()),
+        "bookmark" | "clear-history" | "clear-history-hour" | "clear-history-day" | "history-on" | "history-keep"
+        | "history-off" => Command::Saved(text.into()),
         "zoom-in" => Command::Zoom(10),
         "zoom-out" => Command::Zoom(-10),
         "zoom-reset" => Command::Zoom(0),
@@ -427,7 +426,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
             let n = identifier(id)?;
             if matches!(
                 action,
-                "visit-bookmark" | "visit-history" | "forget-bookmark" | "forget-history"
+                "visit-bookmark" | "visit-history" | "forget-bookmark" | "forget-history" | "forget-site"
             ) {
                 return Some(Command::Saved(text.into()));
             }
@@ -435,13 +434,11 @@ pub(super) fn parse(text: &str) -> Option<Command> {
                 "reset-tab",
                 "pin-tab",
                 "mute-tab",
-                "keep-tab",
                 "select-tab",
                 "close-tab",
                 "duplicate-tab",
                 "left-tab",
                 "right-tab",
-                "unload-tab",
                 "suspend-tab",
                 "wake-tab",
                 "split-tab",
@@ -469,12 +466,76 @@ impl<V> Tabs<V> {
         self.readers.add(private);
         self.reveal();
     }
+    /// Whose sign-ins a website gets in the current tab. All private tabs are one session.
+    #[cfg(feature = "project-preview")]
+    pub fn membership(&self) -> Membership {
+        let tab = self.readers.active();
+        if !tab.private {
+            return Membership::Kept(tab.profile);
+        }
+        let mut others = self.readers.slots.iter().filter(|t| t.private);
+        Membership::Private(others.find_map(|t| t.project.as_ref()?.profile()))
+    }
+    #[cfg(not(feature = "project-preview"))]
+    pub fn membership(&self) -> Membership {}
+    /// Whether a page of this tab can be seen right now.
+    #[cfg(feature = "project-preview")]
+    pub fn in_view(&self, id: u64) -> bool {
+        let readers = &self.readers;
+        self.selected == Some(Page::Web)
+            && !self.resources
+            && !self.library_open
+            && (readers.active == id || readers.split == Some(id))
+    }
+    /// Whether a file still arrives in a tab of this profile.
+    #[cfg(feature = "project-preview")]
+    pub fn downloads_into(&self, profile: Id, first: bool) -> bool {
+        self.readers.slots.iter().any(|tab| {
+            !tab.private
+                && (tab.profile == Some(profile) || first && tab.profile.is_none())
+                && tab.project.as_ref().is_some_and(Project::downloading)
+        })
+    }
+    /// Ends the pages of a profile before its data goes, because an open page could write it again.
+    #[cfg(feature = "project-preview")]
+    pub fn sleep_profile(&mut self, profile: Id, first: bool) {
+        for tab in self.readers.slots.iter_mut().filter(|t| !t.private) {
+            let member = tab.profile == Some(profile) || first && tab.profile.is_none();
+            if member && tab.project.as_ref().is_some_and(Project::live) {
+                let address = tab.again();
+                tab.sleep(address);
+            }
+        }
+        if self.selected == Some(Page::Web) {
+            self.reveal();
+        }
+    }
+    /// Gives a pop-up a tab. Its page stays connected to the one that opened it.
+    #[cfg(feature = "project-preview")]
+    pub fn adopt(&mut self, opener: u64, view: u64, background: bool) -> bool {
+        let Some(source) = self.readers.slots.iter().find(|t| t.id == opener) else {
+            return false;
+        };
+        let Some(project) = source.project.as_ref().and_then(|p| p.adopt(view)) else {
+            return false;
+        };
+        let mut tab = Tab::blank(view, source.private, source.profile);
+        tab.opener = Some(opener);
+        tab.project = Some(project);
+        self.readers.slots.push(tab);
+        if !background {
+            self.readers.focus(view);
+            self.reveal();
+        }
+        true
+    }
     pub fn reopen(&mut self) -> Option<Url> {
         if self.private() {
             return None;
         }
-        let url = self.readers.closed.pop()?;
+        let (url, profile) = self.readers.closed.pop()?;
         self.start(false);
+        self.readers.active_mut().profile = profile;
         Some(url)
     }
     fn session_index(&self, id: u64) -> Option<usize> {
@@ -495,8 +556,9 @@ impl<V> Tabs<V> {
     }
     fn reset_index(&self, id: u64) -> Option<usize> {
         let index = self.session_index(id)?;
-        let session = self.readers.slots[index].project.as_ref()?;
-        (!session.downloading()).then_some(index)
+        // The cookies of a website belong to its profile, which other tabs may use too.
+        let tab = &self.readers.slots[index];
+        (tab.local_project() && !tab.project.as_ref()?.downloading()).then_some(index)
     }
     pub fn can_reset_session(&self, id: u64) -> bool {
         self.reset_index(id).is_some()
@@ -520,7 +582,6 @@ impl<V> Tabs<V> {
         match op {
             "pin-tab" => {
                 t.pinned = !t.pinned;
-                t.inactive_since = None;
                 slots.sort_by_key(|t| !t.pinned);
             }
             "mute-tab" => {
@@ -528,18 +589,12 @@ impl<V> Tabs<V> {
                     project.mute(!project.muted());
                 }
             }
-            "keep-tab" => {
-                t.keep = !t.keep;
-                t.inactive_since = None;
-            }
-            "unload-tab" | "suspend-tab"
-                if (self.resources || op == "suspend-tab") && t.eligible(self.readers.active, self.readers.split) =>
-            {
-                t.unload();
+            "suspend-tab" if t.can_sleep(self.readers.active, self.readers.split) => {
+                let address = t.url();
+                t.sleep(address);
             }
             "select-tab" | "wake-tab" => {
                 t.suspended = false;
-                t.inactive_since = None;
                 self.readers.focus(id);
                 self.reveal();
             }
@@ -558,11 +613,12 @@ impl<V> Tabs<V> {
             }
             "duplicate-tab" if current || !t.private => {
                 let url = match &t.project {
-                    Some(project) => project.duplicate_url()?,
-                    None => t.url()?.clone(),
+                    Some(project) if !project.live() => project.duplicate_url()?,
+                    _ => t.again()?,
                 };
-                let private = t.private;
+                let (private, profile) = (t.private, t.profile);
                 self.start(private);
+                self.readers.active_mut().profile = profile;
                 return Some(url);
             }
             "close-tab" => {
@@ -571,9 +627,10 @@ impl<V> Tabs<V> {
                     if closed.len() == 20 {
                         closed.remove(0);
                     }
-                    closed.push(url);
+                    closed.push((url, t.profile));
                 }
                 let closing_split = self.readers.split == Some(id);
+                let (opener, profile) = (t.opener, t.profile);
                 if slots.remove(index).private && !slots.iter().any(|tab| tab.private) {
                     self.readers.scheduler.end_private_session();
                 }
@@ -586,9 +643,12 @@ impl<V> Tabs<V> {
                 }
                 self.readers.split = None;
                 if slots.is_empty() {
-                    self.readers.add(false)
+                    self.readers.last += 1;
+                    self.readers.active = self.readers.last;
+                    self.readers.slots.push(Tab::blank(self.readers.last, false, profile));
                 } else {
-                    self.readers.active = slots[index.min(slots.len() - 1)].id;
+                    let back = opener.filter(|id| slots.iter().any(|t| t.id == *id));
+                    self.readers.active = back.unwrap_or(slots[index.min(slots.len() - 1)].id);
                 }
                 if !current {
                     return None;
@@ -598,7 +658,7 @@ impl<V> Tabs<V> {
             _ => {}
         }
         if matches!(op, "select-tab" | "wake-tab" | "close-tab") && self.selected.is_none() {
-            return self.readers.active().restorable();
+            return self.readers.active().url();
         }
         None
     }
@@ -612,7 +672,7 @@ impl<V> Tabs<V> {
         let replace_blank = self.readers.slots.len() == 1
             && !self.readers.slots[0].private
             && !self.readers.slots[0].loaded()
-            && self.readers.slots[0].url().is_none();
+            && self.readers.slots[0].address.is_none();
         if replace_blank {
             self.readers.slots.clear();
         }
@@ -626,17 +686,18 @@ impl<V> Tabs<V> {
             };
             self.readers.last += 1;
             let id = self.readers.last;
-            let mut tab = Tab::blank(id, false);
+            let mut tab = Tab::blank(id, false, entry.profile);
             tab.pinned = entry.pinned;
             tab.suspended = true;
-            tab.history.push(clean);
-            tab.index = 0;
+            tab.address = Some(clean);
             self.readers.slots.push(tab);
             created_ids.push(id);
         }
         if created_ids.is_empty() {
             if self.readers.slots.is_empty() {
-                self.readers.add(false);
+                self.readers.last += 1;
+                self.readers.active = self.readers.last;
+                self.readers.slots.push(Tab::blank(self.readers.last, false, None));
             }
             return None;
         }
@@ -658,14 +719,13 @@ impl<V> Tabs<V> {
         self.readers.slots.sort_by_key(|t| !t.pinned);
         self.readers.sanitize_split();
         self.reveal();
-        self.readers.active().restorable()
+        self.readers.active().url()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
 
     #[test]
     fn session_commands_accept_one_canonical_tab_and_a_short_plain_label() {
@@ -694,18 +754,18 @@ mod tests {
 
     #[test]
     fn inactive_private_tabs_never_report_or_duplicate_their_site_or_name() {
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         tabs.readers.active_mut().label = "Work".into();
         tabs.start(true);
         let url = Url::parse("https://private.example.org/path").unwrap();
         let private = tabs.readers.active_mut();
         private.label = "Personal".into();
-        private.commit((), 7, url, None);
+        private.visit(url);
         tabs.reveal();
         let visible = tabs.readers.describe(true);
         assert_eq!(visible[0]["label"], "");
         assert_eq!(visible[1]["label"], "Personal");
-        assert_eq!(visible[1]["title"], "private.example.org");
+        assert_eq!(visible[1]["title"], "https://private.example.org");
         assert_eq!(tabs.readers.describe(false)[1]["label"], "");
         tabs.tab("select-tab", 1);
         let hidden = tabs.readers.describe(true);
@@ -718,10 +778,10 @@ mod tests {
     }
 
     #[test]
-    fn reset_is_never_an_alternate_way_to_close_an_ordinary_reader() {
-        let mut tabs = Tabs::default();
+    fn reset_is_never_an_alternate_way_to_close_a_sleeping_tab() {
+        let mut tabs = Tabs::<()>::default();
         let url = Url::parse("https://example.org/help").unwrap();
-        tabs.readers.active_mut().commit((), 7, url.clone(), None);
+        tabs.readers.active_mut().sleep(Some(url.clone()));
         tabs.reveal();
         tabs.resources = true;
         assert!(!tabs.can_reset_session(1));
@@ -729,28 +789,24 @@ mod tests {
         tabs.label(1, "test".into());
         assert_eq!(tabs.readers.active().id, 1);
         assert!(tabs.readers.active().label.is_empty());
-        assert_eq!(tabs.readers.active().url(), Some(&url));
+        assert_eq!(tabs.readers.active().url(), Some(url));
     }
 
     #[test]
-    fn replacing_a_slot_preserves_only_tab_preferences_and_invalidates_old_events() {
-        let mut tabs = Tabs::default();
+    fn a_reset_tab_keeps_only_its_place_and_gets_another_number() {
+        let mut tabs = Tabs::<()>::default();
         tabs.start(true);
         tabs.tab("pin-tab", 2);
-        tabs.tab("keep-tab", 2);
-        let view = Rc::new(1);
-        let weak = Rc::downgrade(&view);
         let old = tabs.readers.active_mut();
         old.zoom = 140;
         old.label = "Temporary".into();
-        old.commit(view, 8, Url::parse("https://example.org").unwrap(), None);
+        old.visit(Url::parse("https://example.org").unwrap());
         tabs.readers.replace_with_blank(0);
         let new = tabs.readers.active();
         assert_eq!(new.id, 3);
-        assert!(new.private && new.pinned && new.keep);
+        assert!(new.private && new.pinned);
         assert_eq!(new.zoom, 140);
         assert!(new.label.is_empty() && new.url().is_none() && !new.loaded());
-        assert!(weak.upgrade().is_none());
         assert!(!tabs.readers.can_reopen());
         tabs.tab("close-tab", 2);
         assert_eq!(tabs.readers.slots.len(), 2);
@@ -760,59 +816,53 @@ mod tests {
     }
 
     #[test]
-    fn only_safe_inactive_tabs_release_and_restore_by_review() {
-        let mut tabs = Tabs::default();
-        let view = Rc::new(1);
-        let weak = Rc::downgrade(&view);
+    fn a_closed_website_reopens_in_its_own_profile() {
+        let mut tabs = Tabs::<()>::default();
         let url = Url::parse("https://example.org/help").unwrap();
-        tabs.readers.active_mut().commit(view, 1, url.clone(), None);
-        tabs.reveal();
-        tabs.resources = true;
-        tabs.tab("unload-tab", 1);
-        assert!(weak.upgrade().is_some());
+        tabs.readers.active_mut().visit(url.clone());
+        tabs.readers.active_mut().profile = Some([7; 16]);
+        // A new tab goes on in the profile in front, a private one in none.
         tabs.start(false);
-        tabs.tab("unload-tab", 1);
-        assert!(weak.upgrade().is_some());
-        tabs.resources = true;
-        for protect in ["keep-tab", "pin-tab"] {
-            tabs.tab(protect, 1);
-            let state = tabs.readers.describe(true);
-            assert_eq!(state[0]["canSuspend"], false);
-            assert_eq!(state[0]["eligible"], false);
-            tabs.tab("suspend-tab", 1);
-            tabs.tab("unload-tab", 1);
-            assert!(weak.upgrade().is_some(), "{protect}");
-            assert!(!tabs.readers.slots[0].suspended);
-            tabs.tab(protect, 1);
-        }
-        let state = tabs.readers.describe(true);
-        assert_eq!(state[0]["canSuspend"], true);
-        assert_eq!(state[0]["eligible"], true);
-        tabs.tab("unload-tab", 1);
-        assert!(weak.upgrade().is_none());
-        assert_eq!(tabs.tab("select-tab", 1), Some(url.clone()));
-        assert!(tabs.readers.active().view.is_none());
+        assert_eq!(tabs.readers.active().profile, Some([7; 16]));
+        tabs.readers.active_mut().profile = Some([9; 16]);
         tabs.tab("close-tab", 1);
         assert_eq!(tabs.reopen(), Some(url));
-        assert!(tabs.readers.active().url().is_none());
+        assert_eq!(tabs.readers.active().profile, Some([7; 16]));
+        tabs.start(true);
+        assert_eq!(tabs.readers.active().profile, None);
     }
+
     #[test]
-    fn reorder_pin_and_duplicate_keep_per_tab_navigation_independent() {
-        let mut tabs = Tabs::default();
+    fn another_page_in_a_tab_gets_another_number() {
+        let mut tabs = Tabs::<()>::default();
+        let mut number = |address: &str, loaded: bool| {
+            tabs.readers.active_mut().visit(Url::parse(address).unwrap());
+            tabs.readers.turn(1, loaded);
+            tabs.readers.active().document
+        };
+        let first = number("https://example.org/a", true);
+        assert_eq!(number("https://example.org/a", false), first);
+        // A page can change its address without loading.
+        let second = number("https://example.org/b", false);
+        assert_ne!(second, first);
+        assert_ne!(number("https://example.org/b", true), second);
+    }
+
+    #[test]
+    fn reorder_pin_and_duplicate_keep_every_tab_on_its_own_page() {
+        let mut tabs = Tabs::<()>::default();
         let a = Url::parse("https://example.org/a").unwrap();
         let b = Url::parse("https://example.org/b").unwrap();
-        tabs.readers.active_mut().commit((), 1, a.clone(), None);
-        tabs.readers.active_mut().commit((), 2, b.clone(), None);
+        tabs.readers.active_mut().visit(a);
+        tabs.readers.active_mut().visit(b.clone());
         tabs.start(false);
         tabs.tab("pin-tab", 2);
         tabs.tab("right-tab", 2);
         assert_eq!(tabs.readers.slots[0].id, 2);
-        assert_eq!(tabs.tab("duplicate-tab", 1), Some(b));
+        assert_eq!(tabs.tab("duplicate-tab", 1), Some(b.clone()));
         assert!(tabs.readers.active().url().is_none());
         tabs.tab("select-tab", 1);
-        assert_eq!(tabs.readers.active().index, 1);
-        tabs.readers.active_mut().commit((), 3, a, Some(0));
-        assert_eq!(tabs.readers.active().history.len(), 2);
+        assert_eq!(tabs.readers.active().url(), Some(b));
         tabs.tab("close-tab", 1);
         assert!(tabs.readers.can_reopen());
         tabs.readers.forget();
@@ -821,16 +871,15 @@ mod tests {
 
     #[test]
     fn private_and_query_tabs_are_never_restored() {
-        let mut tabs = Tabs::default();
+        let mut tabs = Tabs::<()>::default();
         for (private, url) in [(true, "https://example.org/"), (false, "https://example.org/?q=user")] {
             tabs.start(private);
             let id = tabs.readers.active;
-            tabs.readers.active_mut().commit((), 7, Url::parse(url).unwrap(), None);
+            tabs.readers.active_mut().visit(Url::parse(url).unwrap());
             tabs.tab("select-tab", 1);
-            tabs.resources = true;
-            tabs.tab("unload-tab", id);
             tabs.tab("suspend-tab", id);
-            assert!(tabs.readers.slots.last().unwrap().view.is_some());
+            // A sleeping tab keeps its address in memory only. Closing it forgets this one.
+            assert_eq!(tabs.readers.slots.last().unwrap().loaded(), private);
             tabs.tab("close-tab", id);
             assert!(!tabs.readers.can_reopen());
         }
@@ -851,9 +900,9 @@ mod tests {
     #[test]
     fn manual_suspend_and_wake_preserve_metadata_and_never_suspend_active_or_private() {
         let mut tabs = Tabs::<()>::default();
-        let a = Url::parse("https://docs.example.org/a").unwrap();
+        let a = Url::parse("https://docs.example.org/wiki/Ink?page=2").unwrap();
         let b = Url::parse("https://wiki.example.org/b").unwrap();
-        tabs.readers.active_mut().commit((), 1, a.clone(), None);
+        tabs.readers.active_mut().visit(a.clone());
         tabs.readers.active_mut().zoom = 120;
         tabs.reveal();
 
@@ -864,7 +913,7 @@ mod tests {
 
         // The tab strip must recheck a pin applied after the control was drawn.
         tabs.start(false);
-        tabs.readers.active_mut().commit((), 2, b, None);
+        tabs.readers.active_mut().visit(b);
         tabs.reveal();
         assert!(!tabs.resources);
         tabs.tab("pin-tab", 1);
@@ -875,14 +924,14 @@ mod tests {
         assert!(!tabs.readers.slots[0].loaded());
         assert!(tabs.readers.slots[0].suspended);
         assert_eq!(tabs.readers.slots[0].zoom, 120);
-        assert_eq!(tabs.readers.slots[0].url(), Some(&a));
+        assert_eq!(tabs.readers.slots[0].url(), Some(a.clone()));
 
         // Private tabs are never suspended even when in the background.
         tabs.start(true);
         let priv_id = tabs.readers.active().id;
         tabs.readers
             .active_mut()
-            .commit((), 3, Url::parse("https://private.example.org/p").unwrap(), None);
+            .visit(Url::parse("https://private.example.org/p").unwrap());
         tabs.tab("select-tab", 2);
         tabs.tab("suspend-tab", priv_id);
         let priv_tab = tabs.readers.slots.iter().find(|t| t.id == priv_id).unwrap();
@@ -901,9 +950,9 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         let a = Url::parse("https://docs.example.org/a").unwrap();
         let b = Url::parse("https://wiki.example.org/b").unwrap();
-        tabs.readers.active_mut().commit((), 1, a, None);
+        tabs.readers.active_mut().visit(a);
         tabs.start(false);
-        tabs.readers.active_mut().commit((), 2, b, None);
+        tabs.readers.active_mut().visit(b);
         tabs.reveal();
 
         assert!(tabs.readers.toggle_split());
@@ -917,10 +966,8 @@ mod tests {
         tabs.resources = true;
         for id in [1, 2] {
             tabs.tab("suspend-tab", id);
-            tabs.tab("unload-tab", id);
         }
         assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
-        assert_eq!(tabs.readers.background(Instant::now()), (2, None));
         tabs.reveal();
 
         // Swap primary and secondary.
@@ -949,20 +996,18 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         tabs.readers
             .active_mut()
-            .commit((), 11, Url::parse("https://docs.example.org/a").unwrap(), None);
+            .visit(Url::parse("https://docs.example.org/a").unwrap());
         tabs.start(false);
         tabs.readers
             .active_mut()
-            .commit((), 12, Url::parse("https://wiki.example.org/b").unwrap(), None);
+            .visit(Url::parse("https://wiki.example.org/b").unwrap());
         tabs.reveal();
         let sides = |tabs: &Tabs<()>| tabs.readers.panes().map(|(left, right)| (left.id, right.id));
         assert_eq!(sides(&tabs), None);
         tabs.readers.toggle_split();
         assert_eq!(sides(&tabs), Some((2, 1)));
 
-        tabs.readers.focus_document(99);
-        assert_eq!(tabs.readers.active().id, 2);
-        tabs.readers.focus_document(11);
+        tabs.tab("select-tab", 1);
         assert_eq!(tabs.readers.active().id, 1);
         assert_eq!(sides(&tabs), Some((2, 1)));
         tabs.tab("select-tab", 2);
@@ -990,12 +1035,14 @@ mod tests {
                     title: "docs.example.org".into(),
                     pinned: true,
                     suspended: false,
+                    profile: None,
                 },
                 super::super::session::SavedTab {
                     url: "https://wiki.example.org/two".into(),
                     title: "wiki.example.org".into(),
                     pinned: false,
                     suspended: true,
+                    profile: None,
                 },
             ],
             active: 1,

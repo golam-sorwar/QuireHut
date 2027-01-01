@@ -9,7 +9,7 @@ import {
   type HTMLTextAreaElement,
 } from 'happy-dom';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
 const selection = 'can you please check this payment before friday';
@@ -44,11 +44,9 @@ function setup(writingEnabled = true, local = true) {
         | 'window'
         | 'all'
         | 'tab'
-        | 'article'
         | 'reload'
         | 'project'
         | 'projects'
-        | 'site'
         | 'sites'
         | 'reload-site'
         | 'download'
@@ -57,7 +55,6 @@ function setup(writingEnabled = true, local = true) {
       session?: string,
       prompt?: string,
       watch?: boolean,
-      articles?: boolean,
     ): void;
   };
   onTestFinished(() => dom.close());
@@ -69,8 +66,7 @@ function setup(writingEnabled = true, local = true) {
   // The helper numbers each prompt, including local tab closes.
   const check = dom.checkDraft;
   let serial = 0;
-  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false, articles = false) =>
-    check(mode, session, prompt, watch, articles);
+  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false) => check(mode, session, prompt, watch);
   const el = <T extends HTMLElement = HTMLElement>(id: string) => dom.document.querySelector<T>('#' + id)!;
   const click = (id: string) => el(id).click();
   const draft = el<HTMLTextAreaElement>('draft');
@@ -935,19 +931,6 @@ describe('Browser Writing Assistant', () => {
     expect(sent).toEqual(['ready', 'discard-draft:1:0']);
   });
 
-  it('keeps unconfirmed articles open after losing the desktop even with an empty pad', () => {
-    const { dom, sent, el, click } = setup();
-    dom.ownerDisconnected();
-    dom.checkDraft('window', '', '1', false, true);
-    expect(sent).toEqual(['ready']);
-    expect(el('closeDraftMessage').textContent).toContain('Markdown Studio');
-    click('keepDraft');
-    dom.checkDraft('article', '', '2');
-    expect(el('closeDraftTitle').textContent).toContain('tab');
-    click('discardDraft');
-    expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
-  });
-
   it('explains the scope of a session reset and defaults to keeping the tab', async () => {
     const { dom, sent, el, click, draft } = setup();
     draft.value = original;
@@ -1342,7 +1325,7 @@ describe('Browser Writing Assistant', () => {
     expect(sent.at(-1)).toBe('replace:' + suggestion);
   });
 
-  it.each(['site', 'sites', 'reload-site'] as const)('protects interactive sessions on %s', async (mode) => {
+  it.each(['sites', 'reload-site'] as const)('protects interactive sessions on %s', async (mode) => {
     const { dom, el, click, sent } = setup();
     dom.checkDraft(mode);
     expect(el('closeDraft').hasAttribute('open')).toBe(true);

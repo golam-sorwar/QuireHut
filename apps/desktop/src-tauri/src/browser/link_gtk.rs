@@ -86,7 +86,7 @@ impl Links {
                 source.propose(revision, url.clone());
             }
         });
-        menu.append(&ContextMenuItem::from_gaction(&item, "Open link in new tab…", None));
+        menu.append(&ContextMenuItem::from_gaction(&item, "Open link in new tab", None));
         true
     }
 

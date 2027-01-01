@@ -1,0 +1,109 @@
+[package]
+name = "web-engine"
+description = "Shows websites with the engine of the system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Each engine is built only when its feature is on, so an unfinished one never stops the app.
+mac-live = []
+win-live = []
+
+[dependencies]
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+url = "2"
+
+# No default features here: they bring libraries that the app does not have yet.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "NSResponder",
+    "NSSavePanel",
+    "NSUserInterfaceItemIdentification",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSKeyValueObserving",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSProcessInfo",
+    "NSProgress",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSTimer",
+    "NSURL",
+    "NSURLAuthenticationChallenge",
+    "NSURLCredential",
+    "NSURLProtectionSpace",
+    "NSURLRequest",
+    "NSURLResponse",
+    "NSURLSession",
+    "NSUUID",
+] }
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKContentWorld",
+    "WKDownload",
+    "WKDownloadDelegate",
+    "WKFindConfiguration",
+    "WKFindResult",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKNavigationResponse",
+    "WKOpenPanelParameters",
+    "WKPreferences",
+    "WKProcessPool",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKUserContentController",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataRecord",
+    "WKWebsiteDataStore",
+    "WKWindowFeatures",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

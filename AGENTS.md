@@ -86,6 +86,7 @@ Test by risk, not for a number.
 | `crates/pdf` | Reading, drawing, editing and checking PDFs | Know about windows, sessions or paths |
 | `crates/imaging` | Pictures: decoding, geometry, colour, encoding | The same |
 | `crates/resize` | Resampling pictures. Kept apart because it takes long to compile | Depend on other crates here |
+| `crates/web-engine` | Website engines and rules | The same |
 | `crates/convert` | Conversion between formats | The same |
 | `crates/translate` | The translation engine: reads a model and its vocabulary, and turns sentences into sentences | Depend on anything, or know about files |
 | `crates/export` | Naming results and saving them safely | Write to an input in place |
@@ -96,7 +97,7 @@ Test by risk, not for a number.
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
-| `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
+| `apps/desktop/src-tauri` | The window, menus, packaging, the Browser and the API Studio gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
 | `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `caches`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 

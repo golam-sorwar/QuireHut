@@ -134,29 +134,43 @@ Follow the [automation pause procedure](docs/signing.md#pause-automation) to sto
 
 The [Browser rules](docs/specification-notes.md#a1-isolate-private-services) require isolation before any connection to a private service, including after a redirect or a change of address. Only an explicitly chosen local project may reach its one approved origin. Report unexpected connections even if the page cannot read the response.
 
-Opening an address does not authorise saving or sharing it. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application. Only independently approved Personal and Work profiles may retain their own isolated engine data. Private and Local stay temporary. This grants no new network access or approval to enable profiles.
+Browser opens live websites on Linux and on macOS 14 or later. This is a Preview. `packaging/browser.json` records `live` or `reader` for each system, and a build for a system marked `reader` cannot open a website. Windows, macOS 12 and macOS 13 offer the default browser instead. Browser starts off in a new profile and runs no process while it is off or closed. A saved choice carries over on update, including Browser being on by default in 1.3.0 and 1.3.1.
 
-Search checks run locally, including checks for alternate spellings of local hosts and credential names. They cannot identify every secret. A sign-in handoff must not use a later history entry or an unopened restored address. Private changes to Reader width, spacing, theme and search engine stay in memory until the last private tab closes. Memory management settings remain shared.
+**What separates a website from the computer**
 
-Release builds from 1.5.0 include Browser Reader Mode on Linux, macOS and Windows. The release manifest records `reader` for every system; the build rejects interactive browsing (`project-preview`) and test fixtures in the release profile. Browser starts off in a new profile and needs the native runtime check. A saved choice carries over on update, including Browser being on by default in 1.3.0 and 1.3.1. The runtime check does not certify the security of the installed web engine. Disabling Browser or resetting feature settings preserves saved Browser data; reset leaves Browser off.
+- Every connection goes through a guard inside the Browser process. It listens on loopback, asks for a random password and accepts only encrypted connections to public names. It looks the name up itself, refuses the whole name if one of its addresses is private, and connects to the address that it checked. Each profile has a guard of its own. Without the guard, no website loads.
+- On macOS, a list of rules inside WebKit also blocks local names and addresses. WebRTC, WebTransport and early hints are off, because they could go around a proxy.
+- On Linux, WebKitGTK runs in its sandbox. Browser tries the sandbox once before it says that websites can open. The engine talks to the guard with SOCKS 5, so the guard's password never appears in a request to a website.
+- A website has no bridge to QuireHut. Only the toolbar can send commands, and the toolbar shows the words of a page as plain text.
+- The web engine belongs to the system. Its security fixes come with system updates, and the runtime check does not certify it. Keep your system up to date.
 
-The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.
+**What a website may do**
 
-Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer. Browser drafts and local-model requests require Browser to be enabled. The owner-approved web exception is limited to deliberate browsing and reviewed local writing requests. The main window, file broker and document workers keep their existing restrictions. Reader Mode rebuilds inert text. Interactive browsing needs the Linux preview, which is not published and uses separate sandboxed WebKitGTK sessions and authenticated per-tab proxies. It does not expose Tauri IPC. An explicitly shared attachment becomes visible to a public page. Local projects have no file picker. The Linux preview can save direct HTTPS attachments after an explicit link click and native destination choice. Report unexpected prompts, file replacement or exposure of a local path to web content.
+- Camera, microphone, screen capture and reading the clipboard are refused without a question. Location and notifications ask each time and name the site. No is the default.
+- A page gets a file only through the file window of the system, which names the site.
+- A bad certificate cannot be accepted.
+- A window that a page opens without a click is blocked. One that follows a click becomes a tab with the sign-ins of its opener.
+- Links for another program, such as mail, do not open.
 
-In the Linux preview, opening a website link in another tab requires a user gesture and a separate destination review. The new session receives no cookies from the original. Report any link that skips review, silently leaves private browsing or opens a privileged address.
+**What stays**
 
-The Linux preview checks that both sandbox helpers are executable. Before publishing a download it rechecks the staged file, the exact `user.xdg.origin.url` and the absence of `user.xdg.referrer.url`. A leftover partial file blocks publication. These checks do not certify the contents as safe.
+- A kept profile holds cookies and site data until it is erased. They have no encryption beyond that of the account and the drive. Private tabs share one store in memory. On macOS, bare site names can remain as deleted bytes in database files of WebKit after erasing.
+- Bookmarks, saved tabs and addresses handed to another program use strict cleaning. Queries, fragments, opaque codes and sign-in addresses are left out. It cannot identify every secret. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application.
+- A download is written under an unfinished name, gets its own name without replacing a file, and carries the mark of the system for files from the internet. These checks do not certify the contents as safe.
 
-Reader Mode sends an honest `QuireHutReader/<version> (+https://github.com/golam-sorwar/QuireHut)` User-Agent. External handoff opens only the reviewed safe address, which may omit private details or use a site root. If no safe address exists, handoff is unavailable rather than falling back to the rejected original. No sign-in state is transferred.
+Typed words are checked before a search. Words that look like a secret ask first, and addresses of local devices are refused when they are typed alone. Browser does not recognise every name of a device. A sign-in handoff must not use a later history entry or an unopened restored address. Changes to theme and search engine in a private tab stay in memory until the last private tab closes.
 
-Reader refuses overlapping table cells and [bounds expansion](docs/limits-reference.md#browser-preview) when filling gaps from merged cells. It sends unusually sparse tables as lists so a short article cannot fill the preview with empty cells.
+Websites see the normal name of the system's web engine and not the name QuireHut, because some sites refuse names they do not know. Browser does not add a name of another product beyond what that engine and system send.
 
-Markdown Studio keeps working copies of received Browser text in memory rather than writing them to its working folder. Recovery can still write a copy when enabled. Browser warns before closing a tab or window with an unconfirmed article transfer. The copy held for retry is not crash recovery.
+The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider. The main window, file broker and document workers keep their existing restrictions and make no connection for Browser.
 
-With **Keep unfinished work** on, a non-private Browser draft can remain in its private local data folder. Turning recovery off stops new copies without deleting an earlier Browser draft. A conflicting saved draft pauses recovery until explicit replacement. A transfer to Markdown Studio removes the matching Browser recovery record only after the broker confirms durable receipt for that exact transfer and revision; newer edits stay separate. Opening a tab alone is not proof of recovery. Explicit discard checks the saved revision before removal. Website fields and sign-ins are not recovered. Disabling Browser and resetting features are not general data-erasure actions.
+Markdown Studio keeps working copies of received Browser text in memory rather than writing them to its working folder. Recovery can still write a copy when enabled. Browser warns before closing a tab or window with an unconfirmed transfer. The copy held for retry is not crash recovery. Tables with overlapping or excessive merged cells have [limits](docs/limits-reference.md#browser-preview).
 
-Read the [Browser security notes](docs/security.md#browser-and-writing-boundary) for routing and permission limits. Verify behavior on each shipped engine before enabling it. An isolated helper is still a user process. Private pipes cannot protect against a malicious executable running as that user. Report a profile crossover, private-service request, unrequested disclosure, surviving relay or unexpected permission grant privately.
+With **Keep unfinished work** on, a non-private Browser draft can remain in its private local data folder. Turning recovery off stops new copies without deleting an earlier Browser draft. A conflicting saved draft pauses recovery until explicit replacement. A transfer to Markdown Studio removes the matching Browser recovery record only after the broker confirms durable receipt for that exact transfer and revision; newer edits stay separate. Explicit discard checks the saved revision before removal. Website fields are not recovered. Disabling Browser and resetting features are not data-erasure actions. Erase a profile for that.
+
+Local projects are for developers on Linux. A project gets a temporary session of its own, one approved HTTP origin on loopback, and no file picker or downloads. It must opt in with a header.
+
+Read the [Browser security notes](docs/security.md#browser-and-writing-boundary) for routing and permission limits. An isolated helper is still a user process. Private pipes cannot protect against a malicious executable running as that user. Report a profile crossover, private-service request, unrequested disclosure, surviving process, unexpected prompt, file replacement or permission grant privately.
 
 ## Screen capture windows
 

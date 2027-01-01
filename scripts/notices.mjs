@@ -24,11 +24,18 @@ const text = (dir) =>
 /** Crates that end up in a shipped program on any supported system. Build tools and tests are left out. */
 function crates() {
   const found = new Map();
-  for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
+  // A system whose release opens websites links what the feature project-preview brings.
+  const browser = JSON.parse(readFileSync(join(root, 'packaging/browser.json'), 'utf8'));
+  for (const [target, os] of [
+    ['x86_64-unknown-linux-gnu', 'linux'],
+    ['aarch64-apple-darwin', 'macos'],
+    ['x86_64-pc-windows-msvc', 'windows'],
+  ]) {
+    const features = ['ff-worker/heif', ...(browser[os] === 'live' ? ['quirehut-desktop/project-preview'] : [])].join(',');
     const m = JSON.parse(
       execFileSync(
         'cargo',
-        ['metadata', '--format-version', '1', '--locked', '--features', 'ff-worker/heif', '--filter-platform', target],
+        ['metadata', '--format-version', '1', '--locked', '--features', features, '--filter-platform', target],
         {
           cwd: root,
           encoding: 'utf8',

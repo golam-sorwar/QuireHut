@@ -176,7 +176,7 @@ pub fn dispatch() -> bool {
     if std::env::args_os().skip(1).ne([std::ffi::OsStr::new(SWITCH)]) {
         return false;
     }
-    if !crate::browser::reader_available() {
+    if !crate::browser::available() {
         return true;
     }
     let Some(root) = std::env::var_os("QUIREHUT_BROWSER_HOME").map(std::path::PathBuf::from) else {
@@ -225,6 +225,33 @@ fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
     }
 }
 
+/// Where this computer keeps its own WebKitGTK. The copy inside an AppImage cannot start the sandbox for websites,
+/// because it looks for the helpers and its own programs at relative paths.
+#[cfg(target_os = "linux")]
+fn system_engine() -> Option<&'static str> {
+    let folders = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"];
+    folders.into_iter().find(|folder| {
+        cfg!(feature = "project-preview") && std::path::Path::new(folder).join("libwebkit2gtk-4.1.so.0").exists()
+    })
+}
+
+/// The folders of this computer without those inside the AppImage. Browsers from Flatpak and Snap register in some
+/// of them, and "Open in default browser" has to find those.
+#[cfg(target_os = "linux")]
+fn system_data() -> std::ffi::OsString {
+    let inside = std::env::var_os("APPDIR").filter(|folder| !folder.is_empty());
+    let given = std::env::var_os("XDG_DATA_DIRS").unwrap_or_default();
+    let mut folders: Vec<_> = std::env::split_paths(&given)
+        .filter(|folder| folder.is_absolute() && !inside.as_ref().is_some_and(|inside| folder.starts_with(inside)))
+        .collect();
+    for usual in ["/usr/local/share", "/usr/share"] {
+        if !folders.iter().any(|folder| folder == std::path::Path::new(usual)) {
+            folders.push(usual.into());
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| "/usr/local/share:/usr/share".into())
+}
+
 struct Session {
     input: ChildStdin,
     child: Arc<Mutex<std::process::Child>>,
@@ -263,7 +290,6 @@ impl Session {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "XDG_DATA_DIRS",
-            "WEBKIT_DISABLE_DMABUF_RENDERER",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
@@ -273,14 +299,20 @@ impl Session {
         cmd.env("PATH", "/usr/bin:/bin");
         #[cfg(target_os = "linux")]
         if std::env::var_os("APPIMAGE").is_some() {
-            for key in [
-                "LD_LIBRARY_PATH",
-                "WEBKIT_EXEC_PATH",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-            ] {
-                if let Some(value) = std::env::var_os(key) {
-                    cmd.env(key, value);
+            if let Some(folder) = system_engine() {
+                cmd.env("LD_LIBRARY_PATH", folder)
+                    .env("XDG_DATA_DIRS", system_data())
+                    .current_dir("/");
+            } else {
+                for key in [
+                    "LD_LIBRARY_PATH",
+                    "WEBKIT_EXEC_PATH",
+                    "GIO_MODULE_DIR",
+                    "GSETTINGS_SCHEMA_DIR",
+                ] {
+                    if let Some(value) = std::env::var_os(key) {
+                        cmd.env(key, value);
+                    }
                 }
             }
         }
@@ -888,7 +920,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
         state.manage(None, None).unwrap();
-        if crate::browser::reader_available() {
+        if crate::browser::available() {
             state.manage(Some("browser"), Some("enable")).unwrap();
         }
         let file = root.path().join("features/registry");

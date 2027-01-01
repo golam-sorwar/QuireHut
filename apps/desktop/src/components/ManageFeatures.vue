@@ -20,9 +20,9 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary: 'Read public articles in Reader Mode without page scripts or cookies. Review each address before connecting.',
+    summary: 'Open websites in tabs, with bookmarks, downloads and separate profiles. It connects when you open an address.',
     runtime:
-      'Enabling Browser opens no pages. Disabling removes it from Tools while keeping your saved data, and you can re-enable it anytime. Your choice carries over across updates. Interactive sites and local projects need a compatible preview build.',
+      'Enabling Browser opens no pages. Websites you open can store cookies and connect to other services, as in any browser. Where this computer cannot show websites, Browser offers your default browser. Disabling removes it from Tools while keeping your saved data. Your choice carries over across updates.',
   },
   {
     id: 'writing-assistant',
@@ -30,7 +30,7 @@ const cards = [
     icon: 'pen',
     name: 'Writing Assistant',
     summary:
-      'Select text and right-click in the Browser draft, supported website fields or Markdown Studio’s source view. Review suggestions before replacing text.',
+      'Select text and right-click in the Browser draft or Markdown Studio’s source view. On Linux this also works in plain text boxes of websites. Review suggestions before replacing text.',
     runtime:
       'Basic edits use English rules on this computer. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
   },

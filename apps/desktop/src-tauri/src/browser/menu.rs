@@ -13,15 +13,24 @@ const FILE: &[Item] = &[
     ("New Private Tab", "n", true),
     ("Reopen Closed Tab", "t", true),
     ("Close Tab", "w", false),
+    ("Print…", "p", false),
 ];
 // The toolbar can undo a rewrite itself, so these two go there first.
 const UNDO: &[Item] = &[("Undo", "z", false), ("Redo", "z", true)];
-const FIND: &[Item] = &[("Find", "f", false)];
+const FIND: &[Item] = &[
+    ("Find", "f", false),
+    ("Find Next", "g", false),
+    ("Find Previous", "g", true),
+];
 const VIEW: &[Item] = &[
+    ("Back", "[", false),
+    ("Forward", "]", false),
     ("Go to Address", "l", false),
     ("Reload", "r", false),
+    ("Reload Without Cache", "r", true),
     ("Bookmark Page", "d", false),
     ("Bookmarks and History", "y", false),
+    ("Downloads", "j", false),
     ("Tabs and Resources", "a", true),
     ("Split View", "s", true),
     ("Zoom In", "+", false),
@@ -111,6 +120,27 @@ pub(super) fn install(proxy: tao::event_loop::EventLoopProxy<Action>) -> super::
         }
     })));
     Ok(menu)
+}
+
+/// Undo and Redo of a page that has the keyboard. The toolbar does its own, and then this says false.
+#[cfg(target_os = "macos")]
+pub(super) fn undo_in_page(again: bool) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
+    let action = if again { sel!(redo:) } else { sel!(undo:) };
+    // SAFETY: Called from the event loop on the main thread. Every receiver is checked or may be null, and the types
+    // are those of NSApplication, NSWindow and NSObject.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let window: *mut AnyObject = msg_send![app, keyWindow];
+        let first: *mut AnyObject = msg_send![window, firstResponder];
+        let Some(first) = first.as_ref() else { return false };
+        let toolbar = objc2::runtime::AnyClass::get(c"WryWebView");
+        if toolbar.is_none_or(|toolbar| msg_send![first, isKindOfClass: toolbar]) {
+            return false;
+        }
+        let none: *mut AnyObject = std::ptr::null_mut();
+        msg_send![app, sendAction: action, to: none, from: none]
+    }
 }
 
 #[cfg(target_os = "macos")]

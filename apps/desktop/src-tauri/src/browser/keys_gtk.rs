@@ -1,5 +1,5 @@
 //! Keys and focus of a page in the Browser window on Linux.
-use super::Action;
+use super::{Action, Request};
 use gtk::{
     gdk::{
         keys::{constants as key, Key},
@@ -18,6 +18,9 @@ fn shortcut(value: Key, mods: ModifierType) -> Option<(String, bool)> {
         return None;
     }
     let shift = mods.contains(ModifierType::SHIFT_MASK);
+    if value == key::F5 {
+        return Some(("r".into(), false));
+    }
     if !mods.contains(ModifierType::CONTROL_MASK) {
         return (value == key::F6).then(|| ("F6".into(), shift));
     }
@@ -27,8 +30,22 @@ fn shortcut(value: Key, mods: ModifierType) -> Option<(String, bool)> {
     }
     let ch = value.to_lower().to_unicode()?;
     // Some layouts need Shift to type a zoom key, including 0.
-    let allowed = if shift { "anpstz" } else { "tfhlwdrz123456789" };
+    let allowed = if shift { "agnprstz" } else { "dfghjlprtwz123456789" };
     (allowed.contains(ch) || "0-=+".contains(ch)).then(|| (ch.to_string(), shift))
+}
+
+/// Alt with an arrow, and the extra buttons of a mouse, go through the history of the page.
+fn history(value: Key, mods: ModifierType) -> Option<Request> {
+    let held =
+        ModifierType::MOD1_MASK | ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::SUPER_MASK;
+    match value {
+        key::Back => Some(Request::Back),
+        key::Forward => Some(Request::Forward),
+        _ if mods & held != ModifierType::MOD1_MASK => None,
+        key::Left => Some(Request::Back),
+        key::Right => Some(Request::Forward),
+        _ => None,
+    }
 }
 
 /// Passes the Browser's own shortcuts on and says when a page gets the focus.
@@ -36,7 +53,21 @@ fn shortcut(value: Key, mods: ModifierType) -> Option<(String, bool)> {
 /// `KeyboardEvent` or arbitrary text from an input.
 pub fn watch(view: &WebView, tab: u64, events: EventLoopProxy<Action>) {
     let keys = events.clone();
+    let buttons = events.clone();
+    view.connect_button_press_event(move |_, event| {
+        let request = match event.button() {
+            8 => Request::Back,
+            9 => Request::Forward,
+            _ => return Propagation::Proceed,
+        };
+        let _ = buttons.send_event(Action::Navigate(request));
+        Propagation::Stop
+    });
     view.connect_key_press_event(move |page, event| {
+        if let Some(request) = history(event.keyval(), event.state()) {
+            let _ = keys.send_event(Action::Navigate(request));
+            return Propagation::Stop;
+        }
         let Some((key, shift)) = shortcut(event.keyval(), event.state()) else {
             return Propagation::Proceed;
         };
@@ -82,6 +113,7 @@ mod tests {
         assert_eq!(shortcut(key::h, ctrl), Some(("h".into(), false)));
         assert_eq!(shortcut(key::N, ctrl | shift), Some(("n".into(), true)));
         assert_eq!(shortcut(key::T, ctrl | shift), Some(("t".into(), true)));
+        assert_eq!(shortcut(key::R, ctrl | shift), Some(("r".into(), true)));
         for value in [key::c, key::x, key::v, key::a, key::y, key::F6] {
             assert_eq!(shortcut(value, ctrl), None);
         }
