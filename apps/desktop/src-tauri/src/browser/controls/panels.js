@@ -350,16 +350,22 @@ function renderNotices(privateTab, failed) {
   status.textContent = [ownerNotice, document.querySelector('main').hidden && text].filter(Boolean).join(' ');
   status.hidden = !status.textContent;
 }
+let historyRows = 100;
 function listAddresses() {
   const needle = byId('filter').value.trim().toLowerCase();
+  byId('olderHistory').hidden = true;
   for (const [kind, name] of [['bookmark','bookmarks'], ['history','history']]) {
     const list = byId(name);
     list.replaceChildren();
     if (byId('library').hidden) continue;
-    let day;
+    let day, count = 0;
     for (const {id, url, visited} of state.library[name]) {
       if (!url.toLowerCase().includes(needle)) continue;
       if (kind === 'history' && visited) {
+        if (++count > historyRows) {
+          byId('olderHistory').hidden = false;
+          break;
+        }
         const date = new Date(visited).toLocaleDateString(undefined,{dateStyle:'medium'});
         if (date !== day) list.append(element('h3',date));
         day = date;
@@ -373,7 +379,12 @@ function listAddresses() {
         const edit = control(null,'Edit bookmark ' + url,'pen');
         edit.onclick = () => editShortcut({id,url});
         item.append(edit,control('forget-bookmark:' + id, 'Remove bookmark ' + url, 'cross'));
-      } else if (kind === 'history') item.append(control('forget-history:' + id, 'Remove from history ' + url, 'cross'));
+      } else if (kind === 'history') {
+        const site = new URL(url).hostname;
+        const remove = control(null, 'Remove ' + site + ' from history', null, 'Remove site');
+        remove.onclick = () => reviewHistory('forget-site:' + id, 'Remove all visits to ' + site + ' from this profile’s history?', 'Remove site');
+        item.append(remove,control('forget-history:' + id, 'Remove from history ' + url, 'cross'));
+      }
       list.append(item);
     }
     if (!list.childElementCount) list.append(element('p', needle ? 'No matching addresses.' :
@@ -381,37 +392,63 @@ function listAddresses() {
   }
 }
 byId('filter').oninput = () => {
+  historyRows = 100;
   listAddresses();
   if (state) renderSitePrefsList(state.sitePrefs ?? {});
 };
-byId('clear').onclick = () => {
+byId('olderHistory').onclick = () => {
+  const first = historyRows;
+  historyRows += 100;
+  listAddresses();
+  byId('history').querySelectorAll('.row .label')[first]?.focus();
+};
+function reviewHistory(action, question, label) {
+  byId('clearQuestion').textContent = question;
+  byId('confirmClear').dataset.action = action;
+  byId('confirmClear').textContent = label;
+  byId('clearHour').hidden = byId('clearDay').hidden = action !== 'clear-history' || !state.library.history.length;
   byId('clearReview').hidden = false;
   byId('keepHistory').focus();
+}
+byId('clear').onclick = () => reviewHistory('clear-history',
+  'Choose how much history to remove from this profile. Clearing all also removes recently closed tabs and the saved tab list across profiles. Bookmarks, cookies and sign-ins stay.', 'Clear all history');
+byId('record').onclick = () => {
+  if (state.library.kept) reviewHistory('history-off',
+    'Stop recording and remove this profile’s history? Saved tabs and recently closed tabs stay.', 'Stop and clear history');
 };
 byId('keepHistory').onclick = () => {
   byId('clearReview').hidden = true;
-  byId('clear').focus();
+  byId(byId('clear').hidden ? 'record' : 'clear').focus();
 };
 function renderLibrary(next, visible, privateTab, web) {
   const library = next.library ?? {};
   const opening = visible && byId('library').hidden;
   byId('library').hidden = !visible;
-  byId('libraryButton').hidden = privateTab;
+  byId('libraryButton').hidden = privateTab || !!library.hidden;
   byId('libraryButton').setAttribute('aria-pressed', String(visible));
   byId('bookmark').hidden = privateTab || !web || !!library.readOnly;
   updateBookmark(library.saved);
   byId('clearReview').hidden = true;
-  if (!visible) byId('filter').value = '';
+  if (!visible) {
+    byId('filter').value = '';
+    byId('clearQuestion').textContent = '';
+    historyRows = 100;
+  }
   listAddresses();
   if (!visible) return;
   byId('libraryStatus').textContent = (library.readOnly ? 'Some older bookmarks are hidden for privacy. The list is read-only to protect the original. ' :
     library.available ? 'Bookmarks stay on this device. ' : 'Bookmarks are unavailable. ') +
-    (library.recording ? 'Eligible pages stay in memory this session. Stopping or clearing also clears recently closed tabs.' : 'History is off. Recently closed public tabs can still be reopened this session.') +
     (next.session?.available === false ? ' Saving tabs is unavailable.' :
       next.session?.canRestore ? ' Restore or dismiss the previous session before saving new tabs.' :
       next.session?.enabled ? ' Addresses of open tabs are kept for next time. Turn this off in Customize on a new tab.' : '');
+  byId('historyStatus').textContent = (library.kept ? (library.historyProblem ? 'Recording paused. ' : 'This profile keeps history on this device. ') :
+    library.recording ? 'History ends when you close Browser. Keeping it on this device includes the pages listed here. ' : 'History is off for this profile. ') +
+    'Private tabs are never recorded. ' + (library.historyProblem || '');
   byId('record').textContent = library.recording ? 'Stop and clear history' : 'Record history this session';
-  byId('record').dataset.action = library.recording ? 'history-off' : 'history-on';
+  if (library.kept) delete byId('record').dataset.action;
+  else byId('record').dataset.action = library.recording ? 'history-off' : 'history-on';
+  byId('record').hidden = next.live === false && !library.recording;
+  byId('keepRecord').hidden = next.live === false || !library.canKeep;
   byId('clear').hidden = !library.history.length && !next.canReopen;
   byId('clear').textContent = library.history.length ? 'Clear history' : 'Clear recently closed tabs';
   if (opening) byId('filter').focus();
@@ -652,12 +689,39 @@ byId('saveProfile').onclick = () => {
   byId('saveProfile').disabled = true;
   send('add-profile:' + JSON.stringify({name, colour}));
 };
-function askErase(id) {
+function eraseRange() {
+  const timed = !erasing.site && (mac || byId('eraseKind').value === 'cache');
+  byId('eraseRange').hidden = !timed;
+  if (!timed) byId('eraseTime').value = 'always';
+  byId('eraseSite').textContent = erasing.site ? 'All cookies, cache and storage for ' + erasing.site + ', including its subdomains, for all time.' :
+    timed ? 'All websites in this profile.' : 'All time for all websites in this profile.';
+}
+byId('eraseKind').onchange = eraseRange;
+window.siteFound = ({id, name, site}) => {
+  if (!erasing || erasing.id !== id || erasing.site !== name || !eraseDialog.open) return;
+  if (!site) {
+    byId('eraseSite').textContent = 'No matching site data found for ' + name + '.';
+    return;
+  }
+  erasing.site = site;
+  eraseRange();
+  byId('eraseData').disabled = false;
+};
+function askErase(id, site = null) {
   const entry = profileList().find(item => item.id === id);
   if (!entry) return;
-  erasing = {id, name:profileLabel(entry)};
+  erasing = {id, name:profileLabel(entry), site};
   byId('eraseTitle').textContent = 'Erase site data of ' + erasing.name + '?';
+  byId('eraseKind').value = 'all';
+  byId('eraseKind').parentElement.hidden = !!site;
+  byId('eraseTime').value = 'hour';
+  byId('eraseData').disabled = !!site;
+  eraseRange();
   showOverlay(eraseDialog);
+  if (site) {
+    byId('eraseSite').textContent = 'Looking for data from ' + site + '…';
+    send('site-data:' + id);
+  }
   eraseDialog.onclose = () => {
     erasing = null;
     (profileButton.hidden ? moreTools : profileButton).focus();
@@ -667,14 +731,15 @@ function askErase(id) {
 byId('keepData').onclick = () => eraseDialog.close();
 byId('eraseData').onclick = () => {
   if (!erasing) return;
-  const {id} = erasing;
+  const {id, site} = erasing;
+  const scope = [id, byId('eraseKind').value, byId('eraseTime').value, site ?? '*'];
   eraseDialog.close();
-  send('erase-profile:' + id);
+  send('erase-profile:' + scope.join(':'));
 };
 window.eraseResult = ({id, worked, busy}) => {
   const entry = profileList().find(item => item.id === id);
   const name = entry ? profileLabel(entry) : 'this profile';
-  profileMessage = worked ? 'Site data of ' + name + ' is erased. Its tabs are asleep and signed out.' :
+  profileMessage = worked ? 'Removed the selected data from ' + name + '.' :
     busy ? 'A download in ' + name + ' is still running. Stop it or let it finish, then erase the site data.' :
     'Site data of ' + name + ' could not be erased. Try again.';
   renderProfiles();

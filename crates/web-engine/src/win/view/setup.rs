@@ -1,7 +1,10 @@
 //! Making the engine's view, and every protection that is in place before it shows or loads anything.
 use super::{host, navigate, place, Core, Then, View};
 use crate::{
-    win::{env, util::later},
+    win::{
+        env,
+        util::{later, text},
+    },
     Profile,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -16,7 +19,7 @@ use webview2_com::{
     WindowCloseRequestedEventHandler,
 };
 use windows::{
-    core::{Error, Interface, Result},
+    core::{Error, Interface, Result, HSTRING},
     Win32::Foundation::E_FAIL,
 };
 
@@ -148,6 +151,14 @@ impl View {
             settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;
             // A failure gets a calm page of the Browser instead of the engine's page.
             settings.SetIsBuiltInErrorPageEnabled(false)?;
+            let settings = settings.cast::<ICoreWebView2Settings2>()?;
+            let agent = text(|value| settings.UserAgent(value));
+            if !agent.is_empty() {
+                settings.SetUserAgent(&HSTRING::from(format!(
+                    "{agent} QuireHut/{}",
+                    env!("CARGO_PKG_VERSION")
+                )))?;
+            }
 
             webview.add_NavigationStarting(
                 &handler!(NavigationStartingEventHandler, self, on_navigation, always),

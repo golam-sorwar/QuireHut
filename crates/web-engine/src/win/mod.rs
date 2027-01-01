@@ -127,7 +127,14 @@ impl Engine for WinEngine {
         Ok(Box::new(WinView(view)))
     }
 
-    fn erase(&self, profile: Profile, done: Box<dyn FnOnce(bool)>) {
+    fn site_data(&self, _profile: Profile, _host: String, done: Box<dyn FnOnce(Option<String>)>) {
+        done(None);
+    }
+
+    fn erase(&self, profile: Profile, scope: crate::Erase, done: Box<dyn FnOnce(bool)>) {
+        if !scope.whole_profile() {
+            return done(false);
+        }
         env::erase(&self.shared, profile, done);
     }
 

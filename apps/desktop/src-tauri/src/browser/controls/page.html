@@ -242,12 +242,24 @@
   <h2>Bookmarks <button id="addBookmark" title="Add bookmark" aria-label="Add bookmark"><svg aria-hidden="true"><use href="#plus"/></svg></button></h2>
   <div id="bookmarks"></div>
   <h2>History</h2>
-  <div id="history"></div>
+  <p id="historyStatus" role="status"></p>
   <div class="buttons">
     <button id="record"></button>
+    <button id="keepRecord" data-action="history-keep" hidden>Keep history on this device</button>
     <button id="clear" hidden>Clear history</button>
     <button data-action="library">Back to browsing</button>
   </div>
+  <div id="clearReview" hidden>
+    <p id="clearQuestion"></p>
+    <div class="buttons">
+      <button id="clearHour" data-action="clear-history-hour">Last hour</button>
+      <button id="clearDay" data-action="clear-history-day">Last 24 hours</button>
+      <button id="confirmClear"></button>
+      <button id="keepHistory">Cancel</button>
+    </div>
+  </div>
+  <div id="history"></div>
+  <button id="olderHistory" hidden>Show more history</button>
   <div id="externalSitesSection" hidden>
     <h2>Sites opened in default browser</h2>
     <div id="externalSites"></div>
@@ -259,10 +271,6 @@
     <div class="buttons">
       <button id="clearSitePrefs" data-action="clear-site-prefs" hidden>Clear all site preferences</button>
     </div>
-  </div>
-  <div id="clearReview" hidden>
-    <p>Clear history and recently closed tabs? Your bookmarks will stay.</p>
-    <div class="buttons"><button data-action="clear-history">Clear all history</button><button id="keepHistory">Cancel</button></div>
   </div>
 </div>
 <div id="panel" hidden>
@@ -306,7 +314,7 @@
       <h2>New tabs and startup</h2>
       <label>Blank new tab<input id="blankStart" type="checkbox"></label>
       <label>Favorite bookmarks<input id="showFavorites" type="checkbox"></label>
-      <label>Recent pages from session history<input id="showRecent" type="checkbox"></label>
+      <label>Recent pages from history<input id="showRecent" type="checkbox"></label>
       <label>Offer open tabs next time<input id="reopenTabs" type="checkbox" aria-describedby="reopenHelp"></label>
       <p id="reopenHelp"></p>
     </div>
@@ -344,7 +352,10 @@
 </dialog>
 <dialog id="eraseDialog" class="writer" aria-labelledby="eraseTitle" aria-describedby="eraseText">
   <h2 id="eraseTitle" dir="auto"></h2>
-  <p id="eraseText">This removes its cookies and site data. Open tabs of this profile go to sleep first and are signed out, and text you typed there is lost. Bookmarks, history and downloaded files stay.</p>
+  <label>Remove <select id="eraseKind"><option value="all">All site data</option><option value="cookies">Cookies only</option><option value="cache">Cache only</option></select></label>
+  <label id="eraseRange">From <select id="eraseTime"><option value="hour">Last hour</option><option value="day">Last 24 hours</option><option value="always">All time</option></select></label>
+  <p id="eraseSite"></p>
+  <p id="eraseText">Save your work first. All website tabs in this profile go to sleep and lose unsaved text. Removing cookies can sign you out. Bookmarks, history and downloads stay.</p>
   <div class="buttons">
     <button id="keepData">Cancel</button>
     <button class="danger" id="eraseData">Erase</button>

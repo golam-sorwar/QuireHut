@@ -1,12 +1,13 @@
 //! One data store for each profile, and the guard that all its traffic goes through.
 use super::{later, Shared};
-use crate::{EngineError, Guard, Profile};
+use crate::{EngineError, Erase, EraseKind, Guard, Profile};
 use block2::RcBlock;
 use objc2::{msg_send, rc::Retained, runtime::NSObject, sel, ClassType, MainThreadMarker};
 use objc2_foundation::{NSArray, NSDate, NSError, NSSet, NSString, NSUUID};
 use objc2_web_kit::{
-    WKPreferences, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies,
-    WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeServiceWorkerRegistrations,
+    WKPreferences, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies, WKWebsiteDataTypeDiskCache,
+    WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeMemoryCache,
+    WKWebsiteDataTypeServiceWorkerRegistrations,
 };
 use std::{
     cell::Cell,
@@ -88,6 +89,29 @@ impl Profiles {
     }
 }
 
+pub(super) fn site_data(shared: &Rc<Shared>, profile: Profile, host: String, done: Box<dyn FnOnce(Option<String>)>) {
+    let store = shared.profiles.borrow().find(profile);
+    let Some(store) = store else {
+        return done(None);
+    };
+    let done = Cell::new(Some(done));
+    let found = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+        let Some(done) = done.take() else { return };
+        // SAFETY: WebKit keeps the records alive for this main-thread callback.
+        let records = unsafe { records.as_ref() };
+        let names = (0..records.count()).map(|index| {
+            // SAFETY: The record belongs to this thread and the index is in bounds.
+            unsafe { records.objectAtIndex(index).displayName() }.to_string()
+        });
+        done(crate::site_policy::site_record(&host, names));
+    });
+    // SAFETY: These are the same public types as for site removal. WebKit copies the block.
+    unsafe {
+        let kinds = WKWebsiteDataStore::allWebsiteDataTypes(shared.mtm);
+        store.data.fetchDataRecordsOfTypes_completionHandler(&kinds, &found);
+    }
+}
+
 type Done = Rc<Cell<Option<Box<dyn FnOnce(bool)>>>>;
 
 fn finish(done: &Done, worked: bool) {
@@ -96,14 +120,89 @@ fn finish(done: &Done, worked: bool) {
     }
 }
 
-pub(super) fn erase(shared: &Rc<Shared>, profile: Profile, done: Box<dyn FnOnce(bool)>) {
+pub(super) fn erase(shared: &Rc<Shared>, profile: Profile, scope: Erase, done: Box<dyn FnOnce(bool)>) {
     let done: Done = Rc::new(Cell::new(Some(done)));
     let store = shared.profiles.borrow().find(profile);
+    if !scope.whole_profile() {
+        return match store {
+            Some(store) if scope.valid() => scoped(store, shared.mtm, scope, done),
+            _ => finish(&done, false),
+        };
+    }
     match (store, profile) {
         (Some(store), _) => empty(&store.data, shared.mtm, done),
         (None, Profile::Kept(id)) if can_keep() => remove(NSUUID::from_bytes(id), shared.mtm, done),
         // Nothing was ever kept.
         (None, _) => later(0.0, move || finish(&done, true)),
+    }
+}
+
+fn named<'a>(
+    records: &'a NSArray<WKWebsiteDataRecord>,
+    site: &'a str,
+) -> impl Iterator<Item = Retained<WKWebsiteDataRecord>> + 'a {
+    (0..records.count())
+        .map(|index| records.objectAtIndex(index))
+        .filter(move |record| {
+            // SAFETY: The record is retained and belongs to this main thread.
+            unsafe { record.displayName() }.to_string() == site
+        })
+}
+
+fn scoped(store: Rc<Store>, mtm: MainThreadMarker, scope: Erase, done: Done) {
+    // SAFETY: These are WebKit's public types. Private types are only for a complete reset.
+    let kinds = unsafe {
+        match scope.kind {
+            EraseKind::All => WKWebsiteDataStore::allWebsiteDataTypes(mtm),
+            EraseKind::Cookies => NSSet::from_slice(&[WKWebsiteDataTypeCookies]),
+            EraseKind::Cache => NSSet::from_slice(&[WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeDiskCache]),
+        }
+    };
+    let data = store.data.clone();
+    let check = kinds.clone();
+    let site = scope.site.clone();
+    let completed = done.clone();
+    let erased = RcBlock::new(move || {
+        // WebKit exposes no modification dates on the records left behind.
+        if scope.hours.is_some() {
+            return finish(&completed, true);
+        }
+        let done = completed.clone();
+        let site = site.clone();
+        let looked = RcBlock::new(move |left: NonNull<NSArray<WKWebsiteDataRecord>>| {
+            // SAFETY: WebKit keeps the array alive during this callback.
+            let left = unsafe { left.as_ref() };
+            let gone = match &site {
+                Some(site) => named(left, site).next().is_none(),
+                None => left.count() == 0,
+            };
+            finish(&done, gone);
+        });
+        // SAFETY: The guarded store stays alive and WebKit copies the block on the main thread.
+        unsafe { store.data.fetchDataRecordsOfTypes_completionHandler(&check, &looked) };
+    });
+    if let Some(site) = scope.site {
+        let selected = kinds.clone();
+        let target = data.clone();
+        let found = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+            // SAFETY: WebKit keeps the array alive during this callback.
+            let mut matches = named(unsafe { records.as_ref() }, &site);
+            let (Some(record), None) = (matches.next(), matches.next()) else {
+                return finish(&done, false);
+            };
+            let records = NSArray::from_retained_slice(&[record]);
+            // SAFETY: The record came from this store for these types. WebKit copies the block.
+            unsafe { target.removeDataOfTypes_forDataRecords_completionHandler(&selected, &records, &erased) };
+        });
+        // SAFETY: WebKit copies the block and calls it on the main thread.
+        unsafe { data.fetchDataRecordsOfTypes_completionHandler(&kinds, &found) };
+    } else {
+        let since = match scope.hours {
+            Some(hours) => NSDate::dateWithTimeIntervalSinceNow(-3600.0 * f64::from(hours)),
+            None => NSDate::distantPast(),
+        };
+        // SAFETY: WebKit copies the block and calls it on the main thread.
+        unsafe { data.removeDataOfTypes_modifiedSince_completionHandler(&kinds, &since, &erased) };
     }
 }
 

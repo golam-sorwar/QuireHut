@@ -279,12 +279,21 @@ impl Host {
         self.members.borrow_mut().add(name, colour)
     }
 
-    /// Erases what websites kept in a profile. `done` comes later.
     #[cfg(feature = "project-preview")]
-    pub fn erase_profile(&self, id: Id, done: Box<dyn FnOnce(bool)>) {
+    pub fn site_data(&self, id: Id, host: String, done: Box<dyn FnOnce(Option<String>)>) {
         let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
         match session {
-            Ok(session) => super::backend::active().erase(session, &self.data, done),
+            Ok(session) => super::backend::active().site_data(session, &self.data, host, done),
+            Err(_) => done(None),
+        }
+    }
+
+    /// Erases what websites kept in a profile. `done` comes later.
+    #[cfg(feature = "project-preview")]
+    pub fn erase_profile(&self, id: Id, scope: web_engine::Erase, done: Box<dyn FnOnce(bool)>) {
+        let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
+        match session {
+            Ok(session) => super::backend::active().erase(session, &self.data, scope, done),
             Err(_) => done(false),
         }
     }
@@ -292,7 +301,17 @@ impl Host {
     /// Whether this is the profile of tabs that name none.
     #[cfg(feature = "project-preview")]
     pub fn first_profile(&self, id: Id) -> bool {
-        self.members.borrow().list().first().is_some_and(|entry| entry.id == id)
+        self.profile_id(None) == Some(id)
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn profile_id(&self, current: Option<Id>) -> Option<Id> {
+        current.or_else(|| self.members.borrow().list().first().map(|entry| entry.id))
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn keep_profiles(&self) -> std::result::Result<(), &'static str> {
+        self.members.borrow_mut().keep_ids()
     }
 
     /// Every profile, and the one that a new tab gets.
