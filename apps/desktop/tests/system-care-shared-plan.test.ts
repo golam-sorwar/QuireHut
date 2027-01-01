@@ -214,6 +214,25 @@ describe('A shared review across rooms', () => {
     }
   });
 
+  it.each(['skipped', 'unverified'])('sends the person to Recovery when the only undo ends as %s', async (status) => {
+    const { run, view, change } = await open();
+    run.keys.value = ['script'];
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    await flushPromises();
+    change({ busy: false });
+    await nextTick();
+    const real = call.getMockImplementation()!;
+    call.mockImplementation(async (name, args) => (name === 'careRestore' ? receipt(args, status) : real(name, args)));
+    await view.get('[data-testid=sc-check-undo]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careRestore')).toHaveLength(1);
+    expect(view.text()).toContain('Open Recovery to see what is held');
+    expect(view.text()).not.toContain('Nothing was moved');
+    expect(view.text()).not.toContain('The move could not be verified');
+  });
+
   it('requires a new project preview when its consent expires', async () => {
     vi.useFakeTimers();
     const { plan, run } = await open();

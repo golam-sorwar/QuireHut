@@ -105,9 +105,8 @@ const tally = computed(() =>
     .map(([name, items]) => ({ name, count: items.length, size: bytes(total(items)) })),
 );
 const headline = computed(() => {
-  const changed =
-    (space.value && space.value.action !== 'move') ||
-    (['restored', 'trashed', 'discarded', 'gone'] as const).some((key) => itemsOf(key).length);
+  const later = !!space.value && space.value.action !== 'move';
+  const changed = later || (['restored', 'trashed', 'discarded', 'gone'] as const).some((key) => itemsOf(key).length);
   for (const [key, words] of [
     ['moved', changed ? ' held in Recovery' : ' moved to Recovery'],
     ['trashed', ' moved to ' + binName.value],
@@ -118,6 +117,8 @@ const headline = computed(() => {
     const items = itemsOf(key);
     if (items.length) return bytes(total(items)) + words;
   }
+  // The move itself went well, so a refused undo must not read as if nothing had moved.
+  if (later) return 'Open Recovery to see what is held';
   return itemsOf('failed').length ? 'The move could not be verified' : 'Nothing was moved';
 });
 function counts(part: (typeof parts.value)[number]) {
