@@ -1855,11 +1855,19 @@ impl Plan<'_> {
         let (kept, speed) = (self.kept.clone(), self.speed);
         let place = |a: f64, b: f64| kept.place(a, b, speed);
         if film && matches!(s.captions.as_str(), "burn" | "add") {
-            let cues = match s.caption_track {
-                Some(n) => captions::of_track(self.source, n, out)?,
-                None => {
-                    let input = need()?;
-                    captions::of_file(&input.path, &input.name, out)?
+            let cues = if !s.caption_text.trim().is_empty() {
+                let cues = captions::read(&s.caption_text);
+                if cues.is_empty() {
+                    return Err(FfError::invalid("no subtitles were found in this text"));
+                }
+                cues
+            } else {
+                match s.caption_track {
+                    Some(n) => captions::of_track(self.source, n, out)?,
+                    None => {
+                        let input = need()?;
+                        captions::of_file(&input.path, &input.name, out)?
+                    }
                 }
             };
             let cues = captions::moved(&cues, s.caption_shift, place);
@@ -1867,7 +1875,8 @@ impl Plan<'_> {
                 return Err(FfError::invalid("no subtitle falls into this video at these times"));
             }
             if s.captions == "burn" {
-                let list = captions::drawn(&cues, size, self.seconds, out, self.progress)?;
+                let style = captions::Style::from_settings(&s.caption_style, &s.caption_place, &s.caption_size);
+                let list = captions::drawn(&cues, size, self.seconds, style, out, self.progress)?;
                 let n = add(self, &[], list, Some("concat"));
                 self.layers.push((n, "0:H-h"));
             } else {
@@ -1916,17 +1925,24 @@ impl Plan<'_> {
 
 /// The words of a subtitle track, in a file of their own.
 fn extract(source: &Source, s: &Settings, format: &str, out: &Path) -> Result<Produced> {
-    if source.count(Kind::Text) == 0 {
-        return Err(FfError::invalid("this video has no subtitle track"));
-    }
-    let cues = captions::of_track(source, s.caption_track.unwrap_or(0), out)?;
+    let cues = if !s.caption_text.trim().is_empty() {
+        let cues = captions::read(&s.caption_text);
+        if cues.is_empty() {
+            return Err(FfError::invalid("no subtitles were found in this text"));
+        }
+        cues
+    } else {
+        if source.count(Kind::Text) == 0 {
+            return Err(FfError::invalid("this video has no subtitle track"));
+        }
+        captions::of_track(source, s.caption_track.unwrap_or(0), out)?
+    };
     let cues = captions::moved(&cues, s.caption_shift, |a, b| vec![(a, b)]);
     if cues.is_empty() {
         return Err(FfError::invalid("this subtitle track is empty"));
     }
-    let text = captions::write(&cues);
     let text = match format {
-        "srt" => text,
+        "srt" => captions::write(&cues),
         "vtt" => captions::as_web(&cues),
         _ => return Err(FfError::unsupported("subtitle format")),
     };

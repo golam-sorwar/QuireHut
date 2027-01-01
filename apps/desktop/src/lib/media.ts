@@ -784,6 +784,7 @@ function pictures(): Tool {
 function subtitles(): Tool {
   const out = (v: Values) => v.do === 'extract';
   const track = (v: Values) => out(v) || (v.do === 'burn' && v.from === 'track');
+  const edited = (v: Values) => typeof v.captionText === 'string' && v.captionText.trim().length > 0;
   const fields: Field[] = [
     {
       key: 'do',
@@ -820,6 +821,7 @@ function subtitles(): Tool {
       decimal: true,
       hint: 'A number below zero shows them earlier',
     },
+
     { ...saveAs(videoFormats), when: (v) => !out(v) },
     {
       key: 'words',
@@ -847,11 +849,17 @@ function subtitles(): Tool {
       label: 'Subtitle file',
       hint: 'SRT, VTT, ASS or SSA',
       kinds: ['file'],
-      when: (v) => v.do === 'add' || (v.do === 'burn' && v.from === 'file'),
+      when: (v) => !edited(v) && (v.do === 'add' || (v.do === 'burn' && v.from === 'file')),
     },
     build: (v) => {
       const s: Record<string, unknown> = { captionShift: Number(v.captionShift ?? 0) };
-      if (track(v)) s.captionTrack = Number(v.track) - 1;
+      if (typeof v.captionText === 'string' && v.captionText.trim()) s.captionText = v.captionText;
+      if (track(v) && !(typeof v.captionText === 'string' && v.captionText.trim())) s.captionTrack = Number(v.track) - 1;
+      if (v.do === 'burn') {
+        s.captionStyle = String(v.captionStyle ?? 'plain');
+        s.captionPlace = String(v.captionPlace ?? 'bottom');
+        s.captionSize = String(v.captionSize ?? 'medium');
+      }
       if (out(v)) return step(v.words, { ...s, task: 'captions' }, '{stem}.{ext}');
       if (v.do !== 'shift') s.captions = v.do;
       return step(v.format, { ...s, preset: v.preset }, '{stem}-subtitles.{ext}');

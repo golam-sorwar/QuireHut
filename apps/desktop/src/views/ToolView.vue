@@ -6,6 +6,8 @@ import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
+import SubtitleEditor from '@/components/SubtitleEditor.vue';
+import { type CaptionCue, normalizeCues, toSrt } from '@/lib/subtitles';
 import FileList from '@/components/FileList.vue';
 import MergePages from '@/components/MergePages.vue';
 import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
@@ -157,6 +159,27 @@ const current = computed(() => usable.value[index.value]);
 const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.value)?.items[index.value]?.outputs[0] : undefined));
 /** Pictures and subtitles taken from a video are looked at like pages, not played. */
 const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name ?? ''));
+const captionCues = ref<CaptionCue[]>([]);
+const captionDuration = computed(() => {
+  const info = current.value?.info;
+  return info?.type === 'media' ? info.details.duration : 0;
+});
+watch(
+  captionCues,
+  (cues) => {
+    if (props.tool.id !== 'video-subtitles') return;
+    values.value = { ...values.value, captionText: cues.length ? toSrt(normalizeCues(cues)) : '' };
+  },
+  { deep: true },
+);
+watch(
+  () => props.tool.id,
+  (id) => {
+    if (id !== 'video-subtitles') {
+      captionCues.value = [];
+    }
+  },
+);
 watch(files, () => {
   index.value = 0;
   const tab = tabs.find((t) => t.id === props.id);
@@ -546,18 +569,33 @@ onUnmounted(() => {
           </select>
         </label>
         <SendTo :key="'send-' + current.handle" :file="current" />
-        <ClipPreview
-          v-model="values"
-          :key="current.handle"
-          :file="current"
-          :output="taken ? undefined : clipResult"
-          :video="tool.group === 'Video Tools'"
-          :locked="!!job || starting"
-          :batch="usable.length > 1"
-          :range="has('start')"
-          :cuts="has('cuts')"
-          :request="sampled"
-        />
+        <div :class="tool.id === 'video-subtitles' ? 'caption-layout' : ''">
+          <ClipPreview
+            v-model="values"
+            :key="current.handle"
+            :file="current"
+            :output="taken ? undefined : clipResult"
+            :video="tool.group === 'Video Tools'"
+            :locked="!!job || starting"
+            :batch="usable.length > 1"
+            :range="has('start')"
+            :cuts="has('cuts')"
+            :request="sampled"
+          />
+          <SubtitleEditor
+            v-if="tool.id === 'video-subtitles'"
+            v-model:cues="captionCues"
+            :line-style="(values.captionStyle as any) || 'plain'"
+            :line-place="(values.captionPlace as any) || 'bottom'"
+            :line-size="(values.captionSize as any) || 'medium'"
+            :name="current.name"
+            :disabled="!!job || starting"
+            :duration="captionDuration"
+            @update:line-style="values = { ...values, captionStyle: $event }"
+            @update:line-place="values = { ...values, captionPlace: $event }"
+            @update:line-size="values = { ...values, captionSize: $event }"
+          />
+        </div>
         <FileList
           v-if="usable.length === 1 && !tool.blank"
           v-model="files"
@@ -834,7 +872,16 @@ header {
   background-image: linear-gradient(#d5ddd9 1px, transparent 1px), linear-gradient(90deg, #d5ddd9 1px, transparent 1px);
   background-size: 14px 14px;
 }
+.caption-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
 @media (max-width: 1100px) {
+  .caption-layout {
+    grid-template-columns: 1fr;
+  }
   .tool {
     grid-template-columns: minmax(0, 1fr) 288px;
   }

@@ -200,7 +200,63 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn picture(text: &str, (w, h): (u32, u32), size: f32) -> Result<Vec<u8>> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    pub kind: StyleKind,
+    pub place: Place,
+    pub size: Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StyleKind {
+    Plain,
+    Box,
+    Soft,
+    Outline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    Bottom,
+    Top,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Size {
+    Small,
+    Medium,
+    Large,
+}
+
+impl Style {
+    pub fn from_settings(kind: &str, place: &str, size: &str) -> Self {
+        Self {
+            kind: match kind {
+                "box" => StyleKind::Box,
+                "soft" => StyleKind::Soft,
+                "outline" => StyleKind::Outline,
+                _ => StyleKind::Plain,
+            },
+            place: if place == "top" { Place::Top } else { Place::Bottom },
+            size: match size {
+                "small" => Size::Small,
+                "large" => Size::Large,
+                _ => Size::Medium,
+            },
+        }
+    }
+
+    fn factor(self) -> f32 {
+        match self.size {
+            Size::Small => 0.042,
+            Size::Medium => 0.055,
+            Size::Large => 0.072,
+        }
+    }
+}
+
+fn picture(text: &str, (w, h): (u32, u32), style: Style) -> Result<Vec<u8>> {
+    let size = (h as f32 * style.factor()).max(12.);
     // About as many letters as fit on a line, and never so many lines that they leave the strip.
     let most = ((w as f32 * 0.9 / (size * 0.52)) as usize).max(8);
     let mut lines: Vec<String> = Vec::new();
@@ -221,25 +277,64 @@ fn picture(text: &str, (w, h): (u32, u32), size: f32) -> Result<Vec<u8>> {
     }
     let fits = (h as f32 / (size * 1.25)) as usize;
     lines.truncate(fits.max(1));
-    let bottom = h as f32 - size * 0.7;
+    let line_h = size * 1.25;
+    let start_y = match style.place {
+        Place::Bottom => h as f32 - size * 0.7 - (lines.len().saturating_sub(1)) as f32 * line_h,
+        Place::Top => size * 1.2,
+    };
     let mut spans = String::new();
+    let mut boxes = String::new();
     for (i, l) in lines.iter().enumerate() {
-        let y = bottom - (lines.len() - 1 - i) as f32 * size * 1.25;
-        let _ = write!(spans, r#"<tspan x="{}" y="{y}">{}</tspan>"#, w as f32 / 2., escape(l));
+        let y = start_y + i as f32 * line_h;
+        let x = w as f32 / 2.;
+        if matches!(style.kind, StyleKind::Box) {
+            let chars = l.chars().count().max(1) as f32;
+            let bw = (chars * size * 0.56).min(w as f32 * 0.94);
+            let bx = (w as f32 - bw) / 2.;
+            let by = y - size * 0.92;
+            let bh = size * 1.15;
+            let br = size * 0.18;
+            let _ = write!(
+                boxes,
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"#000\" fill-opacity=\"0.72\"/>",
+                bx, by, bw, bh, br
+            );
+        }
+        let _ = write!(spans, r#"<tspan x="{x}" y="{y}">{}</tspan>"#, escape(l));
     }
     let font = r#"font-family="Liberation Sans, Noto Sans, Noto Sans Bengali, Arial, sans-serif" font-weight="700""#;
+    let text = match style.kind {
+        StyleKind::Box => format!(r##"<text fill="#fff">{spans}</text>"##),
+        StyleKind::Soft => format!(
+            r##"<text fill="#000" fill-opacity="0.55" stroke="#000" stroke-opacity="0.35" stroke-width="{:.2}" stroke-linejoin="round">{spans}</text><text fill="#fff">{spans}</text>"##,
+            size * 0.24
+        ),
+        StyleKind::Outline => format!(
+            r##"<text fill="#000" stroke="#000" stroke-width="{:.2}" stroke-linejoin="round">{spans}</text><text fill="#fff">{spans}</text>"##,
+            size * 0.22
+        ),
+        StyleKind::Plain => format!(
+            r##"<text fill="#000" stroke="#000" stroke-width="{:.2}" stroke-linejoin="round">{spans}</text><text fill="#fff">{spans}</text>"##,
+            size * 0.16
+        ),
+    };
     // The outline is a copy of its own underneath, so letters keep their shape on every background.
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g text-anchor="middle" font-size="{size}" {font}><text fill="#000" stroke="#000" stroke-width="{}" stroke-linejoin="round">{spans}</text><text fill="#fff">{spans}</text></g></svg>"##,
-        size * 0.16
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g text-anchor="middle" font-size="{size}" {font}>{boxes}{text}</g></svg>"##
     );
     let drawn = render_svg(svg.as_bytes(), None, &mut vec![])?;
     super::draw::png(&drawn)
 }
 
 /// Writes a picture for every change, and the list that shows each for as long as it lasts.
-pub fn drawn(cues: &[Cue], (w, h): (u32, u32), total: f64, dir: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
-    let size = (h as f32 * 0.055).max(12.);
+pub fn drawn(
+    cues: &[Cue],
+    (w, h): (u32, u32),
+    total: f64,
+    style: Style,
+    dir: &Path,
+    progress: &Progress<'_>,
+) -> Result<PathBuf> {
     let strip = (w, ((h as f32 * 0.4) as u32).max(16));
     let blank = "caption-none.png";
     fs::write(
@@ -271,7 +366,7 @@ pub fn drawn(cues: &[Cue], (w, h): (u32, u32), total: f64, dir: &Path, progress:
             f.clone()
         } else {
             let f = format!("caption-{i}.png");
-            fs::write(dir.join(&f), picture(&text, strip, size)?)?;
+            fs::write(dir.join(&f), picture(&text, strip, style)?)?;
             made.insert(text, f.clone());
             f
         };

@@ -14,6 +14,8 @@ import ResultPanel from '@/components/ResultPanel.vue';
 import { brief, mediaUrl, type Shown } from '@/lib/clip';
 import { explain } from '@/lib/format';
 import { writeTime } from '@/lib/media';
+import SubtitleEditor from '@/components/SubtitleEditor.vue';
+import type { CaptionCue } from '@/lib/subtitles';
 import { ended, finished, identify, jobs, notify, report, running, settings, track, underWay } from '@/lib/store';
 import {
   addFiles,
@@ -92,6 +94,11 @@ type ExportFormat = 'mp4' | 'webm' | 'mov' | 'gif';
 type ExportQuality = 'small' | 'balanced' | 'best';
 type FilmShape = '16:9' | '9:16' | '1:1' | '4:5';
 const showExport = ref(false);
+const showSubtitles = ref(false);
+const captionCues = ref<CaptionCue[]>([]);
+const captionStyle = ref<'plain' | 'box' | 'soft' | 'outline'>('plain');
+const captionPlace = ref<'bottom' | 'top'>('bottom');
+const captionSize = ref<'small' | 'medium' | 'large'>('medium');
 const exportFormat = ref<ExportFormat>('mp4');
 const exportQuality = ref<ExportQuality>('balanced');
 const filmShape = ref<FilmShape>('16:9');
@@ -1274,6 +1281,16 @@ function onKey(event: KeyboardEvent) {
           @click="void togglePlay()"
         />
         <button type="button" class="btn quiet" :disabled="!current || !!busy" @click="void showExactly()">Show exactly</button>
+        <button
+          type="button"
+          class="btn quiet"
+          @click="
+            showSubtitles = !showSubtitles;
+            if (showSubtitles) showExport = false;
+          "
+        >
+          Subtitles
+        </button>
         <button type="button" class="btn primary" :disabled="!clips.length" @click="showExport = !showExport">Export</button>
       </ToolRow>
       <span v-if="busy === 'sample'" class="hint">Making a sample…</span>
@@ -1284,7 +1301,7 @@ function onKey(event: KeyboardEvent) {
     <p v-if="problem" class="note-warn" role="status"><AppIcon name="warning" :size="16" /> {{ problem }}</p>
 
     <div class="work">
-      <div class="stage">
+      <div class="stage" :class="{ 'stage-with-captions': showSubtitles }">
         <div class="player-wrap">
           <div v-if="!current" class="empty">
             <p class="muted">Add video clips to begin.</p>
@@ -1340,6 +1357,15 @@ function onKey(event: KeyboardEvent) {
           </template>
         </div>
 
+        <SubtitleEditor
+          v-if="showSubtitles"
+          v-model:cues="captionCues"
+          v-model:line-style="captionStyle"
+          v-model:line-place="captionPlace"
+          v-model:line-size="captionSize"
+          :name="project?.name || 'subtitles'"
+          :duration="current ? clipLength(current) : 0"
+        />
         <div v-if="sample" class="sample">
           <div class="sample-head">
             <strong>Exact sample</strong>
@@ -1908,6 +1934,19 @@ function onKey(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.stage.stage-with-captions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+.stage.stage-with-captions .sample {
+  grid-column: 1 / -1;
+}
+@media (max-width: 1100px) {
+  .stage.stage-with-captions {
+    grid-template-columns: 1fr;
+  }
 }
 .player-wrap {
   min-height: 260px;
