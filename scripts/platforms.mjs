@@ -73,6 +73,10 @@ export function windowsTools() {
   const settings = read('cargo', ['xwin', 'env', '--target', windows], { env });
   for (const [, name, value] of settings.matchAll(/^export (\w+)=(.*);$/gm))
     if (name !== 'PATH') env[name] = value.replace(/^'([^]*)'$/, '$1');
+  // This check only links. Even with debug info off, MSVC targets ask the
+  // linker to write a separate symbol database for every test executable.
+  const flags = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS';
+  env[flags] = `${env[flags] ?? ''} -Clink-arg=/DEBUG:NONE`.trim();
   // Microsoft's compiler offers every SSE instruction and knows its own functions without a header. Clang wants both said.
   for (const name of ['CFLAGS', 'CXXFLAGS'])
     env[`${name}_${windows.replaceAll('-', '_')}`] += ' -msse4.1 -Wno-error=implicit-function-declaration';
