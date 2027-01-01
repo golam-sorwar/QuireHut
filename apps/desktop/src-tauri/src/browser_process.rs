@@ -225,6 +225,16 @@ fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
     }
 }
 
+/// Where this computer keeps its own WebKitGTK. The copy inside an AppImage cannot start the sandbox for websites,
+/// because it looks for the helpers and its own programs at relative paths.
+#[cfg(target_os = "linux")]
+fn system_engine() -> Option<&'static str> {
+    let folders = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"];
+    folders.into_iter().find(|folder| {
+        cfg!(feature = "project-preview") && std::path::Path::new(folder).join("libwebkit2gtk-4.1.so.0").exists()
+    })
+}
+
 struct Session {
     input: ChildStdin,
     child: Arc<Mutex<std::process::Child>>,
@@ -273,14 +283,20 @@ impl Session {
         cmd.env("PATH", "/usr/bin:/bin");
         #[cfg(target_os = "linux")]
         if std::env::var_os("APPIMAGE").is_some() {
-            for key in [
-                "LD_LIBRARY_PATH",
-                "WEBKIT_EXEC_PATH",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-            ] {
-                if let Some(value) = std::env::var_os(key) {
-                    cmd.env(key, value);
+            if let Some(folder) = system_engine() {
+                cmd.env("LD_LIBRARY_PATH", folder)
+                    .env("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+                    .current_dir("/");
+            } else {
+                for key in [
+                    "LD_LIBRARY_PATH",
+                    "WEBKIT_EXEC_PATH",
+                    "GIO_MODULE_DIR",
+                    "GSETTINGS_SCHEMA_DIR",
+                ] {
+                    if let Some(value) = std::env::var_os(key) {
+                        cmd.env(key, value);
+                    }
                 }
             }
         }
