@@ -46,6 +46,8 @@ for (const key of Object.keys(env)) {
   delete env[key];
 }
 env.CARGO_TARGET_DIR = targetDir;
+// Nobody works in this folder, so the results for the next small change would only take room.
+env.CARGO_INCREMENTAL = '0';
 const portable = ['ff-core', 'ff-resize', 'ff-translate', 'ff-export', 'ff-jobs'];
 // The systems that CI lints: Linux and Windows in the lint job, the Mac in its test job.
 const systems = [

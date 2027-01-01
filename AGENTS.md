@@ -12,7 +12,7 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 
 ## How to work
 
-1. Look at `git status -sb` and the latest commit. Keep changes that are not yours. When another agent is at work, use a `git worktree` of your own.
+1. Look at `git status -sb`, the latest commit and running builds. Keep changes that are not yours. When another agent is at work, use a `git worktree` of your own.
 2. Find the code with a search, and look for a helper that already does the job in `crates/core`, `crates/pdf` or `apps/desktop/src/lib`. Reproduce a defect before fixing it.
 3. Build the whole feature: screen, logic, saving, and empty, loading and error states.
 4. Check with one command. It shows one line for each step and only the first error:
@@ -25,9 +25,9 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 
 5. Review the change as the `review-change` skill says, and use the changed part of the app once.
 
-Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read only the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine, and search [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a missing feature.
+Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine, and search [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a bug or a missing feature.
 
-In a new worktree, run `node scripts/setup.mjs --from <first checkout>`. It takes over the engines and compiled libraries instead of fetching and building them again. Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
+In a new worktree, run `node scripts/setup.mjs --from <first checkout>`. It takes over the engines and compiled libraries. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
 
 Never reset, clean, push, open a pull request, publish or tag without being asked.
 
@@ -36,7 +36,7 @@ Never reset, clean, push, open a pull request, publish or tag without being aske
 - Search first (`rg -n`), then read only the lines around the match. Never open a file of more than 1,000 lines as a whole.
 - Never read these as a whole: `docs/help.md`, `docs/limitations-reference.md`, `docs/limits-reference.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md`, `tests/ui/run.mjs`, lock files, `apps/desktop/src/bindings` and pictures.
 - In a Rust file, stop at `mod tests` unless the tests are the task.
-- Keep logs in a file. Show the first error, not the output. Say what changed and what is left, not each step.
+- Keep logs in a file. Show only the first error. Say what changed and what is left, not each step.
 - One job for one conversation. Start a new one for the next job, with a short summary instead of the history.
 - Do not read a file again that has not changed, and do not repeat what another agent found.
 - Add agents only for parts that change different files.
@@ -56,7 +56,7 @@ They are in `.agents/skills`. Read `SKILL.md` in the folder when its moment come
 
 ## Tests
 
-Test by risk, not by habit.
+Test by risk, not for a number.
 
 - **Text, style, layout, documents:** no new test. Look at the screen.
 - **Ordinary feature or fix:** first make the mistake impossible with a stricter type, a refused input, or a result that is read back before it is saved. Then add one to three tests, for the main use and the most harmful failure. A fixed defect keeps one test that fails without the fix.
@@ -98,7 +98,7 @@ Test by risk, not by habit.
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `caches`, `linux`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -137,10 +137,11 @@ This is the most delicate part. An edit may change only what the person chose.
 ### Heavy work
 
 - Collect changes to `ff-core` before building, because everything depends on it.
-- One build at a time for each target folder, with the features of `.cargo/config.toml`. Never hard-link target folders, remove locks, delete caches or run `cargo clean` to get past waiting.
+- One build at a time for each target folder, with the features of `.cargo/config.toml`. Never hard-link target folders, remove locks, delete caches or run `cargo clean` to get past waiting. Before repeating a slow build, look at memory and its log.
 - `scripts/check.mjs`, `scripts/affected.mjs` and `scripts/test.sh` share one queue for all agents and worktrees on a computer with less than 32 GB of memory, and use one compiler below 16 GB. Start other heavy commands there with `bash scripts/heavy …`. Reading, writing and reviewing stay parallel.
-- Code for Windows, Linux or Intel Macs: `node scripts/platforms.mjs` says what this computer can check and the disk it takes. `lint --changed` reads what your change touches, `test` runs it, except for Windows.
-- To try an installer here, run `node scripts/package.mjs --trial`. It is quicker to build, larger, and never for other people.
+- Code for Windows, Linux or Intel Macs: `node scripts/platforms.mjs` says what it can check here. `lint --changed` reads what your change touches, `test` runs it, except for Windows.
+- To try an installer here, run `node scripts/package.mjs --trial`. Never for other people.
+- Disk use: `node scripts/caches.mjs`. Show its list before `clean --yes`.
 - [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) and the installers belong to a release. Do not start them for a branch, a pull request or a merge. `node scripts/test-cli.mjs` tests the command line.
 
 ## Commits
