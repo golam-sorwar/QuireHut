@@ -147,15 +147,18 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
         Event::Failed { view, url, reason } => {
             if let Some(page) = page(view) {
                 // The guard knows why it refused an address. The engine only sees that it did.
+                let missed = url.as_ref().and_then(|url| url.host_str().map(str::to_owned));
                 let known = url.filter(|_| matches!(reason, Failure::Other | Failure::NoSecureConnection));
                 let known = known.and_then(|url| page.profile.proxy.failure(&url));
                 page.failed.set(Some(known.unwrap_or(reason)));
+                page.missed.replace(missed);
                 page.notify();
             }
         }
         Event::Stopped(view) => {
             if let Some(page) = page(view) {
                 page.failed.set(Some(Failure::Stopped));
+                page.missed.take();
                 page.notify();
             }
         }
@@ -256,6 +259,7 @@ struct Page {
     /// The person wants to close the tab, and the page was asked.
     leaving: Cell<bool>,
     failed: Cell<Option<Failure>>,
+    missed: RefCell<Option<String>>,
     blocked: Cell<bool>,
     /// The person wants no more questions from this page.
     quiet: Cell<bool>,
@@ -303,6 +307,7 @@ impl Page {
             closed: Cell::default(),
             leaving: Cell::default(),
             failed: Cell::default(),
+            missed: RefCell::default(),
             blocked: Cell::default(),
             quiet: Cell::default(),
             asked: RefCell::default(),
@@ -464,6 +469,7 @@ impl Page {
             back: page.back,
             forward: page.forward,
             failure: self.failed.get(),
+            missed: self.missed.borrow().clone(),
             blocked: self.blocked.get(),
             title: page.title.chars().take(200).collect(),
             progress: page.progress,

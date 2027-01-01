@@ -287,6 +287,7 @@ pub(super) struct Session {
     /// The guard stops with the last view that holds this.
     _maker: Maker,
     failed: Rc<Cell<Option<Failure>>>,
+    missed: Rc<RefCell<Option<String>>>,
     blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
     visited: Rc<Cell<bool>>,
@@ -322,6 +323,11 @@ fn current_uri(page: &WebView) -> Option<Url> {
     page.uri()
         .and_then(|u| Url::parse(&u).ok())
         .filter(|u| u.scheme() == "https" || permitted(u))
+}
+
+/// The site of an address that did not open.
+fn host(address: &str) -> Option<String> {
+    Url::parse(address).ok()?.host_str().map(str::to_owned)
 }
 
 impl Session {
@@ -515,8 +521,10 @@ impl Session {
         let events = channel.clone();
         let front = channel.clone();
         let parting = channel.clone();
+        let committed = Rc::new(RefCell::new(None));
         let guard = Guard::install(
             &view,
+            committed.clone(),
             move |page, dialog| {
                 let message = dialog.message().unwrap_or_default().chars().take(2000).collect();
                 let ask = match dialog.dialog_type() {
@@ -555,7 +563,10 @@ impl Session {
         let clicks = links.clone();
         let upgraded = RefCell::new(None::<Url>);
         let failed = Rc::new(Cell::new(None));
-        let insecure = failed.clone();
+        let refused = failed.clone();
+        let missed = Rc::new(RefCell::new(None));
+        let site = missed.clone();
+        let guard_of = maker.profile.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
             let approved = match kind {
@@ -575,6 +586,16 @@ impl Session {
                     let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(policy) {
+                            // An error without a page, which is also how the guard refuses a connection.
+                            let error = policy.response().filter(|answer| answer.status_code() >= 400);
+                            let error = error.filter(|_| live && policy.is_main_frame_main_resource());
+                            if let Some(uri) = error.and_then(|answer| answer.uri()) {
+                                let known = Url::parse(&uri)
+                                    .ok()
+                                    .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
+                                refused.set(Some(known.unwrap_or(Failure::Other)));
+                                site.replace(host(&uri));
+                            }
                             return true;
                         }
                     }
@@ -590,7 +611,8 @@ impl Session {
                                 // A site that sends its encrypted address back here has no secure page.
                                 if upgraded.replace(Some(url.clone())).as_ref() == Some(&url) {
                                     upgraded.replace(None);
-                                    insecure.set(Some(Failure::NoSecureConnection));
+                                    refused.set(Some(Failure::NoSecureConnection));
+                                    site.replace(host(&uri));
                                 } else {
                                     page.load_uri(url.as_str());
                                 }
@@ -624,7 +646,6 @@ impl Session {
             });
         }
         let error = failed.clone();
-        let committed = Rc::new(RefCell::new(None));
         let visited = Rc::new(Cell::new(false));
         let record = visited.clone();
         let ready = committed.clone();
@@ -666,6 +687,7 @@ impl Session {
         let error = failed.clone();
         let changed = notify.clone();
         let guard_of = maker.profile.clone();
+        let site = missed.clone();
         view.connect_load_failed(move |_, _, address, failure| {
             // Cancelled by the person, by a newer address or because the answer became a download.
             if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
@@ -675,6 +697,7 @@ impl Session {
                     .ok()
                     .and_then(|url| guard_of.as_ref()?.proxy.failure(&url));
                 error.set(Some(reason.unwrap_or(Failure::Offline)));
+                site.replace(host(address));
             }
             changed();
             true
@@ -682,17 +705,21 @@ impl Session {
         // There is no way past a bad certificate.
         let error = failed.clone();
         let changed = notify.clone();
-        view.connect_load_failed_with_tls_errors(move |_, _, _, _| {
+        let site = missed.clone();
+        view.connect_load_failed_with_tls_errors(move |_, address, _, _| {
             error.set(Some(Failure::Certificate));
+            site.replace(host(address));
             changed();
             true
         });
         let error = failed.clone();
         let changed = notify.clone();
         let asked = questions.clone();
+        let site = missed.clone();
         view.connect_web_process_terminated(move |_, _| {
             asked.refuse_all();
             error.set(Some(Failure::Stopped));
+            site.take();
             changed();
         });
         for property in ["title", "estimated-load-progress", "is-playing-audio"] {
@@ -727,6 +754,7 @@ impl Session {
             questions,
             _maker: maker,
             failed,
+            missed,
             blocked,
             committed,
             visited,
@@ -770,6 +798,7 @@ impl Session {
             back: self.view.can_go_back(),
             forward: self.view.can_go_forward(),
             failure: self.failed.get(),
+            missed: self.missed.borrow().clone(),
             blocked: self.blocked.get(),
             title: self.view.title().unwrap_or_default().chars().take(200).collect(),
             progress: self.view.estimated_load_progress(),

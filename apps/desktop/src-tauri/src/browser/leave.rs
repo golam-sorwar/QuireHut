@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
     time::Instant,
 };
+use tauri::Url;
 use webkit2gtk::{ScriptDialog, ScriptDialogType, WebView, WebViewExt};
 
 pub(super) struct Guard {
@@ -18,12 +19,15 @@ pub(super) struct Guard {
     left: Box<dyn Fn()>,
     /// Says that the person is asked whether the tab may close, and later that the person stays.
     told: Box<dyn Fn(bool)>,
+    /// The page in view. WebKit may already name the one that comes next.
+    page: Rc<RefCell<Option<Url>>>,
 }
 
 impl Guard {
     /// `ask` gets every other dialog. `front` brings the tab forward when a hidden page has unsaved changes.
     pub fn install(
         view: &WebView,
+        page: Rc<RefCell<Option<Url>>>,
         ask: impl Fn(&WebView, &ScriptDialog) + 'static,
         front: impl Fn() + 'static,
         left: impl Fn() + 'static,
@@ -35,6 +39,7 @@ impl Guard {
             pending: RefCell::default(),
             left: Box::new(left),
             told: Box::new(told),
+            page,
         });
         let owner = guard.clone();
         view.connect_script_dialog(move |view, request| {
@@ -72,12 +77,11 @@ impl Guard {
             "Leave this page?",
         );
         dialog.set_title("Unsaved changes");
-        let site = view
-            .uri()
-            .and_then(|uri| tauri::Url::parse(&uri).ok()?.host_str().map(str::to_owned));
+        let page = self.page.borrow();
+        let site = page.as_ref().and_then(Url::host_str);
         dialog.set_secondary_text(Some(&format!(
             "{} reports unsaved changes. Stay to finish your work or leave and lose those changes.",
-            site.as_deref().unwrap_or("The page")
+            site.unwrap_or("The page")
         )));
         let stay = dialog.add_button("Stay", ResponseType::Cancel);
         dialog.add_button("Leave", ResponseType::Accept);

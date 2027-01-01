@@ -36,24 +36,33 @@ function reportPageError(nav) {
   const label = message ? nav.blocked ? 'Blocked' : 'Load failed' : '';
   issue.querySelector('span').textContent = label;
   issue.setAttribute('aria-label', label ? label + ' · Show details' : '');
-  if (issueReason.textContent !== message) {
-    issueReason.textContent = message;
-    byId('issueStatus').textContent = message;
-  }
+  if (issueReason.textContent === message) return;
+  const site = message && nav.failed ? nav.failed + ' didn’t open' : '';
+  byId('issueSite').textContent = site;
+  issueReason.textContent = message;
+  byId('issueStatus').textContent = site ? site + '. ' + message : message;
+  // An older page can still be in view, and its site is not the one to open elsewhere.
+  byId('issueReview').hidden = !!site && new URL(nav.current).hostname !== nav.failed;
+  // A page that did not open explains itself. A blocked link waits for a click.
+  if (message && nav.failed != null) openIssue();
+}
+function openIssue() {
+  issueBar.hidden = false;
+  issue.setAttribute('aria-expanded','true');
 }
 function closeIssue(restore = false) {
   if (issueBar.hidden) return;
   issueBar.hidden = true;
-  issueBar.parentElement.classList.remove('explaining');
   issue.setAttribute('aria-expanded','false');
-  if (restore) issue.focus();
+  if (!restore) return;
+  reportChrome();
+  issue.focus();
 }
 issue.onclick = () => {
   if (issue.hidden) return;
   if (!issueBar.hidden) return closeIssue(true);
-  issueBar.hidden = false;
-  issueBar.parentElement.classList.add('explaining');
-  issue.setAttribute('aria-expanded','true');
+  openIssue();
+  reportChrome();
   issueReason.focus();
 };
 byId('issueClose').onclick = () => closeIssue(true);

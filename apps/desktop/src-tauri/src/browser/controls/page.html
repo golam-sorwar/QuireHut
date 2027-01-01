@@ -69,11 +69,6 @@
     <button class="icon" id="findNext" aria-label="Next match" title="Next match (Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
     <button class="icon" id="findClose" aria-label="Close find" title="Close find (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
   </div>
-  <div id="issueBar" role="group" aria-label="Navigation help" hidden>
-    <p id="issueReason" tabindex="0"></p>
-    <button id="issueReview" title="Review the current site before opening it in your default browser" aria-label="Review site for opening in your default browser">Review site…</button>
-    <button class="icon" id="issueClose" aria-label="Close navigation help" title="Close navigation help (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
-  </div>
 </nav>
 <section aria-label="Navigation">
   <button class="icon" data-action="back" id="back" aria-label="Back" title="Back" disabled><svg aria-hidden="true"><use href="#arrow"/></svg></button>
@@ -152,6 +147,11 @@
   <input id="askName" aria-label="User name" placeholder="User name" autocomplete="off" spellcheck="false" autocapitalize="off" hidden>
   <input id="askValue" autocomplete="off" spellcheck="false" autocapitalize="off" hidden>
   <div class="buttons"><button id="askStop" hidden>Stop asking</button><button id="askNo"></button><button id="askYes" class="primary"></button></div>
+</div>
+<div id="issueBar" role="group" aria-label="Navigation help" hidden>
+  <div><strong id="issueSite" dir="auto"></strong><p id="issueReason" tabindex="0"></p></div>
+  <button id="issueReview">Open in default browser…</button>
+  <button class="icon" id="issueClose" aria-label="Close navigation help" title="Close navigation help (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
 </div>
 <div id="handoffBar" role="group" aria-label="Default browser handoff" hidden>
   <p role="status" aria-live="polite"><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
