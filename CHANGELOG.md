@@ -5,6 +5,7 @@
 - Open websites as they are in Browser, on Linux and on a Mac with macOS 14 or later. It is a Preview and starts off. Turn it on in **Settings → Manage Features**. On Windows and older Macs, Browser opens websites in your default browser.
 - Press Enter and the page opens. Before, each address and each link had to be confirmed first. Words that look like a password still ask before they go to a search engine.
 - Keep sign-ins in profiles, add more of them and erase one at a time. Private tabs share one session that ends with the last of them.
+- Browser remembers zoom for each site. History starts off in each profile. Record visits for this session or keep them on this device.
 - No website can reach your computer or your own network. This was checked on the finished programs for Linux and Mac with a page that tries many ways.
 - Save several files at once to your Downloads folder. A taken name gets a number.
 - Answer questions of a page, allow or refuse your location and notifications for each request, use sign-in windows, print, and choose files for a website. Camera and microphone stay blocked.

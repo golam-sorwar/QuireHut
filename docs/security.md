@@ -59,7 +59,7 @@ The private-service and address rules (A1 and A8 in the repository’s specifica
 
 Check opening independently from retention and transfer. Apply the same address rules to bookmarks, recents, restore records, source links, download metadata and external handoffs. Never log raw addresses or page content. For a sign-in, use only the last ordinary public HTTPS site root in that tab and profile, or refuse. No query values are approved for retention.
 
-Kept profiles hold separate engine stores across sessions: **Personal** and those a person adds. Cookies, cache, site storage and permissions must not cross profiles. Private sessions are temporary. History stays in memory.
+Kept profiles hold separate engine stores across sessions: **Personal** and those a person adds. Cookies, cache, site storage and permissions must not cross profiles. Private sessions are temporary. Each profile records history only on request. Saving it to disk requires a separate choice. Browser refuses to replace malformed or externally changed lists.
 
 A blank tab and typing are local. Enter opens a public website at once, and so does a link on a page. Handing an address to the default browser still shows it first and asks.
 
@@ -85,7 +85,7 @@ On Linux the engine uses SOCKS 5 to reach the guard. An HTTP proxy is not safe t
 
 A project session accepts one reviewed HTTP origin pinned to IPv4 loopback. The server must opt in on HTML, assets and the WebSocket handshake. The first GET precedes header verification. The content policy blocks other origins, frames and workers. File selection stays off. Use a project you control. Close the tab before reusing its port. The header does not authenticate the server or prevent a project from forwarding requests.
 
-Bookmarks and opt-in session history omit queries and fragments. Filtering cannot detect every secret. A page with a refused address is kept as the start page of its site. Review the destination before handing it to the external browser. Handoff opens only the reviewed safe candidate, which may be shortened to a site root. Without a candidate it is unavailable; the original rejected address is never a fallback. Its sign-ins stay separate.
+Bookmarks and opt-in history omit queries and fragments. Filtering cannot detect every secret. A page with a refused address is kept as the start page of its site. Review the destination before handing it to the external browser. Handoff opens only the reviewed safe candidate, which may be shortened to a site root. Without a candidate it is unavailable; the original rejected address is never a fallback. Its sign-ins stay separate.
 
 Only the trusted writing popup can request generation. Explicit Local Ollama requests send a reviewed selection, instruction and model settings to the fixed loopback endpoint. They exclude the surrounding draft and site address. A local listener can forward data, so use a service you trust. Field screening cannot identify every sensitive value. Check the selection before generating. No site receives a desktop bridge, the model endpoint or the right to submit text automatically.
 

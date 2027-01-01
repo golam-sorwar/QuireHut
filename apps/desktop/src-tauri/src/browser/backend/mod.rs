@@ -261,12 +261,22 @@ pub trait NativeSessionBackend {
         spec: SessionSpec,
         proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError>;
-    /// Removes everything that websites kept in a profile, and says whether that worked. Its pages are closed before.
+    /// Looks up the name to confirm while the profile's pages are still open.
+    #[cfg(feature = "project-preview")]
+    fn site_data(
+        &self,
+        session: std::rc::Rc<super::profiles::Session>,
+        data: &std::path::Path,
+        host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    );
+    /// Removes the selected website data after the profile's pages have closed.
     #[cfg(feature = "project-preview")]
     fn erase(
         &self,
         session: std::rc::Rc<super::profiles::Session>,
         data: &std::path::Path,
+        scope: web_engine::Erase,
         done: Box<dyn FnOnce(bool)>,
     );
     /// Takes over a view that the engine made for a pop-up, while it still waits.

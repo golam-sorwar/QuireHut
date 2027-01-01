@@ -67,7 +67,7 @@ function renderStart(next, visible) {
   examples.replaceChildren();
   if (visible && next.examples) examples.append(byId('fixtures').content.cloneNode(true));
   const privateTab = next.readers?.some(tab => tab.current && tab.private);
-  byId('manageLibrary').hidden = !!privateTab;
+  byId('manageLibrary').hidden = !!next.library?.hidden || !!privateTab;
   byId('settingsNotice').textContent = next.resourceNotice || (next.theme === 'contrast' ? 'High contrast follows QuireHut.' : '');
   byId('browserTheme').disabled = next.theme === 'contrast';
   byId('browserTheme').value = next.browserTheme ?? 'app';
@@ -89,7 +89,7 @@ function renderStart(next, visible) {
     : 'Offering open tabs keeps their addresses on this device after Browser closes. Private tabs are left out. A page with private details in its address reopens at the start page of its site.';
   if (settings.open) settingsSearch.oninput();
   startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
-  startLinks('recentLinks', visible && next.showRecent && next.library?.recording, 'history', next.library?.history);
+  startLinks('recentLinks', visible && !privateTab && next.showRecent && next.library?.recording, 'history', next.library?.history);
 }
 for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent'], ['reopenTabs','reopen'], ['blankStart','blank'], ['bookmarksBar','shelf'], ['pinWriting','pin-writing']]) {
   byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));

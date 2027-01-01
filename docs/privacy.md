@@ -106,12 +106,12 @@ What stays on this computer:
 - **Sign-ins and site data** stay in the profile you used, until you erase that profile. Another profile does not see them. They are not protected by a password of their own, so anyone who can use your account on this computer could use them. On a Mac, erasing removes the data, but names of sites can remain in leftover parts of a file until the system overwrites them.
 - **Private tabs** keep their cookies and site data in memory only, until you close the last private tab. They skip bookmarks, history, saved tabs, site choices and Writing Assistant. They do not hide your visit from the site or your network.
 - **Bookmarks** stay until you remove them. Browser leaves out everything after a question mark and addresses that look private, and saves the start page of the site instead. A path can still contain private information. Older bookmarks hidden for privacy remain on disk.
-- **History** is off. When you turn it on, it stays in memory for this session only. Up to 20 closed tabs can be reopened in the same session. Clearing history clears them too.
+- **History** starts off in each profile. You can record visits until Browser closes or choose **Keep history on this device**. This saves the addresses already listed and future visits in that profile. Anyone using your computer account can read them. **Clear all history** also removes recently closed tabs and the saved tab list across profiles. **Stop and clear history** leaves those tabs alone.
 - **Offer open tabs next time** is off. When you turn it on, the cleaned addresses of open tabs stay after Browser closes. Turn it off to remove the list. Browser leaves a list it cannot recognise or safely change untouched.
 - **Downloads** go to your Downloads folder and stay there, including those from private tabs. Browser records on the file that it came from the internet, and on Linux also from which site. It never opens a download by itself.
 - **Site choices:** sites you darken or always open in your default browser are remembered by name until you remove them in **Bookmarks and history**.
 
-Disabling Browser or resetting feature settings asks an open Browser to close first. Neither choice erases bookmarks, saved tabs, sign-ins, site choices or downloaded files. Erase a profile to remove its sign-ins and site data.
+Disabling Browser or resetting feature settings asks an open Browser to close first. Neither choice erases bookmarks, saved history, saved tabs, sign-ins, site choices or downloaded files. Erase a profile’s site data to remove its sign-ins. Use **Stop and clear history** separately in each profile.
 
 What leaves Browser:
 

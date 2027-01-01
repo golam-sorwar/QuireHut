@@ -275,8 +275,8 @@ Private tabs share temporary theme and search engine choices until the last priv
 | Split view | Two tabs with the same privacy, side by side. On macOS, choose the tab to use the toolbar for the other page. |
 | Darken | A colour filter for each saved host. Pictures are turned back, so dark marks on a transparent ground can vanish. Off in forced colours and in the contrast theme. |
 | Keyboard | On macOS, the native menu bar handles Command shortcuts. WebKitGTK pages forward a fixed set of shortcuts, including Ctrl+Shift+Tab for the previous tab and zoom keys that need Shift on some layouts. Screen readers were not tried on websites. |
-| Name of the browser | The normal name of the system’s engine. QuireHut is not in it, because at least one large site refuses unknown names. |
-| Erasing a profile | Removes every kind of data that the engine lists. On macOS, bare site names can stay as deleted bytes in database files. |
+| Name of the browser | The system engine’s name followed by QuireHut and its version. Some sites, including WhatsApp Web on a Mac, may reject an unfamiliar browser. |
+| Erasing site data | Select all site data, cookies or the cache. A site record may cover several subdomains. Site removal covers all time. For a whole profile, Linux supports shorter ranges only for the cache. On macOS, bare site names can stay as deleted bytes in database files. |
 | Distribution | Users can enable or disable Browser in Manage Features, and their choice carries over across updates. The bundled code cannot be removed separately; only the guide has a removable payload. |
 
 Use the installed system browser for incompatible workflows. Review the destination first. Handoff uses only the displayed safe address, which may omit private query details or fall back to the site root. If no safe candidate exists, handoff is unavailable; it never falls back to the rejected original address. Signing in there uses that browser's own profile without transferring cookies.

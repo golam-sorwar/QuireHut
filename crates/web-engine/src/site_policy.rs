@@ -48,6 +48,57 @@ pub fn shown(url: &Url) -> Option<Url> {
     }
 }
 
+/// WebKit can group several hosts under one name. Compare DNS names, but return the original spelling for
+/// confirmation and exact removal. A tie at the closest ancestor is not permission to choose a broader record.
+pub fn site_record(host: &str, names: impl Iterator<Item = String>) -> Option<String> {
+    fn dns(name: &str) -> Option<String> {
+        if name.contains('%') {
+            return None;
+        }
+        let Host::Domain(mut domain) = Host::parse(name).ok()? else {
+            return None;
+        };
+        if domain.ends_with('.') {
+            domain.pop();
+        }
+        if domain.len() > 253
+            || !domain.contains('.')
+            || domain.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return None;
+        }
+        Some(domain)
+    }
+
+    let host = dns(host)?;
+    let mut longest = 0;
+    let mut best = None;
+    for name in names {
+        let Some(domain) = dns(&name) else { continue };
+        let Some(prefix) = host.strip_suffix(&domain) else {
+            continue;
+        };
+        if !prefix.is_empty() && !prefix.ends_with('.') {
+            continue;
+        }
+        match domain.len().cmp(&longest) {
+            std::cmp::Ordering::Greater => {
+                longest = domain.len();
+                best = Some(name);
+            }
+            std::cmp::Ordering::Equal => best = None,
+            std::cmp::Ordering::Less => {}
+        }
+    }
+    best
+}
+
 /// Why the host of a web address may not be contacted at all.
 pub fn host_problem(url: &Url) -> Option<Failure> {
     match url.host() {

@@ -93,6 +93,13 @@ function showProtocol(url) {
     domain.append(element('strong', site.host), document.createTextNode(site.pathname === '/' ? '' : site.pathname));
     byId('sitePopup').replaceChildren(element('h2',site.origin), element('p',http ? 'Unencrypted connection.' : 'HTTPS connection.'),
       element('p',byId('permissionsPosture').textContent));
+    const tab = state?.readers?.find(reader => reader.current);
+    if (tab?.live && !tab.private && state.profile && site.hostname) {
+      const remove = control(null, 'Remove this site’s data…', 'trash', 'Remove this site’s data…');
+      const profile = state.profile;
+      remove.onclick = () => askErase(profile, site.hostname);
+      byId('sitePopup').append(remove);
+    }
   } else {
     domain.append(url ?? '');
     byId('sitePopup').replaceChildren();

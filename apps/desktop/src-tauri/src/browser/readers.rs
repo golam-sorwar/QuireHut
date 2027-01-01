@@ -411,7 +411,8 @@ pub(super) fn parse(text: &str) -> Option<Command> {
         "new-private" => Command::New(true),
         "reopen" => Command::Reopen,
         "library" => Command::Library,
-        "bookmark" | "clear-history" | "history-on" | "history-off" => Command::Saved(text.into()),
+        "bookmark" | "clear-history" | "clear-history-hour" | "clear-history-day" | "history-on" | "history-keep"
+        | "history-off" => Command::Saved(text.into()),
         "zoom-in" => Command::Zoom(10),
         "zoom-out" => Command::Zoom(-10),
         "zoom-reset" => Command::Zoom(0),
@@ -425,7 +426,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
             let n = identifier(id)?;
             if matches!(
                 action,
-                "visit-bookmark" | "visit-history" | "forget-bookmark" | "forget-history"
+                "visit-bookmark" | "visit-history" | "forget-bookmark" | "forget-history" | "forget-site"
             ) {
                 return Some(Command::Saved(text.into()));
             }

@@ -14,6 +14,8 @@ Browser now opens websites as they are. It is a **Preview** and starts off. Turn
 
 - Open websites in tabs, sign in, print, and save or upload files.
 - Keep work and personal sign-ins apart in profiles. Private tabs keep nothing after you close them.
+- Choose whether each profile forgets visits, remembers them for this session or keeps them on this device. History starts off.
+- Change the zoom for a site. Remove a site’s data or clear cookies or cached files for a profile.
 - Send the text of a page to Markdown Studio.
 
 **What protects you**

@@ -1,13 +1,15 @@
 //! Ordinary tabs only. Store cleaned addresses, never site content.
 //! A lookup can propose a destination for review, but cannot open it.
-use super::address;
+use super::{
+    address,
+    profile_id::{spell, Id},
+};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
-#[cfg(any(test, feature = "project-preview"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Url;
 
@@ -15,8 +17,11 @@ use tauri::Url;
 // and the memory needed to build a single toolbar update.
 const FILE: &str = "bookmarks-v1.txt";
 const MAX_BYTES: usize = 256 * 1024;
-#[cfg(any(test, feature = "project-preview"))]
 const RECENT: usize = 100;
+const HISTORY_LIMIT: usize = 20_000;
+const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const HISTORY_ERROR: &str = "Saved history is unavailable. Check your Browser data folder and reopen Browser.";
+const HISTORY_CHANGED: &str = "History changed elsewhere. Reopen Browser before changing it.";
 const UNAVAILABLE: &str = "Bookmarks are unavailable. Check your Browser data folder and reopen Browser.";
 const READ_ONLY: &str =
     "Some older bookmarks are hidden for privacy. Bookmarks are read-only to keep the original list intact.";
@@ -124,13 +129,82 @@ fn position(entries: &[Entry], id: &str) -> Result<usize> {
     entries.iter().position(|e| e.id == id).ok_or(STALE)
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+// A missing file means off. Even an empty list needs an explicit choice and a row count.
+fn history_bytes(entries: &[Entry]) -> Vec<u8> {
+    let mut bytes = format!("keep-history-v1\t{}\n", entries.len()).into_bytes();
+    for entry in entries {
+        bytes.extend_from_slice(entry.visited.unwrap_or_default().to_string().as_bytes());
+        bytes.push(b'\t');
+        bytes.extend_from_slice(entry.url.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+fn load_history(bytes: &[u8]) -> Result<Vec<Entry>> {
+    let text = std::str::from_utf8(bytes).map_err(|_| HISTORY_ERROR)?;
+    let mut rows = text.split_terminator('\n');
+    let count = rows
+        .next()
+        .and_then(|line| line.strip_prefix("keep-history-v1\t"))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|n| *n <= HISTORY_LIMIT)
+        .ok_or(HISTORY_ERROR)?;
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for row in rows {
+        let (time, address) = row.split_once('\t').ok_or(HISTORY_ERROR)?;
+        let visited = time.parse::<u64>().map_err(|_| HISTORY_ERROR)?;
+        if entries.len() >= count
+            || address.len() > 4096
+            || !seen.insert(address)
+            || !(1..=8_640_000_000_000_000).contains(&visited)
+        {
+            return Err(HISTORY_ERROR);
+        }
+        let url = Url::parse(address).map_err(|_| HISTORY_ERROR)?;
+        if clean(&url).as_ref().map(Url::as_str) != Some(address) {
+            return Err(HISTORY_ERROR);
+        }
+        entries.push(Entry {
+            id: String::new(),
+            url: address.into(),
+            visited: Some(visited),
+        });
+    }
+    if history_bytes(&entries) != bytes {
+        return Err(HISTORY_ERROR);
+    }
+    Ok(entries)
+}
+
+#[derive(Default)]
+struct History {
+    entries: Vec<Entry>,
+    recording: bool,
+    original: Option<Vec<u8>>,
+    problem: Option<&'static str>,
+}
+
 pub(super) struct Library {
     root: Option<PathBuf>,
+    history_root: Option<PathBuf>,
     present: bool,
     read_only: bool,
     bookmarks: Vec<Entry>,
     history: Vec<Entry>,
     recording: bool,
+    original: Option<Vec<u8>>,
+    problem: Option<&'static str>,
+    profile: Option<Id>,
+    others: HashMap<Option<Id>, History>,
     serial: u64,
     /// What the person should know about the last change, which succeeded.
     pub(super) note: Option<&'static str>,
@@ -140,11 +214,16 @@ impl Library {
     pub(super) fn new(root: Option<PathBuf>) -> Self {
         let mut library = Self {
             root: None,
+            history_root: root.clone(),
             present: false,
             read_only: false,
             bookmarks: Vec::new(),
             history: Vec::new(),
             recording: false,
+            original: None,
+            problem: None,
+            profile: None,
+            others: HashMap::new(),
             serial: 0,
             note: None,
         };
@@ -205,7 +284,10 @@ impl Library {
         let saved = self.saved(current);
         json!({
             "bookmarks": self.bookmarks,
-            "history": self.history,
+            "history": &self.history[..self.history.len().min(RECENT)],
+            "kept": self.original.is_some(),
+            "canKeep": self.profile.is_some() && self.history_root.is_some() && self.problem.is_none() && self.original.is_none(),
+            "historyProblem": self.problem,
             "saved": saved,
             "recording": self.recording,
             "available": self.root.is_some(),
@@ -213,35 +295,143 @@ impl Library {
         })
     }
 
+    pub(super) fn full_history(&self) -> Value {
+        json!(self.history)
+    }
+
+    fn history_file(&self) -> Option<String> {
+        self.profile.map(|id| format!("history-{}-v1.txt", spell(id)))
+    }
+
+    fn open_history(&mut self) {
+        let (Some(dir), Some(name)) = (self.history_root.as_deref(), self.history_file()) else {
+            return;
+        };
+        match read(dir, &name, HISTORY_BYTES) {
+            Ok(None) => (),
+            Ok(Some(bytes)) => match load_history(&bytes) {
+                Ok(mut entries) => {
+                    for entry in &mut entries {
+                        self.serial += 1;
+                        entry.id = self.serial.to_string();
+                    }
+                    self.history = entries;
+                    self.original = Some(bytes);
+                    self.recording = true;
+                }
+                Err(why) => self.problem = Some(why),
+            },
+            Err(_) => self.problem = Some(HISTORY_ERROR),
+        }
+    }
+
+    // Background pages can finish in another profile. Keep each profile's choice
+    // and visits together, with one sequence of item identifiers across profiles.
+    pub(super) fn select(&mut self, profile: Option<Id>) {
+        if self.profile == profile {
+            return;
+        }
+        let found = self.others.remove(&profile);
+        let load = found.is_none();
+        let mut next = found.unwrap_or_default();
+        std::mem::swap(&mut self.history, &mut next.entries);
+        std::mem::swap(&mut self.recording, &mut next.recording);
+        std::mem::swap(&mut self.original, &mut next.original);
+        std::mem::swap(&mut self.problem, &mut next.problem);
+        self.others.insert(self.profile, next);
+        self.profile = profile;
+        if load {
+            self.open_history();
+        }
+    }
+
+    fn write_history(&mut self, next: Option<Vec<u8>>) -> Result<()> {
+        let result = self.publish_history(next.as_deref());
+        self.problem = result.err();
+        result?;
+        self.original = next;
+        Ok(())
+    }
+
+    fn publish_history(&self, next: Option<&[u8]>) -> Result<()> {
+        let dir = self.history_root.as_deref().ok_or(HISTORY_ERROR)?;
+        let name = self.history_file().ok_or(HISTORY_ERROR)?;
+        let staged = next
+            .map(|bytes| {
+                if bytes.len() > HISTORY_BYTES {
+                    return Err(HISTORY_ERROR);
+                }
+                stage(dir, bytes).map_err(|_| HISTORY_ERROR)
+            })
+            .transpose()?;
+        if read(dir, &name, HISTORY_BYTES).map_err(|_| HISTORY_ERROR)? != self.original {
+            return Err(HISTORY_CHANGED);
+        }
+        if let Some(staged) = staged {
+            publish(staged, dir.join(name), self.original.is_some()).map_err(|_| HISTORY_ERROR)?;
+        } else {
+            fs::remove_file(dir.join(name)).map_err(|_| HISTORY_ERROR)?;
+        }
+        Ok(())
+    }
+
+    fn replace_history(&mut self, next: Vec<Entry>) -> Result<()> {
+        if self.original.is_some() {
+            self.write_history(Some(history_bytes(&next)))?;
+        }
+        self.history = next;
+        Ok(())
+    }
+
     /// The caller records successful ordinary loads only. Private tabs, failed
     /// requests, pending destinations and samples must never call this method.
     #[cfg(any(test, feature = "project-preview"))]
     pub(super) fn visit(&mut self, url: &Url) {
-        if !self.recording {
+        if !self.recording || (self.original.is_some() && self.problem.is_some()) {
             return;
         }
         if let Some(url) = clean(url).map(String::from) {
-            self.history.retain(|entry| entry.url != url);
             let mut entry = self.entry(url);
-            entry.visited = Some(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            );
+            entry.visited = Some(now());
+            let limit = if self.original.is_some() { HISTORY_LIMIT } else { RECENT };
+            let displaced = self
+                .history
+                .iter()
+                .position(|old| old.url == entry.url)
+                .or_else(|| (self.history.len() == limit).then_some(limit - 1))
+                .map(|index| (index, self.history.remove(index)));
             self.history.insert(0, entry);
-            self.history.truncate(RECENT);
+            if self.original.is_some() && self.write_history(Some(history_bytes(&self.history))).is_err() {
+                self.history.remove(0);
+                if let Some((index, old)) = displaced {
+                    self.history.insert(index, old);
+                }
+            }
         }
     }
 
     pub(super) fn handle(&mut self, command: &str, current: Option<&Url>) -> Result<Option<Url>> {
         match command {
             "history-on" => self.recording = true,
+            "history-keep" if self.original.is_none() && self.problem.is_none() => {
+                self.write_history(Some(history_bytes(&self.history)))?;
+                self.recording = true;
+            }
             "history-off" => {
+                if self.original.is_some() {
+                    self.write_history(None)?;
+                }
                 self.recording = false;
                 self.history.clear();
             }
-            "clear-history" => self.history.clear(),
+            "clear-history" => self.replace_history(Vec::new())?,
+            "clear-history-hour" | "clear-history-day" => {
+                let hours = if command == "clear-history-hour" { 1 } else { 24 };
+                let cutoff = now().saturating_sub(hours * 3_600_000);
+                let mut next = self.history.clone();
+                next.retain(|entry| entry.visited.is_some_and(|time| time < cutoff));
+                self.replace_history(next)?;
+            }
             "bookmark" => {
                 let current = current.ok_or(PRIVATE)?;
                 let page = clean(current);
@@ -291,8 +481,18 @@ impl Library {
                         next.remove(index);
                         self.save(next)?;
                     }
-                    "forget-history" => {
-                        self.history.remove(position(&self.history, value)?);
+                    "forget-history" | "forget-site" => {
+                        let index = position(&self.history, value)?;
+                        let mut next = self.history.clone();
+                        if action == "forget-site" {
+                            let site = Url::parse(&self.history[index].url).map_err(|_| STALE)?;
+                            next.retain(|entry| {
+                                !Url::parse(&entry.url).is_ok_and(|url| url.host_str() == site.host_str())
+                            });
+                        } else {
+                            next.remove(index);
+                        }
+                        self.replace_history(next)?;
                     }
                     "visit-bookmark" | "visit-history" => {
                         let list = if action == "visit-history" {

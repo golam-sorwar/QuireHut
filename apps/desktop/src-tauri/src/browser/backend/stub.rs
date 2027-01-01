@@ -28,10 +28,22 @@ impl NativeSessionBackend for StubBackend {
     }
 
     #[cfg(feature = "project-preview")]
+    fn site_data(
+        &self,
+        _session: std::rc::Rc<crate::browser::profiles::Session>,
+        _data: &std::path::Path,
+        _host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    ) {
+        done(None);
+    }
+
+    #[cfg(feature = "project-preview")]
     fn erase(
         &self,
         _session: std::rc::Rc<crate::browser::profiles::Session>,
         _data: &std::path::Path,
+        _scope: web_engine::Erase,
         done: Box<dyn FnOnce(bool)>,
     ) {
         done(false);

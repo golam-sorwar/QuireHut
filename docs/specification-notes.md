@@ -41,7 +41,8 @@ This exception does not authorise remote writing services, online component inst
 - Enter opens a public website at once, and so does a link on a page. The review stays for handing an address to another program, for local projects and for words that look like a secret.
 - Kept profiles hold sign-ins, cookies and site data after closing. **Personal** is there from the start, and a person can add others. Private keeps nothing.
 - A site may ask for location or notifications. The person answers for each site, and No is the default. Camera and microphone stay refused until calls are proven.
-- History is written to disk only after a separate opt-in. It starts off. Today it stays in memory.
+- Browser adds `QuireHut/<version>` to the engine’s identity for every public site. It never changes its name for one website.
+- History starts off in each profile. Recording for this session does not allow writing to disk. Keeping history on this device requires a separate opt-in.
 - Live browsing is a Preview with one maintainer. It is offered only on a system where rule A1 was shown on a release build of the published commit, and a later version can turn it off.
 
 ### A1. Isolate private services

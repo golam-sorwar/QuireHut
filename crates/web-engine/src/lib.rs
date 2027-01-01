@@ -23,6 +23,35 @@ pub enum Profile {
     Private(u64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EraseKind {
+    All,
+    Cookies,
+    Cache,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Erase {
+    /// Exact display name of one engine record, which may group several hosts.
+    pub site: Option<String>,
+    /// Modified in the last hour or day. None means all time.
+    pub hours: Option<u32>,
+    pub kind: EraseKind,
+}
+
+impl Erase {
+    pub fn whole_profile(&self) -> bool {
+        self.site.is_none() && self.hours.is_none() && self.kind == EraseKind::All
+    }
+
+    pub fn valid(&self) -> bool {
+        match &self.site {
+            Some(site) => self.hours.is_none() && !site.trim().is_empty(),
+            None => matches!(self.hours, None | Some(1 | 24)),
+        }
+    }
+}
+
 /// The proxy of a profile on this computer. Every byte of a website goes through it.
 #[derive(Clone)]
 pub struct Guard {
@@ -98,8 +127,10 @@ pub trait Engine {
     fn support(&self) -> Support;
     /// Shows nothing and loads nothing until every protection of the view is in place.
     fn open(&self, window: &Window, spec: OpenSpec, events: Events) -> Result<Box<dyn EngineView>, EngineError>;
-    /// Removes cookies, storage and cache of a profile, then says whether that worked.
-    fn erase(&self, profile: Profile, done: Box<dyn FnOnce(bool)>);
+    /// Finds the record name to show before asking whether to remove a site's data.
+    fn site_data(&self, profile: Profile, host: String, done: Box<dyn FnOnce(Option<String>)>);
+    /// Refuses an unsupported scope rather than removing more data.
+    fn erase(&self, profile: Profile, scope: Erase, done: Box<dyn FnOnce(bool)>);
     /// Takes over a view that the engine made for a pop-up. The engine closes it when nobody does within 5 seconds.
     fn adopt(&self, view: ViewId) -> Option<Box<dyn EngineView>>;
 }

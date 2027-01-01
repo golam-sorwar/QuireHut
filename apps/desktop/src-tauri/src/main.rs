@@ -287,13 +287,14 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
 }
 
 fn main() {
+    // Website view transitions need WebKit's compositor even without a graphics device.
+    if browser_process::dispatch() {
+        return;
+    }
     // Without a graphics device the web view would emulate one, which costs about 170 MiB and is slower.
     #[cfg(target_os = "linux")]
     if !std::path::Path::new("/dev/dri").exists() && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    if browser_process::dispatch() {
-        return;
     }
     let files = arguments(std::env::args_os(), std::env::current_dir().unwrap_or_default());
     let builder = initial_state(tauri::Builder::default(), files);

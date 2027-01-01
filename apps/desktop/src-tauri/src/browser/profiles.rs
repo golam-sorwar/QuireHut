@@ -137,6 +137,14 @@ impl Profiles {
         Ok(id)
     }
 
+    /// Save Personal before anything on disk refers to its identifier.
+    pub(super) fn keep_ids(&mut self) -> Result<()> {
+        if self.saved.is_none() {
+            self.save(self.list.clone())?;
+        }
+        Ok(())
+    }
+
     /// For a new tab of this profile. Keep the answer as long as the tab exists.
     pub(super) fn enter(&mut self, profile: Profile) -> Result<Rc<Session>> {
         if let Some(session) = self
@@ -149,10 +157,7 @@ impl Profiles {
         }
         match profile {
             Profile::Kept(id) if self.list.iter().any(|e| e.id == id) => {
-                // An engine is about to keep data under this identifier. Losing it would lose the sign-ins.
-                if self.saved.is_none() {
-                    self.save(self.list.clone())?;
-                }
+                self.keep_ids()?;
                 self.start(profile)
             }
             Profile::Kept(_) => Err(self.problem().unwrap_or(CLOSED)),

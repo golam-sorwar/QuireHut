@@ -228,18 +228,19 @@ impl Navigation {
                 None
             }
             Command::RestoreSession | Command::DismissSession => None,
-            _ if tabs.private() => return Ok(()),
+            _ if tabs.readers.active().private || tabs.readers.active().local_project() => return Ok(()),
             Command::Library => {
                 tabs.resources = false;
                 tabs.library_open = !tabs.library_open;
                 None
             }
             Command::Saved(key) => {
-                if matches!(key.as_str(), "history-off" | "clear-history") {
+                let current = tabs.readers.active().url().filter(|_| tabs.selected == Some(Page::Web));
+                let destination = library.handle(&key, current.as_ref())?;
+                if key == "clear-history" {
                     tabs.readers.forget();
                 }
-                let current = tabs.readers.active().url().filter(|_| tabs.selected == Some(Page::Web));
-                library.handle(&key, current.as_ref())?
+                destination
             }
         };
         if let Some(url) = url {

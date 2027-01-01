@@ -90,7 +90,11 @@ pub(super) enum Action {
     #[cfg(feature = "project-preview")]
     AddProfile(String, Colour),
     #[cfg(feature = "project-preview")]
-    EraseProfile(Id),
+    SiteData(Id),
+    #[cfg(feature = "project-preview")]
+    SiteFound(Id, String, Option<String>),
+    #[cfg(feature = "project-preview")]
+    EraseProfile(Id, web_engine::Erase),
     #[cfg(feature = "project-preview")]
     Erased(Id, bool),
     Resources,
@@ -141,7 +145,36 @@ fn profile(op: &str, body: &str) -> Option<Action> {
     }
     match op {
         "new-in-profile" => Some(Action::NewIn(identifier(body)?)),
-        "erase-profile" => Some(Action::EraseProfile(identifier(body)?)),
+        "site-data" => Some(Action::SiteData(identifier(body)?)),
+        "erase-profile" if body.len() <= 1024 => {
+            use web_engine::{Erase, EraseKind};
+            let mut fields = body.split(':');
+            let id = identifier(fields.next()?)?;
+            let kind = match fields.next()? {
+                "all" => EraseKind::All,
+                "cookies" => EraseKind::Cookies,
+                "cache" => EraseKind::Cache,
+                _ => return None,
+            };
+            let hours = match fields.next()? {
+                "hour" => Some(1),
+                "day" => Some(24),
+                "always" => None,
+                _ => return None,
+            };
+            let site = match fields.next()? {
+                "*" => None,
+                host if hours.is_none() && kind == EraseKind::All => Some(web_engine::site_policy::site_record(
+                    host,
+                    std::iter::once(host.to_owned()),
+                )?),
+                _ => return None,
+            };
+            fields
+                .next()
+                .is_none()
+                .then_some(Action::EraseProfile(id, Erase { site, hours, kind }))
+        }
         "add-profile" if body.len() <= 1024 => {
             let New { name, colour } = serde_json::from_str(body).ok()?;
             Some(Action::AddProfile(name, colour))

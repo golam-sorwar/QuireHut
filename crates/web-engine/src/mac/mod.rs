@@ -81,6 +81,18 @@ impl MacEngine {
             shared: Rc::new(shared),
         })
     }
+
+    /// A partial removal needs a guarded store even before the first tab opens.
+    pub fn prepare_store(&self, profile: Profile, guard: &crate::Guard) -> Result<(), EngineError> {
+        if let Support::Unavailable(why) = self.shared.support {
+            return Err(EngineError(why.into()));
+        }
+        self.shared
+            .profiles
+            .borrow_mut()
+            .open(self.shared.mtm, profile, guard)?;
+        Ok(())
+    }
 }
 
 impl Engine for MacEngine {
@@ -115,8 +127,12 @@ impl Engine for MacEngine {
         Ok(Box::new(MacView { page }))
     }
 
-    fn erase(&self, profile: Profile, done: Box<dyn FnOnce(bool)>) {
-        profiles::erase(&self.shared, profile, done);
+    fn site_data(&self, profile: Profile, host: String, done: Box<dyn FnOnce(Option<String>)>) {
+        profiles::site_data(&self.shared, profile, host, done);
+    }
+
+    fn erase(&self, profile: Profile, scope: crate::Erase, done: Box<dyn FnOnce(bool)>) {
+        profiles::erase(&self.shared, profile, scope, done);
     }
 
     fn adopt(&self, view: ViewId) -> Option<Box<dyn EngineView>> {
@@ -206,7 +222,6 @@ fn support(mtm: MainThreadMarker) -> Support {
 }
 
 /// Many websites send an old page to a browser without a version of Safari. WebKit writes the part before this.
-/// The name of the Browser is left out, because some refuse a name that they do not know.
 fn agent() -> String {
     let places = [
         ns_string!("/Applications/Safari.app"),
@@ -229,7 +244,10 @@ fn agent() -> String {
         };
         format!("{major}.0")
     });
-    format!("Version/{safari} Safari/605.1.15")
+    format!(
+        "Version/{safari} Safari/605.1.15 QuireHut/{}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn address(url: Option<Retained<NSURL>>) -> Option<Url> {

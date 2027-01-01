@@ -290,7 +290,6 @@ impl Session {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "XDG_DATA_DIRS",
-            "WEBKIT_DISABLE_DMABUF_RENDERER",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);

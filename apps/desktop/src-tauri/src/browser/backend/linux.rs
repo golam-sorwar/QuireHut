@@ -26,7 +26,7 @@ use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use web_engine::{
     site_policy::{decide, shown, Verdict, Visit},
-    Answer, Closing, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
+    Answer, Closing, Erase, EraseKind, Event, Failure, Permission, Profile, Question, ViewId, SILENT_AFTER,
 };
 use webkit2gtk::{
     AuthenticationRequest, AuthenticationRequestExt, CookieManagerExt, CookiePersistentStorage, DownloadExt,
@@ -142,20 +142,71 @@ impl NativeSessionBackend for LinuxBackend {
         Ok(Box::new(session))
     }
 
-    fn erase(&self, session: Rc<profiles::Session>, data: &std::path::Path, done: Box<dyn FnOnce(bool)>) {
+    fn site_data(
+        &self,
+        session: Rc<profiles::Session>,
+        data: &std::path::Path,
+        host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    ) {
+        let Ok(context) = profile_context(&session, data) else {
+            return done(None);
+        };
+        let Some(manager) = context.website_data_manager() else {
+            return done(None);
+        };
+        manager.fetch(WebsiteDataTypes::all(), None::<&gtk::gio::Cancellable>, move |result| {
+            let _held = (context, session);
+            done(result.ok().and_then(|records| {
+                let names = records
+                    .iter()
+                    .filter_map(|record| record.name().map(|name| name.to_string()));
+                web_engine::site_policy::site_record(&host, names)
+            }));
+        });
+    }
+
+    fn erase(&self, session: Rc<profiles::Session>, data: &std::path::Path, scope: Erase, done: Box<dyn FnOnce(bool)>) {
+        // WebKitGTK does not remove cookies with a nonzero timespan, even when clear reports success.
+        if !scope.valid() || (scope.hours.is_some() && scope.kind != EraseKind::Cache) {
+            return done(false);
+        }
         let Ok(context) = profile_context(&session, data) else {
             return done(false);
         };
         let Some(manager) = context.website_data_manager() else {
             return done(false);
         };
-        let (all, always) = (WebsiteDataTypes::all(), gtk::glib::TimeSpan(0));
+        let kinds = match scope.kind {
+            EraseKind::All => WebsiteDataTypes::all(),
+            EraseKind::Cookies => WebsiteDataTypes::COOKIES,
+            EraseKind::Cache => WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE,
+        };
         // The data belongs to this context, which has to stay until all of it is gone. WebKit answers on this thread.
         let held = gtk::glib::thread_guard::ThreadGuard::new((context, session, done));
-        manager.clear(all, always, None::<&gtk::gio::Cancellable>, move |result| {
+        let finish = move |worked| {
             let (_context, _session, done) = held.into_inner();
-            done(result.is_ok());
-        });
+            done(worked);
+        };
+        let cancel = None::<&gtk::gio::Cancellable>;
+        if let Some(site) = scope.site {
+            let store = manager.clone();
+            manager.fetch(kinds, cancel, move |result| {
+                let Ok(records) = result else {
+                    return finish(false);
+                };
+                let mut matches = records
+                    .iter()
+                    .filter(|record| record.name().as_deref() == Some(site.as_str()));
+                let (Some(record), None) = (matches.next(), matches.next()) else {
+                    return finish(false);
+                };
+                store.remove(kinds, &[record], cancel, move |result| finish(result.is_ok()));
+            });
+        } else {
+            let span = gtk::glib::TimeSpan::from_hours(i64::from(scope.hours.unwrap_or(0)));
+            manager.clear(kinds, span, cancel, move |result| finish(result.is_ok()));
+        }
     }
 
     fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {
@@ -425,6 +476,9 @@ impl Session {
         settings.set_enable_site_specific_quirks(false);
         if settings.enables_site_specific_quirks() {
             return Err("WebKit could not disable site-specific overrides. Use your default browser instead.".into());
+        }
+        if live {
+            settings.set_user_agent_with_application_details(Some("QuireHut"), Some(env!("CARGO_PKG_VERSION")));
         }
         let downloads = live.then(|| Downloads::install(&view, id, channel.clone(), opener));
         settings.set_allow_file_access_from_file_urls(false);
@@ -715,9 +769,13 @@ impl Session {
         let files = downloads.clone();
         let warning = blocked.clone();
         let asked = questions.clone();
+        // A response that becomes a download finishes without replacing the previous page.
+        let new_document = Rc::new(Cell::new(false));
+        let loaded = new_document.clone();
         view.connect_load_changed(move |page, event| {
             match event {
                 webkit2gtk::LoadEvent::Started => {
+                    loaded.set(false);
                     if let Some(picker) = &active_picker {
                         picker.cancel();
                     }
@@ -740,9 +798,10 @@ impl Session {
                     // provisional URI can already name another site.
                     let url = arrival(page);
                     ever.set(ever.get() || url.is_some());
+                    loaded.set(url.is_some());
                     ready.replace(url);
                 }
-                webkit2gtk::LoadEvent::Finished if error.get().is_none() => record.set(true),
+                webkit2gtk::LoadEvent::Finished if error.get().is_none() => record.set(loaded.replace(false)),
                 _ => {}
             }
             changed();
@@ -753,6 +812,7 @@ impl Session {
         let site = missed.clone();
         let tries = upgraded.clone();
         view.connect_load_failed(move |page, _, address, failure| {
+            new_document.set(false);
             // Cancelled by the person, by a newer address or because the answer became a download.
             if !failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
                 && !failure.matches(webkit2gtk::NetworkError::Cancelled)

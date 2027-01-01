@@ -192,6 +192,7 @@ These limits apply to [Browser](help.md#browser-and-writing-assistant) on Linux 
 | Tabs offered next time | 32 |
 | Closed tabs to reopen | 20, until Browser closes |
 | History of this session | The last 100 addresses |
+| History kept on this device | Up to 20,000 addresses or 8 MB per profile |
 | A page sent to Markdown Studio | About 8 million characters of its source, and the same for the finished text |
 | A selection to rewrite | 16,384 characters. Some characters count twice |
 | A draft kept for recovery | About one million characters |

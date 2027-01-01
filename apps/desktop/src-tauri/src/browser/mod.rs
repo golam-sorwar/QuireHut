@@ -487,8 +487,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let title = Some(status.title.as_str()).filter(|title| !title.trim().is_empty());
                 let origin = project.origin();
                 let visible = project.live() && (!t.private || (tabs.in_reader() && tabs.readers.active().id == id));
-                if visited && !t.private && status.failure.is_none() {
+                if visited && !t.private && project.live() && project.arrived() && status.failure.is_none() {
                     if let Some(url) = &status.url {
+                        library.select(host.profile_id(t.profile));
                         library.visit(url);
                     }
                 }
@@ -785,15 +786,32 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 Err(why) => profile_notice = Some(why),
             },
             #[cfg(feature = "project-preview")]
-            Action::EraseProfile(id) if tabs.downloads_into(id, host.first_profile(id)) => {
+            Action::SiteData(id) => {
+                let tab = tabs.readers.active();
+                if tab.private || tab.local_project() || tab.profile.map_or_else(|| !host.first_profile(id), |p| p != id) {
+                    return;
+                }
+                let Some(name) = tab.url().and_then(|url| url.domain().map(str::to_owned)) else { return };
+                let channel = proxy.clone();
+                host.site_data(id, name.clone(), Box::new(move |site| {
+                    let _ = channel.send_event(Action::SiteFound(id, name, site));
+                }));
+            }
+            #[cfg(feature = "project-preview")]
+            Action::SiteFound(id, name, site) => {
+                let result = serde_json::json!({"id":profile_id::spell(id),"name":name,"site":site});
+                let _ = toolbar.evaluate_script(&format!("window.siteFound?.({result})"));
+            }
+            #[cfg(feature = "project-preview")]
+            Action::EraseProfile(id, _) if tabs.downloads_into(id, host.first_profile(id)) => {
                 let result = serde_json::json!({"id":profile_id::spell(id),"worked":false,"busy":true});
                 let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
             }
             #[cfg(feature = "project-preview")]
-            Action::EraseProfile(id) => {
+            Action::EraseProfile(id, scope) => {
                 tabs.sleep_profile(id, host.first_profile(id));
                 let channel = proxy.clone();
-                host.erase_profile(id, Box::new(move |worked| {
+                host.erase_profile(id, scope, Box::new(move |worked| {
                     let _ = channel.send_event(Action::Erased(id, worked));
                 }));
             }
@@ -801,13 +819,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::Erased(id, worked) => {
                 let result = serde_json::json!({"id":profile_id::spell(id),"worked":worked});
                 let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
-                // The page in front opens again, now without its sign-in.
-                let tab = tabs.readers.active();
-                if tabs.in_reader() && tab.suspended && !tab.loaded() && !tabs.resources && !tabs.library_open {
-                    if let Some(url) = tab.url() {
-                        nav.revisit(url, &mut tabs);
-                    }
-                }
+                // Reopening a page here could immediately put its cookies back.
             }
             #[cfg(feature = "project-preview")]
             Action::Engine(web_engine::Event::Popup { opener, view, background, .. }) => {
@@ -864,13 +876,24 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::Reader(cmd) => {
-                let forget = !tabs.private()
-                    && matches!(&cmd, readers::Command::Saved(key) if matches!(key.as_str(), "history-off" | "clear-history"));
+                let active = tabs.readers.active();
+                let ordinary = !active.private && !active.local_project();
+                #[cfg(feature = "project-preview")]
+                if ordinary {
+                    library.select(host.profile_id(active.profile));
+                    if matches!(&cmd, readers::Command::Saved(key) if key == "history-keep") {
+                        library_notice = host.keep_profiles().err();
+                    }
+                }
+                let forget = ordinary
+                    && matches!(&cmd, readers::Command::Saved(key) if key == "clear-history");
                 #[cfg(all(target_os = "linux", feature = "project-preview"))]
                 let previous = tabs.readers.active().id;
                 #[cfg(feature = "project-preview")]
                 let zoomed = matches!(cmd, readers::Command::Zoom(_)) && tabs.selected == Some(Page::Web);
-                library_notice = nav.controls(cmd, &mut tabs, &mut library).err().or(library.note.take());
+                if library_notice.is_none() {
+                    library_notice = nav.controls(cmd, &mut tabs, &mut library).err().or(library.note.take());
+                }
                 #[cfg(feature = "project-preview")]
                 if zoomed {
                     let tab = tabs.readers.active();
@@ -892,7 +915,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                         let _ = toolbar.focus();
                     }
                 }
-                if forget {
+                if forget && library_notice.is_none() {
                     session_store.forget();
                 }
                 session_store.enable(tabs.reopens());
@@ -960,13 +983,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::ResetSitePrefs(host) => {
-                if !tabs.private() {
-                    let _ = site_prefs.clear_host(&host);
+                if !tabs.private() && site_prefs.clear_host(&host).is_ok() {
+                    #[cfg(feature = "project-preview")]
+                    for tab in tabs.readers.slots.iter_mut().filter(|t| t.zooms_with(&host)) {
+                        tab.set_zoom(100);
+                    }
                 }
             }
             Action::ClearSitePrefs => {
-                if !tabs.private() {
-                    let _ = site_prefs.clear_all();
+                if !tabs.private() && site_prefs.clear_all().is_ok() {
+                    #[cfg(feature = "project-preview")]
+                    for tab in &mut tabs.readers.slots {
+                        if !tab.private && !tab.local_project() {
+                            tab.set_zoom(100);
+                        }
+                    }
                 }
             }
             Action::ToggleDarken => {
@@ -1117,10 +1148,20 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             snapshot["nav"]["current"] = tabs.readers.active().project.as_ref().map(|p| p.origin()).into();
         }
         let private = tabs.private() && editor.target.is_none();
-        snapshot["library"] = if private {
-            serde_json::json!({"bookmarks":[],"history":[],"available":false,"saved":false,"recording":false})
+        let active = tabs.readers.active();
+        snapshot["library"] = if active.private || active.local_project() {
+            serde_json::json!({"bookmarks":[],"history":[],"available":false,"saved":false,"recording":false,"hidden":true})
         } else {
-            library.snapshot(tabs.readers.active().url().filter(|_| tabs.selected == Some(Page::Web)).as_ref())
+            #[cfg(feature = "project-preview")]
+            let profile = host.profile_id(active.profile);
+            #[cfg(not(feature = "project-preview"))]
+            let profile = active.profile;
+            library.select(profile);
+            let mut view = library.snapshot(active.url().filter(|_| tabs.selected == Some(Page::Web)).as_ref());
+            if tabs.library_open {
+                view["history"] = library.full_history();
+            }
+            view
         };
         snapshot["siteSelection"] = (editor.target == Some(Page::Web)).into();
         snapshot["writing"] = (editor.enabled && !private).into();

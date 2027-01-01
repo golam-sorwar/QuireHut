@@ -21,13 +21,17 @@ use std::{
 };
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
+#[cfg(target_os = "macos")]
+use web_engine::mac::MacEngine as SystemEngine;
+#[cfg(windows)]
+use web_engine::win::WinEngine as SystemEngine;
 use web_engine::{
     site_policy::shown, Answer, Bounds, Closing, DownloadState, Engine, EngineView, Event, Failure, OpenSpec,
     PageAction, Question, Support, ViewId,
 };
 
 thread_local! {
-    static ENGINE: RefCell<Option<Rc<dyn Engine>>> = const { RefCell::new(None) };
+    static ENGINE: RefCell<Option<Rc<SystemEngine>>> = const { RefCell::new(None) };
     /// The engine names a view by its number. Its session ends with the tab.
     static OPEN: RefCell<HashMap<u64, Weak<Page>>> = RefCell::default();
     /// WebKit takes the guard of a kept profile only once, so that guard stays until the Browser closes.
@@ -39,17 +43,25 @@ pub(in crate::browser) fn prepare(data: &Path) {
     #[cfg(target_os = "macos")]
     let engine = {
         let _ = data;
-        web_engine::mac::MacEngine::new()
-            .ok()
-            .map(|engine| Rc::new(engine) as Rc<dyn Engine>)
+        SystemEngine::new().ok().map(Rc::new)
     };
     #[cfg(windows)]
-    let engine = Some(Rc::new(web_engine::win::WinEngine::new(data.to_owned())) as Rc<dyn Engine>);
+    let engine = Some(Rc::new(SystemEngine::new(data.to_owned())));
     ENGINE.set(engine);
 }
 
-fn engine() -> Option<Rc<dyn Engine>> {
+fn engine() -> Option<Rc<SystemEngine>> {
     ENGINE.with_borrow(Clone::clone)
+}
+
+fn keep_guard(profile: &Rc<profiles::Session>) {
+    if matches!(profile.profile, web_engine::Profile::Kept(_)) {
+        KEPT.with_borrow_mut(|kept| {
+            if !kept.iter().any(|one| Rc::ptr_eq(one, profile)) {
+                kept.push(profile.clone());
+            }
+        });
+    }
 }
 
 pub(super) struct EngineBackend;
@@ -83,13 +95,7 @@ impl NativeSessionBackend for EngineBackend {
         let (Some(engine), Some(profile), SessionMode::PublicBrowse) = (engine(), spec.profile, spec.mode) else {
             return Err("Interactive browsing is unavailable.".into());
         };
-        if matches!(profile.profile, web_engine::Profile::Kept(_)) {
-            KEPT.with_borrow_mut(|kept| {
-                if !kept.iter().any(|one| Rc::ptr_eq(one, &profile)) {
-                    kept.push(profile.clone());
-                }
-            });
-        }
+        keep_guard(&profile);
         let channel = proxy.clone();
         let open = OpenSpec {
             view: ViewId(spec.tab_id),
@@ -106,11 +112,44 @@ impl NativeSessionBackend for EngineBackend {
         Ok(Page::new(spec.tab_id, view, proxy, profile, true))
     }
 
-    fn erase(&self, session: Rc<profiles::Session>, _data: &Path, done: Box<dyn FnOnce(bool)>) {
-        match engine() {
-            Some(engine) => engine.erase(session.profile, done),
-            None => done(false),
+    fn site_data(
+        &self,
+        session: Rc<profiles::Session>,
+        _data: &Path,
+        host: String,
+        done: Box<dyn FnOnce(Option<String>)>,
+    ) {
+        let Some(engine) = engine() else {
+            return done(None);
+        };
+        #[cfg(target_os = "macos")]
+        if matches!(session.profile, web_engine::Profile::Kept(_)) {
+            if engine.prepare_store(session.profile, &session.proxy.guard()).is_err() {
+                return done(None);
+            }
+            keep_guard(&session);
         }
+        engine.site_data(session.profile, host, done);
+    }
+
+    fn erase(
+        &self,
+        session: Rc<profiles::Session>,
+        _data: &Path,
+        scope: web_engine::Erase,
+        done: Box<dyn FnOnce(bool)>,
+    ) {
+        let Some(engine) = engine() else {
+            return done(false);
+        };
+        #[cfg(target_os = "macos")]
+        if !scope.whole_profile() && matches!(session.profile, web_engine::Profile::Kept(_)) {
+            if !scope.valid() || engine.prepare_store(session.profile, &session.proxy.guard()).is_err() {
+                return done(false);
+            }
+            keep_guard(&session);
+        }
+        engine.erase(session.profile, scope, done);
     }
 
     fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>> {

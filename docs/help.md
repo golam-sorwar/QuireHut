@@ -905,9 +905,9 @@ Once Browser is enabled, search for **Browser** on Home or open it from **All to
 
 Type an address or a few words into the address bar and press Enter. Typing sends nothing. A website opens at once, and a search sends your words to the search engine you chose. If the words look like a password or a key, Browser asks first, and **Don’t send** is selected.
 
-Use the up and down arrows to move through your bookmarks, the history of this session and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address.
+Use the up and down arrows to move through your bookmarks, recent history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address.
 
-Choose **More → Browser settings** to change the search engine or the theme, or to search for a setting. Use **More → Zoom** to change the size of a page.
+Choose **More → Browser settings** to change the search engine or the theme, or to search for a setting. Use **More → Zoom** to change the size of a page. Browser remembers the size for that site outside private tabs.
 
 **What websites can do here.** Websites run as in other browsers. They can store cookies, play media and connect to other services. Browser always blocks the camera, the microphone and reading your clipboard. A site asks before it uses your location or shows notifications. No website can reach your own computer or the devices in your home or office network.
 
@@ -928,7 +928,9 @@ Nobody has tried signing in to a Google account yet. Google may refuse it. Use y
 
 A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. The round button with a letter, beside **More**, shows the profile. To keep work apart, choose it, then **Add profile…**, and give the profile a name. Choose the button again to open a tab in another profile.
 
-To sign out everywhere in a profile, choose the same button and then the bin beside the profile. This removes its cookies and site data. Its open tabs go to sleep first, and text you typed on those pages is lost. Bookmarks, history and downloaded files stay.
+To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains.
+
+Save your work first. All website tabs in that profile go to sleep and lose unsaved text. Bookmarks, history and downloaded files stay.
 
 Choose **More → New private tab** for a tab that leaves no cookies, history or bookmarks. Private tabs share one temporary session, which ends when you close the last one. Files you download stay. The site and your network can still see your visit. Writing Assistant is not available there.
 
@@ -942,6 +944,8 @@ If a download stops, choose the link on the page again. Browser cannot continue 
 
 To give a website a file, use its own upload button. Your system’s file window opens. The site may receive the file as soon as you choose it.
 
+To save a page as a PDF, choose **More → Print…**. On a Mac choose **PDF → Save as PDF**. On Linux choose **Print to File** and **PDF** if your system offers them. The printed page can look different from the website.
+
 ### Tabs and bookmarks
 
 Choose **+** for a new tab. To open a link in another tab, right-click it, or hold Control (Command on a Mac) while you click. The new tab uses the same sign-in. Windows that a site opens for a sign-in also appear as tabs.
@@ -950,7 +954,9 @@ Right-click a tab to duplicate, pin, mute or move it. A small sign shows which t
 
 If a site warns about unsaved changes, Browser asks before it closes the tab or opens another page. **Stay** keeps the page open. Some sites never warn. Save your work on the site first.
 
-Use the star to bookmark a page. Choose **More → Bookmarks and history** to search your bookmarks or to turn on history for this session. History is not saved when Browser closes.
+Use the star to bookmark a page. Choose **More → Bookmarks and history** to search bookmarks and visits. History starts off in each profile. **Record history this session** forgets visits when Browser closes. **Keep history on this device** saves the listed visits and future ones in this profile.
+
+Remove one address or all visits to a site, or choose **Clear history** for the last hour, the last 24 hours or all time. Each address appears once, at its last visit. **Clear all history** also removes the saved tab list and recently closed tabs across profiles. **Stop and clear history** turns recording off for this profile and leaves those tabs alone.
 
 Browser leaves private details out of everything it keeps. An address with a question mark, a long code or a sign-in in it is not kept in full. The star then saves the start page of the site and says so. A tab that Browser offers next time opens that start page too, and a closed tab with such an address cannot be reopened.
 
@@ -958,7 +964,7 @@ If an older bookmark may contain private details, Browser hides it. You can stil
 
 On a new tab, **Add shortcut** saves a bookmark. Drag shortcuts to reorder them, or right-click to edit, move or remove one. Choose **Customize new tab** to start with a blank page or to hide favorites and recent pages.
 
-To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs are left out. The choice starts off. Turn it off to remove the list and stop saving tabs. Clearing history removes the list too, but Browser saves open tabs again while the choice stays on.
+To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs are left out. The choice starts off. Turn it off to remove the list and stop saving tabs. Clearing all history removes the list too, but Browser saves open tabs again while the choice stays on.
 
 If Browser says the saved tabs changed elsewhere, copy any new addresses you need and reopen Browser. Restore or dismiss the previous list before saving a new one.
 
