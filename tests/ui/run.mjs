@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, root } from './app.mjs';
+import { prepareFixtures, runWorkflows } from './workflows.mjs';
 
 const shots = process.env.FF_SHOTS;
 const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
@@ -52,7 +53,7 @@ const helpers = (app) => {
         .filter({ has: page.getByRole('heading', { name: basename(file), exact: true }) });
       await writer.getByRole('button', { name: 'Save copy', exact: true, disabled: false }).waitFor({ timeout: 60000 });
     },
-    shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
+    shot: async (name, animations = 'allow') => shots && page.screenshot({ path: join(shots, `${name}.png`), animations }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
       await pick('Markdown Studio');
@@ -317,8 +318,7 @@ const flows = {
     };
     await active.getByTestId('sc-start-check').waitFor();
     assert.equal(await care.getByRole('tab').count(), 8);
-    await page.waitForTimeout(460);
-    await shot('care-cleanup');
+    await shot('care-cleanup', 'disabled');
     await care.getByRole('button', { name: 'Expand workspace' }).click();
     for (const [width, height] of [
       [1790, 1135],
@@ -360,8 +360,7 @@ const flows = {
     assert.equal(await active.locator('article.result').count(), 5);
     assert(await active.getByRole('button', { name: 'Fix it' }).isVisible());
     assert.equal(await active.getByTestId('sc-check-apply').count(), 0);
-    await page.waitForTimeout(500);
-    await shot('care-check');
+    await shot('care-check', 'disabled');
     await page.setViewportSize({ width: 1024, height: 640 });
     assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await shot('care-results-small');
@@ -428,8 +427,7 @@ const flows = {
       await shot('care-hidden');
       await active.getByTestId('sc-hidden-back').click();
       await active.getByTestId('sc-space-tools').click();
-      await page.waitForTimeout(410);
-      await shot('care-drive');
+      await shot('care-drive', 'disabled');
       const downloaded = join(home, 'Downloads', 'Measure.pdf');
       const organised = join(home, 'Downloads', 'Documents', 'Measure.pdf');
       const hash = digest(downloaded);
@@ -754,8 +752,7 @@ const flows = {
     await back();
     await care.getByTestId('sc-open-permissions').click();
     await active.getByTestId('sc-permission-folders').waitFor();
-    await page.waitForTimeout(430);
-    await shot('care-permissions');
+    await shot('care-permissions', 'disabled');
     await back();
     await chooseTask('sharing');
     await answer(join(fx, 'survey.pdf'));
@@ -791,17 +788,17 @@ const flows = {
         await active.evaluate((el) => {
           el.scrollTop = 0;
         });
-        await page.waitForTimeout(460);
+        await until(
+          () =>
+            active
+              .locator('img.care-object')
+              .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth && img.clientWidth > 32)),
+          label + ' needs an icon',
+        );
         assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
         assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Computer Care header overflows');
         assert(await care.getByRole('tablist').evaluate((el) => el.clientHeight >= el.scrollHeight - 1));
-        assert(
-          await active
-            .locator('img.care-object')
-            .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth && img.clientWidth > 32)),
-          label + ' needs an icon',
-        );
-        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ', ''));
+        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ', ''), 'disabled');
       }
     }
     await care.getByTestId('sc-ask').click();
@@ -5870,24 +5867,32 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
         .evaluateAll((names) => names.filter((n) => n.scrollWidth > n.clientWidth).map((n) => n.innerText));
       assert.deepEqual(cut, [], `names cut off at ${width}px`);
       // The marks of a row come into it when it is pointed at. No name is cut then, and nothing below may move.
-      for (const row of await page.locator('.brief .tool-item').all()) {
-        await page.mouse.move(0, 0);
-        const before = (await row.boundingBox()).height;
-        await row.hover();
+      const rows = page.locator('.brief .tool-item');
+      await page.mouse.move(0, 0);
+      const heights = await rows.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+      for (const [i, row] of (await rows.all()).entries()) {
+        const [x, y] = await row.evaluate((item) => {
+          item.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const box = item.getBoundingClientRect();
+          return [box.x + box.width / 2, box.y + box.height / 2];
+        });
+        await page.mouse.move(x, y);
         const now = await row.evaluate((item) => {
           const name = item.querySelector('strong');
           const box = name.getBoundingClientRect();
           const star = item.querySelector('.star');
           return {
             name: name.innerText,
+            hovered: item.matches(':hover'),
             height: item.getBoundingClientRect().height,
             whole: name.scrollWidth <= name.clientWidth && box.height <= item.clientHeight,
             marks: star.clientWidth > 20 && getComputedStyle(star).opacity === '1',
           };
         });
+        assert.ok(now.hovered, `${now.name} did not receive the pointer at ${width}px`);
         assert.ok(now.whole, `${now.name} is cut off when it is pointed at, at ${width}px`);
         assert.ok(now.marks, `${now.name} shows no marks when it is pointed at, at ${width}px`);
-        assert.equal(now.height, before, `${now.name} grows when it is pointed at, at ${width}px`);
+        assert.equal(now.height, heights[i], `${now.name} grows when it is pointed at, at ${width}px`);
       }
     }
     // Reading that takes a moment is shown, by name.
@@ -6220,9 +6225,14 @@ echo 'ColorModel/Output Mode: Gray *RGB'`,
 
 if (shots) mkdirSync(shots, { recursive: true });
 let failed = 0;
-const one = async ([name, flow], port) => {
+const one = async ([name, flow], port, template) => {
   const started = Date.now();
-  const app = await launch({ port, theme: process.env.FF_THEME ?? 'light', isolatedCare: name === 'system-care' });
+  const app = await launch({
+    port,
+    theme: process.env.FF_THEME ?? 'light',
+    isolatedCare: name === 'system-care',
+    template,
+  });
   app.page.setDefaultTimeout(10000);
   try {
     const result = await flow(helpers(app));
@@ -6254,12 +6264,15 @@ const one = async ([name, flow], port) => {
   }
 };
 /** Runs a flow in a program of its own. A check that stops one flow must not make the other miss a message. */
-const apart = (name, port) =>
+const apart = (name, port, template) =>
   new Promise((done) => {
-    const env = { ...process.env, FF_ALONE: '1', FF_PORT: String(port) };
+    const env = { ...process.env, FF_ALONE: '1', FF_PORT: String(port), FF_FLOW_TEMPLATE: template };
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), name], { env, stdio: 'inherit' });
     child.on('error', (e) => done(console.log(`FAIL ${name}: ${e.message}`) ?? 1));
-    child.on('exit', (code) => done(code === 0 ? 0 : 1));
+    child.on('exit', (code, signal) => {
+      if (code !== 0) console.log(`${name} stopped (${signal ?? 'exit ' + code}). Run alone: node tests/ui/run.mjs ${name}`);
+      done(code === 0 ? 0 : 1);
+    });
   });
 // A name used twice would drop the first flow without a word.
 const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  async '?[\w-]+'?\(/gm);
@@ -6307,24 +6320,29 @@ const partition = process.env.FF_FLOW_PARTITION ?? '';
 assert.ok(['', 'functional', 'studio'].includes(partition), `unknown flow partition ${partition}`);
 if (partition === 'functional') list = list.filter((n) => n !== 'studio');
 if (partition === 'studio') list = list.filter((n) => n === 'studio');
+if (partition && process.env.FF_REQUIRE_FLOWS) assert.ok(list.length, `no workflows in the required ${partition} partition`);
 const workers = process.env.FF_UI_WORKERS === undefined || process.env.FF_UI_WORKERS === '' ? 2 : Number(process.env.FF_UI_WORKERS);
 assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 8, 'the browser worker count must be an integer from 1 to 8');
 const first = Number(process.env.FF_PORT) || 4820;
-if (process.env.FF_ALONE) {
-  assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
-  await one([list[0], flows[list[0]]], first);
-} else {
-  // Two at a time keeps timing realistic on small machines, unless CI sets FF_UI_WORKERS.
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(workers, Math.max(list.length, 1)) }, async () => {
-      while (next < list.length) {
-        const i = next++;
-        // Added after the wait: another loop counts into the same total meanwhile.
-        const code = await apart(list[i], first + i);
-        failed += code;
-      }
-    }),
-  );
+if (process.env.FF_ALONE) assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
+if (list.length === 1) {
+  const template = process.env.FF_ALONE && process.env.FF_FLOW_TEMPLATE;
+  delete process.env.FF_FLOW_TEMPLATE;
+  await one([list[0], flows[list[0]]], first, template);
+} else if (list.length) {
+  // Generate the large synthetic images once. Each flow gets a writable copy under its own home.
+  const supplied = process.env.FF_FIXTURES;
+  const ready = supplied && existsSync(join(supplied, 'survey.pdf'));
+  const template = ready ? supplied : mkdtempSync(join(tmpdir(), 'ff-template-'));
+  try {
+    if (!ready) {
+      const started = performance.now();
+      prepareFixtures(template, supplied && existsSync(supplied) ? supplied : undefined);
+      console.log(`Prepared files for ${list.length} workflows in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    }
+    failed = await runWorkflows(list, workers, (name, i) => apart(name, first + i, template));
+  } finally {
+    if (!ready) rmSync(template, { recursive: true, force: true });
+  }
 }
 process.exitCode = failed ? 1 : 0;

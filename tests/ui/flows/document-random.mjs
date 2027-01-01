@@ -279,12 +279,17 @@ d.save(sys.argv[1])`,
       '-I',
       '-c',
       `import sys, json, zipfile, xml.etree.ElementTree as E
+from functools import lru_cache
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+# The copies share large style and theme parts. Reuse a successful parse only for identical bytes.
+@lru_cache(maxsize=32)
+def valid_xml(data):
+    E.fromstring(data)
 def children(path):
     with zipfile.ZipFile(path) as z:
         assert z.testzip() is None
         for name in z.namelist():
-            if name.endswith(('.xml', '.rels')): E.fromstring(z.read(name))
+            if name != 'word/document.xml' and name.endswith(('.xml', '.rels')): valid_xml(z.read(name))
         body = E.fromstring(z.read('word/document.xml')).find(W + 'body')
     skip = {W + 'sectPr', W + 'bookmarkStart', W + 'bookmarkEnd'}
     return [E.canonicalize(E.tostring(c)) for c in body if c.tag not in skip]

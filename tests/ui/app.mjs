@@ -1,10 +1,10 @@
 /** Starts the real application core behind a local page and drives it in Chromium. */
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { startHarness } from './harness.mjs';
+import { prepareFixtures } from './workflows.mjs';
 export const root = resolve(import.meta.dirname, '../..');
 // NODE_PATH comes first, as in CI. The folder in vendor serves every worktree that links it.
 const { chromium } = (() => {
@@ -27,13 +27,13 @@ export async function launch({
   theme = 'light',
   settings = {},
   isolatedCare = false,
+  template,
 } = {}) {
   // The temporary folder of a Mac is behind a link, and the application keeps the real place of a folder.
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'ff-ui-'))),
-    fx = process.env.FF_FIXTURES ?? join(home, 'files'),
+    fx = join(home, 'files'),
     out = join(home, 'out');
   mkdirSync(out);
-  if (!existsSync(join(fx, 'survey.pdf'))) execFileSync('python3', [join(root, 'tests/fixtures/make.py'), fx]);
   let server, request, url, browser;
   const start = async () => {
     ({ server, request, url } = await startHarness(
@@ -57,6 +57,8 @@ export async function launch({
     }
   };
   try {
+    const supplied = process.env.FF_FIXTURES;
+    prepareFixtures(fx, template || (supplied && existsSync(supplied) ? supplied : undefined));
     await start();
     const post = async (p, b) => (await request(p, b)).json();
     const now = await post('/call', { do: 'settings' });
