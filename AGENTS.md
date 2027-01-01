@@ -92,6 +92,7 @@ Test by risk, not for a number.
 | `crates/worker` | The process that opens untrusted files. `pipeline.rs` runs every operation | Use the network |
 | `crates/jobs` | Worker processes and the queue | Parse documents |
 | `crates/broker` | Opened files, sessions, settings. The only part that knows paths | Parse documents, show a path to the page, or use the network |
+| `crates/web-engine` | What the Browser asks of a system engine, the addresses a website may open, and the engines of Mac and Windows | Depend on other crates here, give a website a way into the app, or make a request of its own |
 | `crates/cli` | The `quirehut-cli` command | Have logic of its own |
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |

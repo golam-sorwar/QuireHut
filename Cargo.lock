@@ -7800,6 +7800,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-engine"
+version = "1.5.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "tao",
+ "url",
+ "webview2-com",
+ "windows",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
