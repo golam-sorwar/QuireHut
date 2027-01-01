@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { behindCount } from '@/lib/system-care/apps/behind';
 import { hiddenHeadline } from '@/lib/system-care/storage/hidden';
-import { computed, ref, watch, nextTick } from 'vue';
+import { computed, ref, shallowRef, watch, watchEffect, nextTick } from 'vue';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
 import { keyFor, protectedSource, total, type Card, type PlanKind } from '@/lib/system-care/check';
@@ -161,16 +161,19 @@ const undoUntil = computed(() => {
     ? `You can undo this. Automatic release can delete what rebuilds itself from ${new Date(Math.min(...dates)).toLocaleDateString(undefined, { dateStyle: 'medium' })}.`
     : 'You can undo a move while the files are held here.';
 });
-const itemsIn = computed(() => {
+// A lazy computed would keep the previous files until the next grouped review.
+const itemsIn = shallowRef(new Map<string, CareItem[]>());
+watchEffect(() => {
   const map = new Map<string, CareItem[]>();
-  for (const { kind, item, allowed } of rows.value) {
+  const grouped = stage.value === 'review' && !detailed.value;
+  for (const { kind, item, allowed } of grouped ? rows.value : []) {
     if (!allowed) continue;
     const key = kind + '-' + item.source;
     const list = map.get(key);
     if (list) list.push(item);
     else map.set(key, [item]);
   }
-  return map;
+  itemsIn.value = map;
 });
 
 const when = computed(() => new Date(checked.value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));

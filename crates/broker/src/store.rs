@@ -4305,10 +4305,9 @@ impl Broker {
             Command::CareLeftovers { id, plan } => {
                 self.care_app_data()?;
                 let label = self.removals.removed_label(&plan)?;
-                to_json(
-                    self.care
-                        .task(&id, None, |_, stop| self.cleanup.leftovers(self, &label, stop))?,
-                )
+                to_json(self.care.plan_task(&id, None, &self.cleanup, |_, stop| {
+                    self.cleanup.leftovers(self, &label, stop)
+                })?)
             }
             Command::CareDevice => to_json(crate::system_care::device::details()),
             Command::CareAppFacts { tokens } => self
@@ -4360,9 +4359,11 @@ impl Broker {
                 self.cleanup.tidy_dismiss(&plan);
                 done()
             }
-            Command::CareProjectCaches { id, grant } => to_json(self.care.task(&id, Some(&grant), |scope, stop| {
-                self.cleanup.project_caches(self, scope, stop)
-            })?),
+            Command::CareProjectCaches { id, grant } => {
+                to_json(self.care.plan_task(&id, Some(&grant), &self.cleanup, |scope, stop| {
+                    self.cleanup.project_caches(self, scope, stop)
+                })?)
+            }
             Command::CareSpace {
                 id,
                 personal,
@@ -4459,21 +4460,23 @@ impl Broker {
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
-                    .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?
+                    .plan_task(&id, None, &self.cleanup, |_, stop| {
+                        self.cleanup.caches(self, browser, stop)
+                    })?
                     .compact(),
             ),
-            Command::CareFolders { id } => {
-                to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)
-            }
+            Command::CareFolders { id } => to_json(
+                self.care
+                    .plan_task(&id, None, &self.cleanup, |_, stop| self.cleanup.folders(self, stop))?,
+            ),
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
                 if chosen.is_empty() {
                     return done();
                 }
-                to_json(
-                    self.care
-                        .task(&id, None, |_, stop| self.cleanup.copies(self, chosen, stop))?,
-                )
+                to_json(self.care.plan_task(&id, None, &self.cleanup, |_, stop| {
+                    self.cleanup.copies(self, chosen, stop)
+                })?)
             }
             Command::CareApply { plan, items } => to_json(self.cleanup.apply(self, &plan, items)?),
             Command::CareDismiss { plan } => {

@@ -545,7 +545,8 @@ impl Target {
 struct Pick {
     id: String,
     target: Target,
-    keeper: Option<Target>,
+    // Only exact copies need a second target. Do not reserve one for every cache entry.
+    keeper: Option<Box<Target>>,
     kind: Kind,
     source: String,
 }
@@ -565,7 +566,7 @@ impl Pick {
             id: self.id.clone(),
             name,
             source: self.source.clone(),
-            keeper: self.keeper.as_ref().map(Target::title),
+            keeper: self.keeper.as_deref().map(Target::title),
             bytes: self.target.size(),
             modified: self
                 .target
@@ -939,6 +940,19 @@ fn compare(a: &Target, b: &Target, stop: &AtomicBool) -> Result<bool> {
     Ok(Identity::of_file(&left)? == a.identity && Identity::of_file(&right)? == b.identity)
 }
 
+impl super::Reviews {
+    pub(crate) fn plan_task(
+        &self,
+        id: &str,
+        grant: Option<&str>,
+        cleanup: &Cleanup,
+        work: impl FnOnce(Option<super::Scope>, &AtomicBool) -> Result<CarePlan>,
+    ) -> Result<CarePlan> {
+        // Stop can arrive after publication. The page cannot dismiss a token it never receives.
+        self.task_with_discard(id, grant, work, |plan| cleanup.dismiss(&plan.plan))
+    }
+}
+
 impl Cleanup {
     pub(crate) fn dismiss(&self, plan: &str) {
         self.plans.lock().unwrap_or_else(|e| e.into_inner()).remove(plan);
@@ -1015,6 +1029,8 @@ impl Permit<'_> {
                 source.status = "In use or locked".into();
             }
         }
+        // A long-lived review only needs space for the eligible, distinct targets.
+        picks.shrink_to_fit();
         let plan = ff_jobs::id();
         self.run(|| {
             if picks.is_empty() {
@@ -1195,7 +1211,7 @@ impl Cleanup {
                 picks.push(Pick {
                     id: ff_jobs::id(),
                     target: t,
-                    keeper: Some(k),
+                    keeper: Some(Box::new(k)),
                     kind: Kind::Copy,
                     source: "Exact copy".into(),
                 });
@@ -1268,7 +1284,7 @@ impl Cleanup {
                     source: "Exact copy".into(),
                     kind: Kind::Copy,
                     target,
-                    keeper: Some(keeper.clone()),
+                    keeper: Some(Box::new(keeper.clone())),
                 });
             }
         }

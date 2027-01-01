@@ -371,21 +371,21 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&copy_ok).unwrap(),
-            keeper: Some(Target::new(&original_ok).unwrap()),
+            keeper: Some(Box::new(Target::new(&original_ok).unwrap())),
             kind: Kind::Copy,
             source: "Exact copy".into(),
         },
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&copy_changed).unwrap(),
-            keeper: Some(Target::new(&original_changed).unwrap()),
+            keeper: Some(Box::new(Target::new(&original_changed).unwrap())),
             kind: Kind::Copy,
             source: "Exact copy".into(),
         },
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&kept).unwrap(),
-            keeper: Some(Target::new(&original_ok).unwrap()),
+            keeper: Some(Box::new(Target::new(&original_ok).unwrap())),
             kind: Kind::Copy,
             source: "Exact copy".into(),
         },
@@ -946,7 +946,7 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
         let pick = Pick {
             id: ff_jobs::id(),
             target: Target::new(&p).unwrap(),
-            keeper,
+            keeper: keeper.map(Box::new),
             kind,
             source: source.into(),
         };

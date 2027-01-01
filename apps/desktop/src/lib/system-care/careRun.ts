@@ -108,11 +108,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const checkedRecents = ref<boolean>();
   const keys = ref<string[]>([]);
   const confirmed = ref(false);
-  // Independent readings replace data without changing any file plans.
+  // Empty plans still affect coverage, but need no new rows from the other plans.
   const plans = computed<Observations>((previous) => {
     const current = data.value;
-    if (previous && kinds.every((kind) => previous[kind] === current[kind])) return previous;
-    return Object.fromEntries(kinds.map((kind) => [kind, current[kind]]));
+    const populated = (kind: PlanKind) => (current[kind]?.items.length ? current[kind] : undefined);
+    if (previous && kinds.every((kind) => previous[kind] === populated(kind))) return previous;
+    return Object.fromEntries(kinds.map((kind) => [kind, populated(kind)]));
   });
   const rows = computed(() => eligibleRows(plans.value, settings.careIgnored));
   const cards = computed(() => findings(data.value, settings.careIgnored, checkedRecents.value, rows.value));

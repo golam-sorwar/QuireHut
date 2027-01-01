@@ -187,6 +187,23 @@ describe('Computer Care workspace', () => {
     w.unmount();
   });
 
+  it('does not start another check when a cancelled refresh answers late', async () => {
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-detailed]').trigger('click');
+    let finish!: (value: SystemCareSnapshot) => void;
+    bridge.systemCare.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await w.get('[data-testid=sc-refresh]').trigger('click');
+    await w.get('[data-testid=sc-cancel]').trigger('click');
+    finish(snapshot());
+    await flushPromises();
+    expect(bridge.careCaches).toHaveBeenCalledTimes(2);
+    expect(bridge.careSpace).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
   it('retries only the requested group when the drive map is missing', async () => {
     const w = open();
     await flushPromises();

@@ -47,6 +47,7 @@ use super::{
 use ff_core::{FfError, Result};
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fs,
     path::Path,
@@ -363,7 +364,14 @@ pub(super) fn synced(path: &Path) -> bool {
 pub(super) fn synced(_: &Path) -> bool {
     false
 }
-fn cloud(name: &str) -> bool {
+pub(super) fn managed_package(name: &str) -> bool {
+    library(name)
+        || [".app", ".band", ".logicx", ".xcodeproj"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+pub(super) fn cloud(name: &str) -> bool {
     name.ends_with(".icloud")
         || matches!(
             name,
@@ -380,10 +388,10 @@ fn cloud(name: &str) -> bool {
         || name.starts_with("dropbox (")
 }
 
-fn detail(relative: &Path, category: &str, names: bool) -> String {
-    let first = private_name(relative);
-    if names
-        && (matches!(
+fn detail(relative: &Path, category: &str, names: bool) -> Cow<'static, str> {
+    if names {
+        let first = private_name(relative);
+        if matches!(
             category,
             "App data"
                 | "Phone backups"
@@ -392,11 +400,12 @@ fn detail(relative: &Path, category: &str, names: bool) -> String {
                 | "Ollama models"
                 | "LM Studio models"
                 | "Apps"
-        ) || photo(&first.to_ascii_lowercase()))
-    {
-        return first;
+        ) || photo(&first.to_ascii_lowercase())
+        {
+            return Cow::Owned(first);
+        }
     }
-    family(relative).to_string()
+    Cow::Borrowed(family(relative))
 }
 
 fn combined(slices: &mut Vec<CareSlice>, mut slice: CareSlice) {
@@ -454,21 +463,27 @@ impl Walk<'_> {
             allocated: Some(0),
             ..Default::default()
         };
-        let mut groups = BTreeMap::<String, CareSlice>::new();
+        let mut groups = BTreeMap::<Cow<'static, str>, CareSlice>::new();
         let mut largest = Vec::new();
         let mut local = if self.deep { 2_000_000 } else { 5_000 };
         let (home, access) = (self.home, self.access);
         #[cfg(target_os = "linux")]
-        let boundaries = self.boundaries.clone();
+        let boundaries = &self.boundaries;
+        // Without a mount below this root, no entry can match the scan's mount table.
+        #[cfg(target_os = "linux")]
+        let nested_mounts = boundaries
+            .iter()
+            .any(|path| path != &root.path && path.starts_with(&root.path));
         // Protected and online-only places are recognised by name, before anything asks about them.
         let skip = |entry: &fs::DirEntry| {
-            let path = entry.path();
             #[cfg(target_os = "linux")]
-            if boundaries.contains(&path) {
+            if nested_mounts && boundaries.contains(&entry.path()) {
                 return true;
             }
-            cloud(&entry.file_name().to_string_lossy().to_ascii_lowercase())
-                || path.strip_prefix(home).is_ok_and(|p| access.omits(p))
+            let mut name = entry.file_name();
+            name.make_ascii_lowercase();
+            cloud(&name.to_string_lossy())
+                || !access.protected && entry.path().strip_prefix(home).is_ok_and(|p| access.omits(p))
         };
         ahead::with(&skip, |ahead| {
             ahead.read(root.path.clone(), (hidden::Area::root(category), 1));
@@ -508,11 +523,11 @@ impl Walk<'_> {
                     };
                     let path = entry.path();
                     #[cfg(target_os = "linux")]
-                    if self.boundaries.contains(&path) {
+                    if meta.is_none() && boundaries.contains(&path) {
                         row.skipped += 1;
                         continue;
                     }
-                    let name = entry.file_name();
+                    let name = path.file_name().ok_or_else(unavailable)?;
                     let lower = name.to_string_lossy().to_ascii_lowercase();
                     #[cfg(windows)]
                     if category == "Memory and sleep files"
@@ -520,30 +535,25 @@ impl Walk<'_> {
                     {
                         continue;
                     }
-                    if cloud(&lower) || ledger.is_some() && inherited.excludes(&lower) {
-                        row.skipped += 1;
-                        if cloud(&lower) {
-                            self.facts.cloud += 1;
-                        }
-                        continue;
-                    }
-                    let in_home = path.strip_prefix(self.home).ok();
-                    if in_home.is_some_and(|p| self.access.omits(p)) {
-                        if !self.facts.reasons.iter().any(|r| r == "Protected app data") {
-                            self.facts.reasons.push("Protected app data".into());
-                        }
+                    if ledger.is_some() && inherited.excludes(&lower) {
                         row.skipped += 1;
                         continue;
                     }
                     let meta = match meta {
                         Some(Ok(m)) => m,
+                        // The reader already checked the name and place. Only a skipped entry needs a reason.
                         None => {
+                            if cloud(&lower) {
+                                self.facts.cloud += 1;
+                            } else if !self.facts.reasons.iter().any(|r| r == "Protected app data") {
+                                self.facts.reasons.push("Protected app data".into());
+                            }
                             row.skipped += 1;
                             continue;
                         }
                         Some(Err(e)) => {
                             if e.kind() == std::io::ErrorKind::PermissionDenied && self.facts.reasons.len() < 64 {
-                                if let Some(reason) = in_home.and_then(access::denial) {
+                                if let Some(reason) = path.strip_prefix(home).ok().and_then(access::denial) {
                                     self.facts.reasons.push(reason.into());
                                 }
                             }
@@ -562,7 +572,7 @@ impl Walk<'_> {
                     let bundle =
                         lower.ends_with(".app") && category == "Apps" || photo(&lower) && category == "Pictures";
                     if !root.accepts(&path, &meta)
-                        || ledger.is_none() && managed(&name) && !bundle
+                        || ledger.is_none() && !bundle && managed_package(&lower)
                         || (personal && lower.starts_with('.'))
                         || category == "App data"
                             && matches!(
@@ -633,8 +643,8 @@ impl Walk<'_> {
                         })
                         .flatten()
                         .filter(|n| *n <= MAX_BYTES);
-                    let slice = groups.entry(key.clone()).or_insert_with(|| CareSlice {
-                        name: key,
+                    let slice = groups.entry(key).or_insert_with_key(|key| CareSlice {
+                        name: key.to_string(),
                         allocated: Some(0),
                         ..Default::default()
                     });
@@ -653,7 +663,7 @@ impl Walk<'_> {
                     {
                         largest.push(CareSlice {
                             selection: None,
-                            name: label(&name),
+                            name: label(name),
                             logical: meta.len(),
                             files: 1,
                             allocated: Some(allocated),

@@ -126,7 +126,10 @@ function recheck() {
   if (locked.value || occupied.value || busy.value) return;
   const again = !run.keys.value.length && stage.value === 'results';
   if (!again && !folder.value) void mapDrive();
-  void refresh().then(() => {
+  const reading = refresh();
+  const current = revision.value;
+  void reading.then(() => {
+    if (current !== revision.value) return;
     if (again && visible.value && !busy.value && stage.value === 'results' && !run.keys.value.length && !occupied.value)
       void run.start(section.value);
   });

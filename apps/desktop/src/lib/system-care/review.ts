@@ -166,6 +166,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       } catch {
         // Ignore a missing or unreadable saved map and proceed with a live scan.
       }
+      if (mapping.value !== id) return;
     }
     try {
       const reading = await call('careSpace', { id, personal: include, ...(media ? { libraries: true } : {}) });

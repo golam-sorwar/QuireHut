@@ -159,6 +159,16 @@ fn only_a_checked_idle_cache_can_be_suggested_and_exclusions_cannot_be_bypassed(
     assert!(decision.eligible && decision.suggested && decision.reversible && decision.discardable);
     assert!(!decision.typed && !decision.reason.is_empty());
     assert!(matches!(decision.destination, CareDestination::Recovery));
+    // Stop after the new plan was stored, but before its token reached the page.
+    let reviews = crate::system_care::Reviews::default();
+    let stopped = reviews.plan_task("retry", None, &cleanup, |_, stop| {
+        let fresh = cleanup.permit().publish(&broker, scan(), stop)?;
+        assert!(cleanup.plans.lock().unwrap().contains_key(&fresh.plan));
+        reviews.cancel("retry");
+        Ok(fresh)
+    });
+    assert!(matches!(stopped, Err(FfError::Cancelled)));
+    assert_eq!(cleanup.plans.lock().unwrap().len(), 1);
     let mut partial = scan();
     partial.sources[0].status = "Partial".into();
     let partial = cleanup.permit().publish(&broker, partial, &stop).unwrap();
