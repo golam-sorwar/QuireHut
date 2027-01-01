@@ -47,6 +47,18 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-fund --no-audit
           npm run build
+      # The README shows this picture. Without it the README has a gap, so the website stays as it is.
+      - name: Draw the release card
+        if: inputs.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for pause in 5 20 0; do
+            if node scripts/readme-card.mjs docs/.vitepress/dist; then exit 0; fi
+            sleep "$pause"
+          done
+          echo "::error::The release card could not be drawn. The website stays as it is."
+          exit 1
       - name: Package the static site
         if: inputs.package && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
