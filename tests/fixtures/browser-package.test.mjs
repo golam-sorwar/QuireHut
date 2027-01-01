@@ -45,10 +45,10 @@ for (const [platform, os] of Object.entries({ linux: 'linux', darwin: 'macos', w
   });
 }
 
-test('no system can approve a live preview or invalid manifest, even for a different system', (t) => {
+test('no system can approve practice tabs or an invalid manifest, even for a different system', (t) => {
   const state = fixture(t);
   for (const invalid of [
-    { ...manifest, windows: 'live' },
+    { ...manifest, windows: 'fixtures' },
     { ...manifest, macos: undefined },
     { ...manifest, candidate: true },
   ]) {

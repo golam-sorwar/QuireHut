@@ -55,22 +55,22 @@ function checkRecord(text, expected, message) {
   return record;
 }
 
-/** Check the executable itself, not the features we asked Cargo to build. */
-export function checkBrowserBuild(executable) {
+/** The Browser mode that packaging/browser.json approves for this system: off, reader or live. */
+export function browserMode() {
   const os = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform];
   assert.ok(os, 'No Browser release policy for this system');
   const raw = readFileSync(join(root, 'packaging/browser.json'), 'utf8');
   const manifest = JSON.parse(raw);
-  assert.deepEqual(
-    Object.keys(manifest),
-    ['linux', 'macos', 'windows'],
-    'Browser has no approved release mode except off or reader',
-  );
-  assert.equal(raw.replace(/[ \t\r\n]/g, ''), JSON.stringify(manifest), 'Browser has no approved release mode except off or reader');
-  for (const mode of Object.values(manifest)) {
-    assert.ok(mode === 'off' || mode === 'reader', 'Browser has no approved release mode except off or reader');
-  }
-  const mode = manifest[os];
+  const message = 'Browser has no approved release mode except off, reader or live';
+  assert.deepEqual(Object.keys(manifest), ['linux', 'macos', 'windows'], message);
+  assert.equal(raw.replace(/[ \t\r\n]/g, ''), JSON.stringify(manifest), message);
+  for (const mode of Object.values(manifest)) assert.ok(['off', 'reader', 'live'].includes(mode), message);
+  return { os, mode: manifest[os] };
+}
+
+/** Check the executable itself, not the features we asked Cargo to build. */
+export function checkBrowserBuild(executable) {
+  const { os, mode } = browserMode();
   // Pass no signing credentials. The portable Linux runtime needs to work without FUSE.
   const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
   const report = execFileSync(executable, ['--browser-build-info'], {
@@ -84,7 +84,11 @@ export function checkBrowserBuild(executable) {
   });
   checkRecord(
     report,
-    { os, mode, features: { 'browser-reader': mode === 'reader', 'browser-fixtures': false, 'project-preview': false } },
+    {
+      os,
+      mode,
+      features: { 'browser-reader': mode !== 'off', 'browser-fixtures': false, 'project-preview': mode === 'live' },
+    },
     `Unexpected Browser build in ${executable}`,
   );
 }
@@ -118,6 +122,8 @@ if (import.meta.main) {
 
   // HEIC uses the system's libheif on Linux and the codec of the system itself elsewhere.
   const heif = (process.env.FF_HEIF ?? (platform === 'linux' ? '1' : '0')) === '1';
+  // Read before hours of building, so that a manifest without an approved mode stops at once.
+  const live = browserMode().mode === 'live';
 
   node('scripts/setup.mjs');
   node('scripts/tesseract.mjs');
@@ -169,7 +175,12 @@ if (import.meta.main) {
   const programs = ['quirehut-worker', 'quirehut-cli', 'quirehut-tesseract', ...mediaPrograms];
   const bundle = { externalBin: programs.map((n) => `binaries/${n}`), resources };
   if (platform === 'darwin') bundle.macOS = { frameworks: [`${top}vendor/pdfium/lib/libpdfium.dylib`] };
-  if (platform === 'linux' && heif) bundle.linux = { deb: { depends: ['libheif1 (>= 1.17)'] } };
+  const depends = [
+    ...(heif ? ['libheif1 (>= 1.17)'] : []),
+    // Websites open only inside the sandbox of WebKitGTK, which starts these two from /usr/bin.
+    ...(live ? ['bubblewrap', 'xdg-dbus-proxy'] : []),
+  ];
+  if (platform === 'linux' && depends.length) bundle.linux = { deb: { depends } };
   if (platform === 'linux' && trial) {
     // The bundler names the folder after the product, and the programs look for their engines in the one of the real name.
     const files = {};
@@ -198,7 +209,9 @@ if (import.meta.main) {
   const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
   // The release check drives the installed worker. The harness stays outside the bundle.
   if (process.env.CI) packages.push('-p', 'ff-harness');
-  const features = heif ? ['--features', 'ff-worker/heif'] : [];
+  // build.rs refuses a release whose features differ from the manifest, and Reader Mode is a default feature.
+  const wantedFeatures = [...(heif ? ['ff-worker/heif'] : []), ...(live ? ['quirehut-desktop/project-preview'] : [])];
+  const features = wantedFeatures.length ? ['--features', wantedFeatures.join(',')] : [];
   tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
   for (const name of ['quirehut-worker', 'quirehut-cli']) {
     copyFileSync(join(built, name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
