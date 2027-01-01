@@ -52,6 +52,28 @@ const INLINES = 6000,
   TOGETHER = 40_000;
 /** Letters of one block. Fonts look at the neighbours of every letter, which takes minutes in a row without end. */
 const LONG = 8000;
+/** Plain paragraphs sometimes carry a diagram or columns that depend on the spaces between words. */
+function aligned(text: string): boolean {
+  const rows = text.split(/\r\n?|\n/);
+  if (rows.length < 2) return false;
+  let edges = 0;
+  const columns = new Map<number, number>();
+  for (const row of rows) {
+    // Repeated borders and branches, including folder trees and ASCII tables.
+    if (/[─-╿]{2}|^\s*[│┃║|].*[│┃║|]\s*$|\+[-=]{2,}\+/.test(row) && ++edges >= 2) return true;
+    if (rows.length < 3) continue;
+    if (/^\s*(?:[↑↓↕⇅⇩⇧↳→←]|[|]+|[-=]+>)\s*$/.test(row)) return true;
+    // Both left-aligned labels and right-aligned numbers leave a shared gutter.
+    for (const gap of row.matchAll(/\S(?: {2,}|\t+)(?=\S)/g)) {
+      for (let col = gap.index + 1; col < gap.index + gap[0].length; col++) {
+        const count = (columns.get(col) ?? 0) + 1;
+        if (count === 3) return true;
+        columns.set(col, count);
+      }
+    }
+  }
+  return false;
+}
 const crowded = () => el('span', 'crowded', 'Shown without its formatting, because it has too many parts.');
 const styles = [
   'color',
@@ -501,9 +523,34 @@ class Builder {
     }
   }
 }
-export function build(p: MdPiece, s: Shows): HTMLElement {
+export function build(
+  p: MdPiece,
+  s: Shows,
+  source?: (start: number, end: number, limit: number) => { text: string; indent: number } | undefined,
+): HTMLElement {
   const box = el('div', 'part'),
-    first = p.blocks[0] && new Builder(p, s).block(0);
+    b = p.blocks[0],
+    builder = new Builder(p, s);
+  // Only the Studio has the original indentation. Keep formatted paragraphs on the usual path.
+  if (
+    source &&
+    b?.kind.type === 'paragraph' &&
+    b.range.end - b.range.start <= LONG &&
+    b.inlines.length <= INLINES &&
+    b.inlines.some((n) => n.kind.type === 'soft-break' || n.kind.type === 'hard-break') &&
+    b.inlines.every((n) => ['text', 'soft-break', 'hard-break'].includes(n.kind.type))
+  ) {
+    const raw = source(b.range.start - builder.base, b.range.end - builder.base, LONG);
+    if (raw && aligned(raw.text)) {
+      const start = b.range.start - raw.indent;
+      const code = el('code', '', builder.mark(document.createTextNode(raw.text), { start, end: start + raw.text.length }));
+      const pre = el('pre', '', code);
+      pre.tabIndex = 0;
+      box.append(builder.mark(el('figure', 'code', pre), b.range));
+      return box;
+    }
+  }
+  const first = b && builder.block(0);
   if (first) box.append(first);
   return box;
 }

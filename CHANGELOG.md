@@ -7,6 +7,7 @@
 - Open a matching review from Hidden Space. The folder total and the size of the files available to review are shown separately.
 - See what Recovery holds alongside the measured change in free space. Undo the move or confirm permanent deletion of eligible items from that move. Computer Care measures again after deletion.
 - A restarted tool needs a fresh check. Computer Care leaves unfamiliar or mixed browser caches alone.
+- Markdown Studio recognises text drawings, folder trees and aligned columns in the preview. Choose **Expand** above a wide block, or select lines in the source and choose **Insert → Keep text layout** to preserve their spacing in the file.
 - Setup has a new look. On Windows, and in the setup window for Linux, the logo comes together at the start, and your files move in on the last page. It rests after two seconds and stays still if your system is set to show less motion. On a Mac, the window for dragging is a still picture, now sharp on Retina displays, and the same scene welcomes you once when you first open QuireHut.
 - The setup window for Linux shows how far the copy is.
 

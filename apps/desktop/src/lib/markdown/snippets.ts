@@ -2,6 +2,37 @@
 import type { IconName } from '@/lib/icons';
 import type { Desk } from './desk';
 import type { Act } from './table';
+import { change } from './text';
+
+/** Add only the two fence lines, keeping the selected text and its own line endings. */
+export function keepLayout(d: Desk) {
+  const l = d.lines,
+    { start, end } = d.selection.value;
+  if (start === end || d.extras.value.length) return 'Select one block of text first.';
+  const first = l.line(start),
+    last = l.line(end - 1),
+    a = l.start(first),
+    z = l.start(last) + l.text[last]!.length;
+  if (d.moods.of(first) || d.moods.of(last + 1)) return 'Select text outside an existing block.';
+  if (l.slice(a, start).trim() || l.slice(end, z).trim()) return 'Select complete lines to keep their layout.';
+  if (a === z) return null;
+  let length = 3;
+  for (let i = first; i <= last; i++) {
+    const run = /^ {0,3}(`{3,})/.exec(l.text[i]!);
+    if (run) length = Math.max(length, run[1]!.length + 1);
+  }
+  const fence = '`'.repeat(length),
+    br = d.state.value.lineEnd,
+    head = fence + 'text' + br;
+  return change(
+    [
+      { range: { start: a, end: a }, text: head },
+      { range: { start: z, end: z }, text: br + fence },
+    ],
+    a + head.length,
+    z + head.length,
+  );
+}
 
 export interface Snippet {
   id: string;
