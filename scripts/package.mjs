@@ -253,7 +253,7 @@ if (import.meta.main) {
   const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
   // The release check drives the installed worker. The harness stays outside the bundle.
   if (process.env.CI) packages.push('-p', 'ff-harness');
-  // build.rs refuses a release whose features differ from the manifest, and Reader Mode is a default feature.
+  // build.rs refuses a release whose features differ from the manifest.
   const wantedFeatures = [...(heif ? ['ff-worker/heif'] : []), ...(live ? ['quirehut-desktop/project-preview'] : [])];
   const features = wantedFeatures.length ? ['--features', wantedFeatures.join(',')] : [];
   run(process.execPath, [tauri, 'build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features], app);

@@ -278,7 +278,6 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 let _ = channel.send_event(Action::Engine(event));
             }
         }
-        Event::PdfSaved { .. } => {}
     }
 }
 

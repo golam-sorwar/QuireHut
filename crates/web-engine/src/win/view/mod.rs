@@ -25,7 +25,7 @@ use std::{
 };
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, FindStartCompletedHandler, Microsoft::Web::WebView2::Win32::*,
-    PrintToPdfCompletedHandler, TrySuspendCompletedHandler,
+    TrySuspendCompletedHandler,
 };
 use windows::{
     core::{Interface, Result, HSTRING},
@@ -544,38 +544,6 @@ impl EngineView for WinView {
             };
         }
         true
-    }
-
-    fn save_pdf(&self, to: PathBuf) {
-        let view = self.0.id;
-        let Some(core) = self.0.core() else {
-            return self.0.emit(Event::PdfSaved { view, saved: false });
-        };
-        let weak = Rc::downgrade(&self.0);
-        let handler = PrintToPdfCompletedHandler::create(Box::new(move |result, saved| {
-            // A view that the Browser dropped hears nothing more.
-            if let Some(this) = weak.upgrade().filter(|this| !this.closed.get()) {
-                this.emit(Event::PdfSaved {
-                    view,
-                    saved: result.is_ok() && saved,
-                });
-            }
-            Ok(())
-        }));
-        // SAFETY: a COM call on the UI thread; the path lives until it returns and the engine answers through
-        // the handler.
-        let started = unsafe {
-            core.webview.cast::<ICoreWebView2_7>().and_then(|webview| {
-                webview.PrintToPdf(
-                    &HSTRING::from(to.as_path()),
-                    None::<&ICoreWebView2PrintSettings>,
-                    &handler,
-                )
-            })
-        };
-        if started.is_err() {
-            self.0.emit(Event::PdfSaved { view, saved: false });
-        }
     }
 
     fn answer(&self, question: u64, answer: Answer) {

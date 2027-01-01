@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSPrintInfo, NSPrintOperation, NSResponder,
     NSUserInterfaceItemIdentification, NSView,
 };
-use objc2_foundation::{ns_string, NSArray, NSCopying, NSData, NSError, NSObject, NSRect, NSString, NSURL};
+use objc2_foundation::{ns_string, NSArray, NSCopying, NSObject, NSRect, NSString};
 use objc2_web_kit::{
     WKFindConfiguration, WKFindResult, WKInactiveSchedulingPolicy, WKPreferences, WKWebView, WKWebViewConfiguration,
 };
@@ -354,22 +354,6 @@ impl EngineView for MacView {
         self.page.ivars().muted.set(muted);
         self.page.touch();
         true
-    }
-
-    fn save_pdf(&self, to: PathBuf) {
-        let page = Weak::new(&*self.page);
-        let drawn = RcBlock::new(move |data: *mut NSData, _: *mut NSError| {
-            let Some(page) = page.load() else { return };
-            // SAFETY: WebKit passes data that is alive during this call, or nothing when it failed.
-            let data = unsafe { data.as_ref() };
-            // Written beside the path and then moved, so a full disk leaves no half file.
-            let saved = data
-                .zip(NSURL::from_file_path(&to))
-                .is_some_and(|(data, to)| data.writeToURL_atomically(&to, true));
-            page.send(Event::PdfSaved { view: page.id(), saved });
-        });
-        // SAFETY: Called on the main thread. The block is copied. Without settings it draws the whole page.
-        unsafe { self.view().createPDFWithConfiguration_completionHandler(None, &drawn) };
     }
 
     fn answer(&self, question: u64, answer: Answer) {

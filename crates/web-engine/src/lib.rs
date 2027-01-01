@@ -146,7 +146,6 @@ pub trait EngineView {
     fn find(&self, text: &str);
     /// False when this engine cannot do it.
     fn mute(&self, muted: bool) -> bool;
-    fn save_pdf(&self, to: PathBuf);
     fn answer(&self, question: u64, answer: Answer);
     /// Answers `DownloadState::Named`. Without a path the download ends.
     fn save_download(&self, id: u64, to: Option<PathBuf>);
@@ -262,10 +261,6 @@ pub enum Event {
     },
     /// The page closed itself. Only a page that another page opened can do that.
     Close(ViewId),
-    PdfSaved {
-        view: ViewId,
-        saved: bool,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
