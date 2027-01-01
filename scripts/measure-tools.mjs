@@ -155,6 +155,30 @@ try {
     ],
     { stdio: ['ignore', 'ignore', 'inherit'] },
   );
+  for (let i = 0; i < 5; i++) {
+    execFileSync(
+      ffmpeg,
+      [
+        '-v',
+        'error',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        `testsrc2=s=1280x720:r=25:d=2:start=${i * 50}`,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '23',
+        '-pix_fmt',
+        'yuv420p',
+        join(home, `clip-${i}.mp4`),
+      ],
+      { stdio: ['ignore', 'ignore', 'inherit'] },
+    );
+  }
   const pdftotext = findProgram('pdftotext');
   const wordsOf = (path) => {
     const text = execFileSync(pdftotext, [path, '-'], { encoding: 'utf8', maxBuffer: 1 << 24 });
@@ -204,6 +228,7 @@ try {
     'Photo preview at 2560 px, exposure + sharpen + reduce noise',
     `${Math.round(await previewRuns(image.session, { sharpen: 50, denoise: 50 }))} ms`,
   );
+  add('Auto adjust on a 12 MP photo', `${Math.round(await best(5, () => call('autoAdjust', { session: image.session })))} ms`);
   await call('close', { session: image.session });
 
   const run = async (name, steps) => {
@@ -226,6 +251,87 @@ try {
     '20 seconds of 1080p to 720p',
     s(await best(5, () => run('clip.mp4', [{ op: 'media', format: 'mp4', settings: { height: 720, preset: 'high' } }]))),
   );
+  add(
+    'Remove an object from a 12 MP photo',
+    s(
+      await best(3, () =>
+        run('photo.jpg', [
+          {
+            op: 'remove-object',
+            strokes: [
+              {
+                keep: false,
+                width: 0.08,
+                points: [
+                  { x: 0.35, y: 0.45 },
+                  { x: 0.65, y: 0.55 },
+                ],
+              },
+            ],
+            soft: 20,
+          },
+        ]),
+      ),
+    ),
+  );
+
+  const filmInputs = [];
+  for (let i = 0; i < 5; i++) {
+    const f = await pick(`clip-${i}.mp4`);
+    filmInputs.push({ handle: f.handle, revision: f.revision });
+  }
+  const runFilm = async () => {
+    const request = {
+      schema: 1,
+      inputs: filmInputs,
+      steps: [
+        {
+          op: 'make-film',
+          film: {
+            version: 1,
+            width: 1280,
+            height: 720,
+            fps: 25,
+            clips: filmInputs.map((_, i) => ({
+              input: i,
+              from: 0,
+              to: 2000,
+              speed: 1,
+              volume: 1,
+              muted: false,
+              deshake: false,
+              look: {},
+              crop: null,
+              fit: 'contain',
+              cropPosition: 'center',
+              turn: 0,
+              into: { kind: 'none', seconds: 0 },
+            })),
+            titles: [],
+            overlays: [],
+            sounds: [],
+            subtitles: [],
+            loud: false,
+          },
+          format: 'mp4',
+          quality: null,
+          maxBytes: null,
+        },
+      ],
+    };
+    const job = await call('start', { request });
+    for (;;) {
+      const r = await call('snapshot', { job });
+      if (['completed', 'failed', 'cancelled'].includes(r.state)) {
+        if (r.state !== 'completed') throw new Error(`Measurement job ${r.state}`);
+        const facts = r.items?.[0]?.outputs?.[0]?.facts;
+        if (!facts?.bytes) throw new Error('The measurement job wrote no output');
+        return facts;
+      }
+      await sleep(10);
+    }
+  };
+  add('Film of five clips (5 x 2 s, 720p) to MP4', s(await best(3, () => runFilm())));
 
   const pdf = await pick('six-pages.pdf');
   const finder = await call('open', { handle: pdf.handle });
