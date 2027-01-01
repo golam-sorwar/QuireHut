@@ -152,7 +152,21 @@ impl Document {
         }
         let content: Cow<'static, [u8]> = match self {
             Self::Toolbar => Cow::Owned(
-                include_str!("controls.html")
+                include_str!("controls/page.html")
+                    .replace("<!--STYLE-->\n", include_str!("controls/style.css"))
+                    .replace(
+                        "<!--SCRIPT-->\n",
+                        concat!(
+                            include_str!("controls/base.js"),
+                            include_str!("controls/tabs.js"),
+                            include_str!("controls/address.js"),
+                            include_str!("controls/menus.js"),
+                            include_str!("controls/panels.js"),
+                            include_str!("controls/questions.js"),
+                            include_str!("controls/start.js"),
+                            include_str!("controls/main.js"),
+                        ),
+                    )
                     .replace("<!--WRITING-->", include_str!("writing.html"))
                     .into_bytes(),
             ),
@@ -186,10 +200,21 @@ pub(super) struct Host {
     /// Height the trusted toolbar needs, reported by the controls.
     pub chrome: std::cell::Cell<u32>,
     pub overlay: std::cell::Cell<bool>,
+    #[cfg(feature = "project-preview")]
+    members: std::cell::RefCell<super::profiles::Profiles>,
+    /// Where the engines keep the data of kept profiles.
+    #[cfg(feature = "project-preview")]
+    pub data: std::path::PathBuf,
 }
 
 impl Host {
-    pub fn new(window: Window) -> Result<Self> {
+    pub fn new(window: Window, root: Option<&std::path::Path>) -> Result<Self> {
+        #[cfg(not(feature = "project-preview"))]
+        let _ = root;
+        #[cfg(feature = "project-preview")]
+        let members = std::cell::RefCell::new(super::profiles::Profiles::new(root.map(Into::into)));
+        #[cfg(feature = "project-preview")]
+        let data = root.map(|root| root.join("profiles")).unwrap_or_default();
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
@@ -206,16 +231,38 @@ impl Host {
                 body,
                 chrome: std::cell::Cell::new(BAR),
                 overlay: std::cell::Cell::new(false),
+                #[cfg(feature = "project-preview")]
+                members,
+                #[cfg(feature = "project-preview")]
+                data,
             })
         }
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
             chrome: std::cell::Cell::new(BAR),
             overlay: std::cell::Cell::new(false),
+            #[cfg(feature = "project-preview")]
+            members,
+            #[cfg(feature = "project-preview")]
+            data,
             window,
             #[cfg(windows)]
             profiles: tempfile::tempdir()?,
         })
+    }
+
+    /// The session for the first tab of its kind. Further tabs join the one that is open.
+    #[cfg(feature = "project-preview")]
+    pub fn join(&self, private: bool) -> Result<std::rc::Rc<super::profiles::Session>> {
+        let mut members = self.members.borrow_mut();
+        if private {
+            return Ok(members.enter_private()?);
+        }
+        let first = members.list().first().map(|entry| entry.id);
+        match first {
+            Some(id) => Ok(members.enter(web_engine::Profile::Kept(id))?),
+            None => Err(members.problem().unwrap_or_default().into()),
+        }
     }
 
     pub fn view(&self, document: Document, proxy: Option<EventLoopProxy<Action>>) -> Result<WebView> {

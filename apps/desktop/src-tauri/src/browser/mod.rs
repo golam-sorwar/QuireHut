@@ -27,7 +27,6 @@ mod local_proxy;
 mod menu;
 mod navigation;
 #[cfg(feature = "project-preview")]
-#[expect(dead_code, reason = "Tabs take their profile from here once they open websites")]
 mod profiles;
 mod project;
 mod public_proxy;
@@ -74,6 +73,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             .with_inner_size(LogicalSize::new(1024, 700))
             .with_min_inner_size(LogicalSize::new(560, 400))
             .build(&events)?,
+        root.as_deref(),
     )?;
     let toolbar = host.view(Document::Toolbar, Some(events.create_proxy()))?;
     #[cfg(target_os = "macos")]
@@ -98,7 +98,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut started = false;
     let mut pending: Option<Action> = None;
     let proxy = events.create_proxy();
-    let mut nav = Navigation::default();
+    let mut nav = Navigation::new(project::Project::live_possible());
     let mut editor = editor::Editor::default();
     // Return so that the views are dropped before the host and its profile directory.
     events.run_return(|event, _, flow| {
@@ -315,6 +315,46 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
+            // A page that closes itself goes the same way as a tab that the person closes.
+            #[cfg(feature = "project-preview")]
+            Event::UserEvent(Action::Engine(web_engine::Event::Close(view))) => {
+                Action::Reader(readers::Command::Tab("close-tab", view.0))
+            }
+            #[cfg(feature = "project-preview")]
+            Event::UserEvent(Action::Engine(web_engine::Event::Question { view, id, site, ask })) => {
+                use web_engine::{Permission, Question};
+                let (kind, text, preset) = match ask {
+                    Question::Alert(text) => ("alert", text, String::new()),
+                    Question::Confirm(text) => ("confirm", text, String::new()),
+                    Question::Prompt { message, default } => ("prompt", message, default),
+                    Question::LeavePage => ("leave", String::new(), String::new()),
+                    Question::Password { realm } => ("password", realm, String::new()),
+                    Question::Permission(Permission::Location) => ("location", String::new(), String::new()),
+                    Question::Permission(Permission::Notifications) => ("notifications", String::new(), String::new()),
+                    // Camera and microphone stay off, and each engine has its own way to choose files.
+                    Question::Permission(_) | Question::Files { .. } => {
+                        if let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == view.0) {
+                            if let Some(project) = &tab.project { project.answer(id, web_engine::Answer::No); }
+                        }
+                        return;
+                    }
+                };
+                let asked = serde_json::json!({"tab":view.0.to_string(),"id":id.to_string(),"site":site,"kind":kind,"text":text,"preset":preset});
+                // The page stays in view, and the person can answer at once.
+                let _ = toolbar.focus();
+                let _ = toolbar.evaluate_script(&format!("window.askPage?.({asked})"));
+                return;
+            }
+            #[cfg(feature = "project-preview")]
+            Event::UserEvent(Action::Answer(id, question, answer)) => {
+                if let Some(project) = tabs.readers.slots.iter().find(|t| t.id == id).and_then(|t| t.project.as_ref()) {
+                    project.answer(question, answer);
+                    if tabs.selected == Some(Page::Web) && tabs.readers.active().id == id {
+                        project.focus_content();
+                    }
+                }
+                return;
+            }
             #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::PageChanged(id)) => {
                 let Some(t) = tabs.readers.slots.iter().find(|t| t.id == id) else {
@@ -322,16 +362,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 };
                 let Some(project) = &t.project else { return };
                 let status = project.status();
-                let redirected = project.take_origin_change() && project.live();
-                let visible = !t.private || (tabs.in_reader() && tabs.readers.active().id == id);
-                if project.changed(&status) && !t.private && !status.failed {
+                let title = Some(status.title.as_str()).filter(|title| !title.trim().is_empty());
+                let visible = project.live() && (!t.private || (tabs.in_reader() && tabs.readers.active().id == id));
+                if project.changed(&status) && !t.private && status.failure.is_none() {
                     if let Some(url) = &status.url {
                         library.visit(url);
                     }
                 }
                 if editor.source.is_some()
                     && id == tabs.readers.active().id
-                    && (status.failed || status.loading || status.url != editor.source)
+                    && (status.failure.is_some() || status.loading || status.url != editor.source)
                 {
                     project.finish_site_selection(0, None, proxy.clone());
                     editor.reset(&toolbar);
@@ -344,14 +384,14 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || tabs.library_open
                     || tabs.resources
                 {
-                    if redirected && visible {
+                    if visible {
                         let origin = status.url.as_ref().map(|url| url.origin().ascii_serialization());
-                        let update = serde_json::json!({"id":id.to_string(),"origin":origin});
-                        let _ = toolbar.evaluate_script(&format!("window.updateOrigin?.({update})"));
+                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing});
+                        let _ = toolbar.evaluate_script(&format!("window.updateTab?.({update})"));
                     }
                     return;
                 }
-                let update = serde_json::json!({"id":id.to_string(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
+                let update = serde_json::json!({"id":id.to_string(),"title":title,"audible":status.playing,"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
                 let _ = toolbar.evaluate_script(&format!("window.updatePage?.({update})"));
                 return;
             }
@@ -482,6 +522,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             action
         };
         #[cfg(feature = "project-preview")]
+        if let Action::Reader(readers::Command::Tab("close-tab", id)) = &action {
+            let tab = tabs.readers.slots.iter().find(|t| t.id == *id);
+            if tab.and_then(|t| t.project.as_ref()).is_some_and(project::Project::close) {
+                return;
+            }
+        }
+        #[cfg(feature = "project-preview")]
         if matches!(&action, Action::Navigate(Request::Link(..))) && editor.target.is_some() {
             return;
         }
@@ -489,6 +536,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             return;
         }
         let mut failed = false;
+        let mut to_page = false;
         let mut library_notice = None;
         let resource_update = matches!(action, Action::ResourceTick | Action::Memory(_));
         let ready = matches!(action, Action::Ready);
@@ -529,6 +577,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         match action {
             Action::ResourceTick => {}
             Action::Memory(value) => tabs.accept_memory(value),
+            #[cfg(feature = "project-preview")]
+            Action::Engine(web_engine::Event::Popup { opener, view, background, .. }) => {
+                nav.cancel();
+                if !tabs.adopt(opener.0, view.0, background) {
+                    return;
+                }
+                to_page = !background;
+            }
+            #[cfg(feature = "project-preview")]
+            Action::Engine(_) | Action::Answer(..) => return,
             #[cfg(feature = "project-preview")]
             Action::DownloadChanged(_)
             | Action::Transfer(..)
@@ -593,7 +651,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 // put focus in the right place, including inside an editor.
                 #[cfg(target_os = "linux")]
                 if !pane_click && tabs.readers.active().id != previous {
-                    let _ = toolbar.focus();
+                    to_page = tabs.selected == Some(Page::Web) && tabs.readers.active().project.is_some();
+                    if !to_page {
+                        let _ = toolbar.focus();
+                    }
                 }
                 if forget {
                     session_store.forget();
@@ -731,7 +792,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
         }
         let remembers = !tabs.private();
-        nav.open_next(&mut tabs, &host, &proxy, |url| remembers && site_prefs.is_always_external(url));
+        let opened = nav.open_next(&mut tabs, &host, &proxy, |url| remembers && site_prefs.is_always_external(url));
+        let restore_focus = restore_focus || opened || to_page;
         // The saved choice for a site holds however its review began.
         if let Some(url) = nav.pending_url() {
             let external = !tabs.private() && site_prefs.is_always_external(url);

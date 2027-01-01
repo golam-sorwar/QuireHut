@@ -86,14 +86,6 @@ pub enum SessionMode {
     PublicBrowse,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-pub enum IsolationMode {
-    Ephemeral,
-    #[cfg(test)]
-    IsolatedPersistent([u8; 16]),
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 pub struct BackendCapabilities {
@@ -175,8 +167,12 @@ pub struct SessionSpec {
     pub tab_id: u64,
     pub url: Url,
     pub mode: SessionMode,
-    #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-    pub isolation: IsolationMode,
+    /// The profile of a website. A local project has none, because it keeps nothing.
+    #[cfg(feature = "project-preview")]
+    pub profile: Option<std::rc::Rc<super::profiles::Session>>,
+    /// Where kept profiles have their engine data.
+    #[cfg(feature = "project-preview")]
+    pub data: std::path::PathBuf,
 }
 
 fn valid_local_project_path(path: &str) -> bool {
@@ -213,11 +209,9 @@ impl SessionSpec {
                 "Session URL must not contain embedded credentials.".into(),
             ));
         }
-        #[cfg(test)]
-        if let IsolationMode::IsolatedPersistent(id) = self.isolation {
-            if id == [0; 16] {
-                return Err(BackendError("Persistent profile id must be non-zero.".into()));
-            }
+        #[cfg(feature = "project-preview")]
+        if self.profile.is_some() != (self.mode == SessionMode::PublicBrowse) {
+            return Err(BackendError("Only a website belongs to a profile.".into()));
         }
         match self.mode {
             SessionMode::LocalProject => {
@@ -249,6 +243,9 @@ pub trait NativeSessionBackend {
         spec: SessionSpec,
         proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError>;
+    /// Takes over a view that the engine made for a pop-up, while it still waits.
+    #[cfg(feature = "project-preview")]
+    fn adopt(&self, view: u64) -> Option<Box<dyn NativeSession>>;
 }
 
 /// UI-thread-bound (`!Send`, `?Sync`) isolated native browsing session.
@@ -279,13 +276,17 @@ pub trait NativeSession {
     #[cfg(feature = "project-preview")]
     fn find(&self, command: &str);
     #[cfg(feature = "project-preview")]
-    fn take_origin_change(&self) -> bool;
-    #[cfg(feature = "project-preview")]
     fn changed(&self) -> bool;
     #[cfg(feature = "project-preview")]
     fn focus_content(&self);
     #[cfg(feature = "project-preview")]
     fn link_revision_current(&self, revision: u64) -> bool;
+    /// Asks the page whether its tab may close. It then closes by `Event::Close`. False when the tab can go at once.
+    #[cfg(feature = "project-preview")]
+    fn close(&self) -> bool;
+    /// Answers a question of the page. Nothing happens when the page no longer waits for it.
+    #[cfg(feature = "project-preview")]
+    fn answer(&self, question: u64, answer: web_engine::Answer);
     #[cfg(feature = "project-preview")]
     fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>);
     #[cfg(feature = "project-preview")]
@@ -355,6 +356,12 @@ mod tests {
         assert!(webview2_version_supported("65535.65535.65535.65535"));
     }
 
+    #[cfg(feature = "project-preview")]
+    fn profile(mode: SessionMode) -> Option<std::rc::Rc<crate::browser::profiles::Session>> {
+        (mode == SessionMode::PublicBrowse)
+            .then(|| crate::browser::profiles::Profiles::new(None).enter_private().unwrap())
+    }
+
     #[test]
     fn session_spec_validate_enforces_mode_and_url_invariants() {
         let valid_local = SessionSpec {
@@ -362,8 +369,10 @@ mod tests {
             tab_id: 1,
             url: Url::parse("http://localhost:3000/app").unwrap(),
             mode: SessionMode::LocalProject,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::Ephemeral,
+            #[cfg(feature = "project-preview")]
+            profile: None,
+            #[cfg(feature = "project-preview")]
+            data: Default::default(),
         };
         assert!(valid_local.validate().is_ok());
 
@@ -372,8 +381,10 @@ mod tests {
             tab_id: 2,
             url: Url::parse("https://example.org/docs").unwrap(),
             mode: SessionMode::PublicBrowse,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::Ephemeral,
+            #[cfg(feature = "project-preview")]
+            profile: profile(SessionMode::PublicBrowse),
+            #[cfg(feature = "project-preview")]
+            data: Default::default(),
         };
         assert!(valid_public.validate().is_ok());
 
@@ -387,6 +398,19 @@ mod tests {
         assert!(SessionSpec {
             mode: SessionMode::PublicBrowse,
             ..valid_local
+        }
+        .validate()
+        .is_err());
+
+        // A website without a profile would have no guard of its own.
+        #[cfg(feature = "project-preview")]
+        assert!(SessionSpec {
+            #[cfg(target_os = "linux")]
+            tab_id: 5,
+            url: Url::parse("https://example.org/docs").unwrap(),
+            mode: SessionMode::PublicBrowse,
+            profile: None,
+            data: Default::default(),
         }
         .validate()
         .is_err());
@@ -406,22 +430,13 @@ mod tests {
                 tab_id: 3,
                 url: Url::parse(bad.0).unwrap(),
                 mode: bad.1,
-                #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-                isolation: IsolationMode::Ephemeral,
+                #[cfg(feature = "project-preview")]
+                profile: profile(bad.1),
+                #[cfg(feature = "project-preview")]
+                data: Default::default(),
             };
             assert!(spec.validate().is_err(), "expected validation failure for {}", bad.0);
         }
-
-        // Zero persistent profile id is rejected
-        let zero_profile = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
-            tab_id: 4,
-            url: Url::parse("https://example.org/").unwrap(),
-            mode: SessionMode::PublicBrowse,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::IsolatedPersistent([0; 16]),
-        };
-        assert!(zero_profile.validate().is_err());
     }
 
     #[test]
@@ -436,8 +451,10 @@ mod tests {
             tab_id: 1,
             url,
             mode: SessionMode::PublicBrowse,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::Ephemeral,
+            #[cfg(feature = "project-preview")]
+            profile: profile(SessionMode::PublicBrowse),
+            #[cfg(feature = "project-preview")]
+            data: Default::default(),
         };
         let err = stub::StubBackend.refuse_open(&valid).err().unwrap();
         assert!(err.to_string().contains("unavailable"));
@@ -447,8 +464,10 @@ mod tests {
             tab_id: 2,
             url: Url::parse("http://localhost:3000/").unwrap(),
             mode: SessionMode::PublicBrowse,
-            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
-            isolation: IsolationMode::Ephemeral,
+            #[cfg(feature = "project-preview")]
+            profile: profile(SessionMode::PublicBrowse),
+            #[cfg(feature = "project-preview")]
+            data: Default::default(),
         };
         let invalid_err = stub::StubBackend.refuse_open(&invalid).err().unwrap();
         assert!(invalid_err.to_string().contains("not a permitted"));

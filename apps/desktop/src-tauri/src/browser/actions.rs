@@ -17,6 +17,12 @@ fn parse_chrome_height(s: &str) -> Option<u32> {
 }
 
 pub(super) enum Action {
+    /// What a website view tells the Browser.
+    #[cfg(feature = "project-preview")]
+    Engine(web_engine::Event),
+    /// The answer of the person to a question of a page: the tab, the question and the answer.
+    #[cfg(feature = "project-preview")]
+    Answer(u64, u64, web_engine::Answer),
     #[cfg(feature = "project-preview")]
     PageChanged(u64),
     #[cfg(feature = "project-preview")]
@@ -78,7 +84,29 @@ pub(super) enum Action {
     Exit,
 }
 
+#[cfg(feature = "project-preview")]
+fn answer(s: &str) -> Option<Action> {
+    use web_engine::Answer;
+    let mut parts = s.splitn(4, ':');
+    let (tab, question) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let answer = match (parts.next()?, parts.next()) {
+        ("no", None) => Answer::No,
+        ("yes", None) => Answer::Yes,
+        ("text", Some(text)) => Answer::Text(text.into()),
+        ("password", Some(pair)) => {
+            let (user, password) = serde_json::from_str(pair).ok()?;
+            Answer::Password { user, password }
+        }
+        _ => return None,
+    };
+    Some(Action::Answer(tab, question, answer))
+}
+
 pub(super) fn command(s: &str) -> Option<Action> {
+    #[cfg(feature = "project-preview")]
+    if let Some(reply) = s.strip_prefix("answer:") {
+        return answer(reply);
+    }
     #[cfg(feature = "project-preview")]
     if let Some((op @ ("cancel-download" | "dismiss-download"), id)) = s.split_once(':') {
         return Some(Action::Transfer(id.parse().ok()?, op == "cancel-download"));

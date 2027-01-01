@@ -1,15 +1,15 @@
-//! One user-approved, main-frame HTTPS attachment per live tab. The page
-//! never chooses a path. WebKit writes to private staging after Save.
+//! One download at a time for each tab. The person always chooses the place, never the page. WebKit writes to a
+//! private folder beside it, and the file gets its name when it is complete.
 use super::{
     backend::public_destination,
-    download_file::{can_record_source, suggested, Numbering, Staging},
-    reader, Action,
+    download_file::{suggested, Numbering, Staging},
+    Action,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
     io::{self, ErrorKind},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -19,11 +19,12 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use webkit2gtk::{
-    Download, DownloadExt, NavigationAction, NavigationType, PolicyDecisionExt, ResponsePolicyDecision,
-    ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt, WebContext, WebContextExt, WebView,
+    Download, DownloadExt, PolicyDecisionExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt,
+    WebContext, WebContextExt, WebView, WebViewExt,
 };
 
 const WRITE_ERROR: &str = "Could not save this file. Choose a new name in a writable local folder.";
+const ONE: &str = "This tab saves one file at a time. Start the next one when this one is done.";
 const INCOMPLETE: &str = "The download was interrupted or could not be verified. No copy was saved.";
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
@@ -56,60 +57,22 @@ struct Work {
     last: Instant,
 }
 
-struct Grant {
-    url: Url,
-    clicked: Instant,
-}
-impl Grant {
-    fn direct_link(
-        uri: &str,
-        method: Option<&str>,
-        kind: NavigationType,
-        gesture: bool,
-        redirect: bool,
-    ) -> Option<Self> {
-        if kind != NavigationType::LinkClicked || !gesture || redirect || method != Some("GET") {
-            return None;
-        }
-        Some(Self {
-            url: download_url(uri)?,
-            clicked: Instant::now(),
-        })
-    }
-
-    fn matches(&self, url: &Url) -> bool {
-        self.clicked.elapsed() < Duration::from_secs(30) && &self.url == url && reader::allowed(url)
-    }
-}
-
 pub(super) struct Downloads {
     tab: u64,
     events: EventLoopProxy<Action>,
-    click: RefCell<Option<Grant>>,
-    allowed: RefCell<Option<Grant>>,
     work: RefCell<Option<Work>>,
     pending: Cell<bool>,
 }
 
-fn public_get(request: &webkit2gtk::URIRequest) -> Option<Url> {
-    if request.http_method().as_deref() != Some("GET") {
-        return None;
-    }
-    download_url(&request.uri()?)
-}
-
-fn download_url(uri: &str) -> Option<Url> {
-    if uri.len() > 4096 {
-        return None;
-    }
-    let mut url = Url::parse(uri).ok()?;
-    if !can_record_source(&url) {
-        return None;
-    }
-    // Check callbacks before removing the fragment, then check the exact
-    // network destination. An attachment click cannot approve a search.
-    url.set_fragment(None);
-    public_destination(&url).then_some(url)
+/// The site that a file comes from. A page can also make a file itself, which then belongs to the site of the page.
+fn source(uri: &str, page: &str) -> Option<String> {
+    let url = Url::parse(uri).ok()?;
+    let site = if matches!(url.scheme(), "blob" | "data") {
+        Url::parse(page).ok()?
+    } else {
+        url
+    };
+    public_destination(&site).then(|| site.origin().ascii_serialization())
 }
 
 fn attachment(value: &str) -> bool {
@@ -119,80 +82,53 @@ fn attachment(value: &str) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
 }
 
+thread_local! {
+    static OWNERS: RefCell<Vec<(gtk::glib::WeakRef<WebView>, Weak<Downloads>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A download without a view that wants it ends here, before the engine could choose a place for it.
+pub(super) fn watch(context: &WebContext) {
+    context.connect_download_started(|_, download| {
+        let owner = download.web_view().and_then(|page| {
+            OWNERS.with_borrow(|all| {
+                let (_, owner) = all.iter().find(|(view, _)| view.upgrade().as_ref() == Some(&page))?;
+                Some((page, owner.upgrade()?))
+            })
+        });
+        if !owner.is_some_and(|(page, owner)| owner.start(&page, download)) {
+            download.cancel();
+        }
+    });
+}
+
 impl Downloads {
-    pub fn install(context: &WebContext, view: &WebView, tab: u64, events: EventLoopProxy<Action>) -> Rc<Self> {
+    pub fn install(view: &WebView, tab: u64, events: EventLoopProxy<Action>) -> Rc<Self> {
         let state = Rc::new(Self {
             tab,
             events,
-            click: RefCell::default(),
-            allowed: RefCell::default(),
             work: RefCell::default(),
             pending: Cell::default(),
         });
-        let weak = Rc::downgrade(&state);
-        let source = view.downgrade();
-        context.connect_download_started(move |_, download| {
-            if let (Some(owner), Some(page)) = (weak.upgrade(), source.upgrade()) {
-                if owner.start(&page, download) {
-                    return;
-                }
-            }
-            download.cancel();
+        OWNERS.with_borrow_mut(|all| {
+            all.retain(|(view, _)| view.upgrade().is_some());
+            all.push((view.downgrade(), Rc::downgrade(&state)));
         });
         state
     }
 
-    pub fn navigation(&self, page: &WebView, action: &mut NavigationAction, uri: &str, method: Option<&str>) -> bool {
-        self.click.take();
-        self.allowed.take();
-        if !page.is_drawable() || self.busy() {
-            return false;
-        }
-        let Some(grant) = Grant::direct_link(
-            uri,
-            method,
-            action.navigation_type(),
-            action.is_user_gesture(),
-            action.is_redirect(),
-        ) else {
-            return false;
-        };
-        self.click.replace(Some(grant));
-        true
-    }
-
-    /// Consume a response only for an explicit attachment. Ordinary content
-    /// still goes through the native view's navigation and MIME checks.
-    pub fn response(&self, page: &WebView, policy: &ResponsePolicyDecision) -> bool {
-        // The first top-level response spends the click even if it renders
-        // inline. A frame cannot claim or consume the top-level response.
-        let link = if policy.is_main_frame_main_resource() {
-            self.click.take()
-        } else {
-            None
-        };
+    /// Turns an answer that is meant to be kept, or that the engine cannot show, into a download.
+    pub fn response(&self, policy: &ResponsePolicyDecision) -> bool {
         let Some(response) = policy.response() else {
             return false;
         };
-        let Some(headers) = response.http_headers() else {
-            return false;
-        };
-        if !headers.one("Content-Disposition").is_some_and(|v| attachment(&v)) {
+        let named = response
+            .http_headers()
+            .and_then(|headers| headers.one("Content-Disposition"))
+            .is_some_and(|value| attachment(&value));
+        if !named && (policy.is_mime_type_supported() || !policy.is_main_frame_main_resource()) {
             return false;
         }
-        let url = policy.request().as_ref().and_then(public_get);
-        let accepted = page.is_drawable()
-            && !self.busy()
-            && response.status_code() == 200
-            && headers.one("Content-Range").is_none()
-            && headers
-                .one("Content-Encoding")
-                .is_none_or(|v| v.eq_ignore_ascii_case("identity"))
-            && link.as_ref().zip(url.as_ref()).is_some_and(|(grant, url)| {
-                grant.matches(url) && response.uri().and_then(|s| download_url(&s)).as_ref() == Some(url)
-            });
-        if accepted {
-            self.allowed.replace(link);
+        if (200..300).contains(&response.status_code()) {
             policy.download();
         } else {
             policy.ignore();
@@ -201,20 +137,24 @@ impl Downloads {
     }
 
     fn start(self: &Rc<Self>, page: &WebView, download: &Download) -> bool {
-        let Some(grant) = self.allowed.take() else { return false };
-        let Some(url) = download.request().as_ref().and_then(public_get) else {
+        if !page.is_drawable() {
             return false;
-        };
-        if !grant.matches(&url) || !page.is_drawable() || self.busy() || download.web_view().as_ref() != Some(page) {
+        }
+        if self.busy() {
+            if let Some(work) = self.work.borrow_mut().as_mut() {
+                work.status.message = ONE;
+            }
+            self.notify();
             return false;
         }
         let weak = Rc::downgrade(self);
-        let source = page.downgrade();
+        let view = page.downgrade();
+        // Nothing is written before the person has chosen a place, whatever started the download.
         download.connect_decide_destination(move |item, raw| {
             let selected = weak
                 .upgrade()
-                .zip(source.upgrade())
-                .is_some_and(|(owner, page)| owner.choose(&page, item, raw, &url));
+                .zip(view.upgrade())
+                .is_some_and(|(owner, page)| owner.choose(&page, item, raw));
             if !selected {
                 item.cancel();
             }
@@ -224,7 +164,7 @@ impl Downloads {
         true
     }
 
-    fn choose(self: &Rc<Self>, page: &WebView, download: &Download, raw: &str, url: &Url) -> bool {
+    fn choose(self: &Rc<Self>, page: &WebView, download: &Download, raw: &str) -> bool {
         if !page.is_drawable() || self.busy() {
             return false;
         }
@@ -234,18 +174,18 @@ impl Downloads {
         let Some(response) = download.response() else {
             return false;
         };
-        if response.uri().and_then(|s| download_url(&s)).as_ref() != Some(url) {
+        let (uri, shown) = (response.uri().unwrap_or_default(), page.uri().unwrap_or_default());
+        let Some(origin) = source(&uri, &shown) else {
             return false;
-        }
-        let total = match response.http_headers().and_then(|h| h.one("Content-Length")) {
-            Some(value) => match value.parse::<u64>() {
-                Ok(n) => Some(n),
-                Err(_) => return false,
-            },
-            None => None,
         };
+        // The length of a compressed answer is not the length of the file.
+        let total = response.http_headers().and_then(|headers| {
+            let plain = headers
+                .one("Content-Encoding")
+                .is_none_or(|v| v.eq_ignore_ascii_case("identity"));
+            headers.one("Content-Length").filter(|_| plain)?.parse().ok()
+        });
         let name = suggested(raw);
-        let origin = url.origin().ascii_serialization();
         let title = format!("Save a copy from {origin}");
         let chooser = gtk::FileChooserNative::new(
             Some(&title),
@@ -456,8 +396,6 @@ impl Downloads {
         }
     }
     pub fn hide(&self) {
-        self.click.take();
-        self.allowed.take();
         if self.work.borrow().as_ref().is_some_and(|w| w.dialog.is_some()) {
             self.cancel();
         }
@@ -480,51 +418,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_download_needs_a_recordable_origin_before_the_fragment_is_removed() {
-        for input in [
-            "https://123456.example.org/report.pdf",
-            "https://example.org/report#id_token=sample",
-            "https://example.org/report#%73tate=sample",
-            "https://example.org/report?ticket=sample#page=4",
-            "https://www.google.com/search?q=backup+codes#page=4",
-            "https://example.org/report?%73tate=sample",
-            "https://example.org/%63allback/report",
+    fn a_download_comes_from_a_public_site_or_from_the_page_itself() {
+        let page = "https://example.org/editor?state=sample";
+        for (uri, site) in [
+            (
+                "https://files.example.org/report?ticket=sample#page=4",
+                "https://files.example.org",
+            ),
+            ("https://accounts.example.org/export", "https://accounts.example.org"),
+            ("blob:https://example.org/0b1c", "https://example.org"),
+            ("data:text/plain,notes", "https://example.org"),
         ] {
-            assert!(download_url(input).is_none(), "{input}");
+            assert_eq!(source(uri, page).as_deref(), Some(site), "{uri}");
         }
-        let ordinary = "https://files.example.org/files/report.pdf?part=2";
-        assert_eq!(download_url(&format!("{ordinary}#page=4")).unwrap().as_str(), ordinary);
+        for uri in [
+            "https://127.0.0.1/x",
+            "https://printer/x",
+            "http://example.org/x",
+            "file:///etc/passwd",
+        ] {
+            assert!(source(uri, page).is_none(), "{uri}");
+        }
+        assert!(source("blob:null/0b1c", "file:///tmp/page").is_none());
     }
 
     #[test]
-    fn only_a_direct_link_can_request_an_attachment_with_a_fragment() {
-        let uri = "https://files.example.org/report.pdf?part=2#page=4";
-        let link = NavigationType::LinkClicked;
-        let grant = Grant::direct_link(uri, Some("GET"), link, true, false).unwrap();
-        assert!(grant.matches(&Url::parse("https://files.example.org/report.pdf?part=2").unwrap()));
-        assert!(Grant::direct_link(uri, Some("GET"), link, true, true).is_none());
-        assert!(Grant::direct_link(uri, Some("GET"), link, false, false).is_none());
-        assert!(Grant::direct_link(uri, Some("POST"), link, true, false).is_none());
-        assert!(Grant::direct_link(uri, Some("GET"), NavigationType::Reload, true, false).is_none());
-    }
-
-    #[test]
-    fn a_grant_binds_the_exact_live_https_request() {
-        let url = Url::parse("https://example.org/doc?id=1").unwrap();
-        let mut grant = Grant {
-            url: url.clone(),
-            clicked: Instant::now(),
-        };
-        assert!(grant.matches(&url));
-        for other in [
-            "https://example.org/doc?id=2",
-            "https://other.example.org/doc?id=1",
-            "http://localhost:8000/",
-        ] {
-            assert!(!grant.matches(&Url::parse(other).unwrap()));
-        }
-        grant.clicked -= Duration::from_secs(31);
-        assert!(!grant.matches(&url));
+    fn only_an_attachment_is_saved_instead_of_shown() {
         assert!(attachment(" ATTACHMENT ; filename=x"));
         assert!(!attachment("inline; filename=attachment"));
         assert!(!attachment("attachmentX"));

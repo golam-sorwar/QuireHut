@@ -1,23 +1,43 @@
 //! Only the engine's beforeunload request may interrupt navigation. Never
 //! display site-supplied dialog text or run a nested GTK event loop.
 use gtk::{prelude::*, ResponseType};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use webkit2gtk::{ScriptDialog, ScriptDialogType, WebView, WebViewExt};
 
-#[derive(Default)]
 pub(super) struct Guard {
+    /// The page was asked whether its tab may close, and has not answered yet.
+    pub closing: Cell<bool>,
     pending: RefCell<Option<(gtk::MessageDialog, ScriptDialog)>>,
+    /// Closes the tab after Leave. WebKit forgets to when it was asked twice, as for a hidden tab.
+    left: Box<dyn Fn()>,
 }
 
 impl Guard {
-    pub fn install(view: &WebView) -> Rc<Self> {
-        let guard = Rc::new(Self::default());
+    /// `ask` gets every other dialog. `front` brings the tab forward when a hidden page has unsaved changes.
+    pub fn install(
+        view: &WebView,
+        ask: impl Fn(&WebView, &ScriptDialog) + 'static,
+        front: impl Fn() + 'static,
+        left: impl Fn() + 'static,
+    ) -> Rc<Self> {
+        let guard = Rc::new(Self {
+            closing: Cell::default(),
+            pending: RefCell::default(),
+            left: Box::new(left),
+        });
         let owner = guard.clone();
         view.connect_script_dialog(move |view, request| {
-            if request.dialog_type() == ScriptDialogType::BeforeUnloadConfirm && view.is_drawable() {
+            if request.dialog_type() != ScriptDialogType::BeforeUnloadConfirm {
+                ask(view, request);
+            } else if view.is_drawable() {
                 owner.ask(view, request);
+            } else if owner.closing.replace(false) {
+                front();
             }
-            // Leave ordinary alerts, prompts and confirmations suppressed.
+            // A dialog that nobody kept is answered with No. Closing it in here would crash WebKit.
             true
         });
         let owner = guard.clone();
@@ -78,6 +98,7 @@ impl Guard {
             .borrow_mut()
             .take_if(|(dialog, _)| source.is_none_or(|s| s == dialog));
         let Some((dialog, request)) = pending else { return };
+        let closing = self.closing.replace(false);
         // Retire the request before any operation that can re-enter GTK.
         if dialog.is_visible() {
             dialog.hide();
@@ -87,5 +108,8 @@ impl Guard {
             request.confirm_set_confirmed(true);
         }
         request.close();
+        if leave && closing {
+            (self.left)();
+        }
     }
 }
