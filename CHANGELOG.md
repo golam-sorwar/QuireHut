@@ -2,6 +2,7 @@
 
 ## 1.7.0 · Websites in Browser, as a Preview
 
+- When you save one letter per person on the same drive, an interruption no longer leaves an unfinished copy in the folder.
 - Open websites as they are in Browser, on Linux and on a Mac with macOS 14 or later. It is a Preview and starts off. Turn it on in **Settings → Manage Features**. On Windows and older Macs, Browser opens websites in your default browser.
 - Press Enter and the page opens. Before, each address and each link had to be confirmed first. Words that look like a password still ask before they go to a search engine.
 - Keep sign-ins in profiles, add more of them and erase one at a time. Private tabs share one session that ends with the last of them.

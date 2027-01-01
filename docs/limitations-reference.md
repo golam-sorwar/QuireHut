@@ -4,6 +4,8 @@ The [everyday page](limitations.md) says the same in plain words. These notes fo
 
 ## Reviewed copies
 
+When saving one letter per person, QuireHut checks each copy in its private workspace before moving it into the folder. If a move cannot cross to another drive, it checks a second copy on that drive. A sudden stop can leave a temporary file there. Continuing the batch never removes unknown files.
+
 Letters rebuild the supported design in a fresh package. The writer keeps the paper size, referenced text styles, simple headers and footers, page fields and supported pictures. A picture beside the words is kept when it is set to the left, middle or right of the margins, and beside its paragraph or at the top or bottom. It excludes cropped pictures, pictures at other places, hidden paragraphs, document properties, review marks, tables, links and notes. Substitute text takes the style of the opening brace. Complex sections and themes can differ. Labels use a separate plain layout. `crates/convert/src/words/letters/same.rs` compares a letter that is already in the folder or ZIP with the one the row gives now: the words and field codes of the text, headers and footers of a DOCX, or the words of all pages of a PDF. Looks and pictures are not compared. A file that differs or can’t be read stays and is reported as a conflict. So does a PDF letter with characters that no font has.
 
 Word comment insertion supports conventional comments with unambiguous relationships and anchors. The writer leaves existing comments read-only and refuses new comments in threaded or unfamiliar structures. Offline spelling uses a short English correction list. The text import reads UTF-8 sections and refuses characters it cannot retain.

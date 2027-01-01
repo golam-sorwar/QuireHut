@@ -8,7 +8,6 @@ use crate::{
 };
 use ff_core::{
     protocol::{Answer, Ask, Input},
-    recipe::Conflict,
     FfError, JobInput, OpenedFile, Result,
 };
 use ff_export::{Identity, Outcome};
@@ -294,7 +293,7 @@ impl Broker {
                 return Ok(json!({"state": found["state"], "problem": found["problem"]}));
             }
             keep_original(&target, &guards)?;
-            match ff_export::publish(&staged, &folder, &name, Conflict::Skip, &guards)? {
+            match ff_export::publish::from_workspace(&staged, &folder, &name, &guards)? {
                 Outcome::Saved(_) => Ok(json!({"state": "saved", "warnings": answer["warnings"]})),
                 Outcome::Skipped => Err(raced()),
             }
