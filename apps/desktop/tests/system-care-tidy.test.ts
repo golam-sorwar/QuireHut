@@ -111,11 +111,37 @@ it('discards a late preview and never exposes it to the next tab', async () => {
   mocks.call.mockReturnValueOnce(new Promise((r) => (resolve = r))).mockResolvedValue(null);
   const w = mount(TidyDownloads, { props: { context } });
   await click(w, 'Choose files in Downloads');
-  await w.setProps({ context: { ...context, visible: false } });
+  await w.setProps({ context: { ...context, tabId: 'another' } });
   resolve(reading);
   await flushPromises();
   expect(w.text()).not.toContain('Z.pdf');
   expect(mocks.call).toHaveBeenLastCalledWith('careTidyDismiss', { plan: 'issued' });
+  w.unmount();
+});
+
+it('keeps the preview, the selection, the open question and the receipt while another tab is in front', async () => {
+  const hidden = { context: { ...context, visible: false } };
+  let finish!: (reply: unknown) => void;
+  const later = () => new Promise((resolve) => (finish = resolve));
+  mocks.call.mockImplementation(later);
+  const w = mount(TidyDownloads, { props: { context } });
+  await click(w, 'Choose files in Downloads');
+  await w.setProps(hidden);
+  finish(reading);
+  await flushPromises();
+  await w.setProps({ context });
+  await w.get('input[aria-label="Move Z.pdf"]').setValue(true);
+  await click(w, 'Review selection');
+  await w.setProps(hidden);
+  await w.setProps({ context });
+  await click(w, 'Move 1 file');
+  await w.setProps(hidden);
+  finish(moved);
+  await flushPromises();
+  await w.setProps({ context });
+  expect(w.text()).toContain('Results in Downloads');
+  expect(w.text()).toContain('Review undo');
+  expect(mocks.call.mock.calls.map(([name]) => name)).toEqual(['careTidyPreview', 'careTidyApply']);
   w.unmount();
 });
 
@@ -168,7 +194,7 @@ it('rechecks the destination, preserves originals and will not resubmit if refre
   w.unmount();
 });
 
-it('blocks copying to a full destination and forgets the selected folder on hide', async () => {
+it('blocks copying to a full destination and keeps the choice behind another tab', async () => {
   mocks.call
     .mockResolvedValueOnce(from)
     .mockResolvedValueOnce(to)
@@ -179,7 +205,8 @@ it('blocks copying to a full destination and forgets the selected folder on hide
   expect(w.text()).toContain('needs more space');
   expect(w.get('button.primary').attributes('disabled')).toBeDefined();
   await w.setProps({ context: { ...context, visible: false } });
-  expect(w.text()).not.toContain('Chosen');
+  await w.setProps({ context });
+  expect(w.text()).toContain('needs more space');
   expect(mocks.call).toHaveBeenCalledTimes(3);
   w.unmount();
 });
@@ -199,6 +226,9 @@ it('compares local video frames in sync and releases handles without keeping a f
   await w.get('input[type="range"]').setValue('3');
   expect(w.findAll('.still img').map((i) => i.attributes('src'))).toEqual([frames[3], frames[3]]);
   await w.setProps({ context: { ...context, visible: false } });
+  await w.setProps({ context });
+  // The sizes stay. The pictures do not, in case someone else looks next.
+  expect(w.text()).toContain('2.4 KB smaller');
   expect(w.findAll('.still img')).toHaveLength(0);
   w.unmount();
 });

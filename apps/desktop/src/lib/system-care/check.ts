@@ -264,6 +264,8 @@ export function verdict(cards: Card[]) {
         : 'All good';
   return { title, partial, importantGap, count };
 }
+/** Answers of the broker that say that an item was left as it was. */
+const unchanged = new Set(['conflict', 'skipped', 'stopped', 'untrashed', 'in-use', 'ask']);
 export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded' | 'trashed') {
   const done: CareItem[] = [];
   const skipped: CareItem[] = [];
@@ -272,7 +274,7 @@ export function summarise(result: CareResult, items: CareItem[], expected: 'move
     const row = result.outcomes[i];
     if (!row || row.id !== item.id || row.name !== item.name || row.bytes !== item.bytes) failed.push(item);
     else if (row.status === expected) done.push(item);
-    else if (['conflict', 'skipped', 'untrashed', 'in-use', 'ask'].includes(row.status)) skipped.push(item);
+    else if (unchanged.has(row.status)) skipped.push(item);
     else failed.push(item);
   });
   return { done, skipped, failed };

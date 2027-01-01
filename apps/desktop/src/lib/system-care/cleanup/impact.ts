@@ -1,4 +1,6 @@
 import type { CareItem } from '@/bindings/CareItem';
+import type { PlanKind } from '../check';
+import { bytes, plural } from '@/lib/format';
 
 export function download(source: string) {
   return [
@@ -29,6 +31,83 @@ export function toolToClose(source: string) {
     'CocoaPods cache': 'CocoaPods, Xcode and other Ruby programs',
   };
   return tools[source] ?? '';
+}
+
+const names = new Intl.ListFormat('en-GB');
+/** At most three names, so a sentence stays readable. */
+export function listed(all: readonly string[]) {
+  return names.format(all.length > 4 ? [...all.slice(0, 3), `${all.length - 3} more`] : all);
+}
+/** Every name, for a sentence that the person confirms. */
+export function everyName(all: readonly string[]) {
+  return names.format(all);
+}
+
+const unnamed = 'any app that uses these files';
+/**
+ * The apps that only the person can call closed. The broker looks for package and build tools itself: it
+ * refuses or asks while one is open, and says so in its answer. Every other source needs the statement.
+ */
+export function needsStatement({ item }: { item: CareItem }) {
+  return !item.open?.length && !toolToClose(item.source) && !item.source.startsWith('Project builds');
+}
+export function appsToClose(rows: readonly { kind: PlanKind; item: CareItem }[]) {
+  const apps = new Set<string>();
+  for (const { kind, item } of rows.filter(needsStatement)) {
+    const { source } = item;
+    const named = (kind === 'cleanup' || kind === 'privacy') && source.includes(' · ') && !source.startsWith('Thumbnail');
+    apps.add(named ? source.split(' · ')[0]! : unnamed);
+  }
+  return [...apps].sort((a, b) => Number(a === unnamed) - Number(b === unnamed));
+}
+
+/** These go back to the system only through the Trash. Recovery can delete the others. */
+export const onlyTrash: readonly PlanKind[] = ['copies', 'leftovers', 'project', 'folders'];
+
+const final = ['Old installers', 'Windows temp files', 'Diagnostic reports', 'Windows crash dumps', 'Windows error reports'];
+
+/** What a move does and does not do, in the order in which a person asks. */
+export function beforeMoving(rows: readonly { kind: PlanKind; item: CareItem }[], days: number | undefined, bin: string) {
+  const size = (some: typeof rows) => bytes(some.reduce((sum, row) => sum + row.item.bytes, 0));
+  const sources = (some: typeof rows) => listed([...new Set(some.map((row) => row.item.source))]);
+  const trash = rows.filter((row) => onlyTrash.includes(row.kind));
+  const released = days ? rows.filter((row) => row.item.releases) : [];
+  const never = rows.filter(({ item }) => final.includes(item.source) || oldLogs(item.source));
+  const copies = rows.filter((row) => row.kind === 'copies');
+  const made = rows.filter((row) => !never.includes(row) && row.kind !== 'copies' && row.kind !== 'leftovers');
+  const later = !released.length
+    ? trash.length === rows.length
+      ? `Space comes back when you empty ${bin}.`
+      : 'Space comes back when you free it in Recovery.'
+    : released.length === rows.length
+      ? `QuireHut deletes the files for good after ${days} days. Until then you can undo.`
+      : `QuireHut deletes ${size(released)} for good after ${days} days. The rest waits for you.`;
+  return [
+    {
+      id: 'undo',
+      title: 'You can undo it',
+      words: `${plural(rows.length, 'item')} in Recovery, on this drive.`,
+    },
+    { id: 'space', title: 'Moving frees no space yet', words: later },
+    ...(trash.length
+      ? [
+          {
+            id: 'trash',
+            title: `Only to ${bin} later`,
+            words: `${sources(trash)} · ${size(trash)}`,
+          },
+        ]
+      : []),
+    ...(never.length
+      ? [{ id: 'never', title: 'Nothing makes these again', words: `${sources(never)}. Keep them if unsure.` }]
+      : []),
+    ...(made.length ? [{ id: 'again', title: 'Downloaded or built again', words: sources(made) }] : []),
+    {
+      id: 'stays',
+      title: 'What stays',
+      words: `${copies.length ? 'The original of each copy, your' : 'Your'} settings, sign-ins and everything you leave unticked.`,
+    },
+  ];
 }
 
 /** Says which tools to close after a move that left their caches alone. */

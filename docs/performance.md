@@ -26,6 +26,8 @@ A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on
 
 Reading a generated folder tree of 70,002 files with an optimised build took a median of 183 ms before the map read on several threads and 66 ms after. On the same Mac, the map of the whole drive went from about 23 seconds to about 7 seconds with a debug build. See the [map measurements](benchmarks.md#quirehut-computer-care-space-map-on-macos).
 
+In a [duplicate search on Linux](benchmarks.md#quirehut-computer-care-duplicate-search-on-linux) through 60,800 made-up files, the first groups appeared after 0.5 seconds instead of 5.3 to 6.2 seconds. All 400 groups could be reviewed, in six parts, instead of the first 80. Searching every part took 6.7 to 6.8 seconds.
+
 ## Desktop workspaces
 
 The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,691 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.

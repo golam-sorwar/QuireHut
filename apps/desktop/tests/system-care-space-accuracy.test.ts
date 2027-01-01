@@ -1,8 +1,9 @@
-import { computed, defineComponent, h } from 'vue';
+import { computed, defineComponent, h, reactive, ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
-import { settings } from '@/lib/store';
+import { jobs, settings } from '@/lib/store';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { CareFolder } from '@/bindings/CareFolder';
+import type { JobSnapshot } from '@/bindings/JobSnapshot';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { asRow, coverage, mapAreas, unknownLabel } from '@/lib/system-care/storage/drive';
 import { accountedTiles } from '@/lib/system-care/storage/analytics';
@@ -196,6 +197,145 @@ it('stops a deep read and ignores any late new headline', async () => {
   await flushPromises();
   expect(w.get('h2').text()).toContain('70 GB of 100 GB');
   expect(w.get('h2').text()).not.toContain('Still measuring');
+  w.unmount();
+});
+
+function tab() {
+  const visible = ref(true);
+  const review: { value?: ReturnType<typeof useCareReview> } = {};
+  const w = mount(
+    defineComponent({
+      setup() {
+        review.value = useCareReview(
+          'drive',
+          computed(() => visible.value),
+        );
+        return () => h(DriveMap, { context: { ...context, visible: visible.value }, tasks: [], active: true });
+      },
+    }),
+  );
+  const names = () => call.mock.calls.map(([name]) => name as string);
+  return { w, visible, review: review.value!, names };
+}
+
+it('finishes the map and a folder review behind another tab, and never starts one there', async () => {
+  let map!: (r: CareFolder) => void;
+  let folder!: (r: unknown) => void;
+  call.mockImplementation(async (name: string, args?: { grant?: string }) =>
+    name === 'careSpace'
+      ? new Promise((r) => (map = r))
+      : name === 'pickCareFolder'
+        ? { name: 'Chosen', grant: 'chosen', folder: true }
+        : name === 'systemCare' && args?.grant
+          ? new Promise((r) => (folder = r))
+          : name === 'systemCare'
+            ? { observedAt: 1, folder: null }
+            : null,
+  );
+  const { w, visible, review, names } = tab();
+  await flushPromises();
+  void review.chooseFolder();
+  await flushPromises();
+  visible.value = false;
+  await flushPromises();
+  expect(names()).not.toContain('cancelSystemCare');
+  map(sample());
+  folder({ observedAt: 2, folder: sample(5) });
+  await flushPromises();
+  expect(review.drive.value?.allocated).toBe(70e9);
+  expect(review.snapshot.value?.folder?.allocated).toBe(5e9);
+  expect(review.error.value).toBe('');
+  const before = names().length;
+  await review.mapDrive();
+  await review.refresh();
+  expect(names()).toHaveLength(before);
+  w.unmount();
+  expect(names().slice(before)).toEqual(['forgetCareFolder']);
+});
+
+it('lets a map wait for a job, goes on by itself behind another tab, and ends on Stop or withdrawn access', async () => {
+  call.mockImplementation(async (name: string) => (name === 'careSpace' ? new Promise(() => {}) : null));
+  const running = { job: 'export', state: 'running', items: [] } as unknown as JobSnapshot;
+  jobs.set('export', running);
+  const { w, visible, review, names } = tab();
+  const maps = () => names().filter((name) => name === 'careSpace').length;
+  const stop = () => w.findAll('button').find((b) => b.text() === 'Stop');
+  try {
+    await flushPromises();
+    expect(w.text()).toContain('Waiting for the current job to finish');
+    await stop()!.trigger('click');
+    jobs.delete('export');
+    await flushPromises();
+    expect(maps()).toBe(0);
+
+    jobs.set('export', running);
+    await flushPromises();
+    void review.mapDrive();
+    visible.value = false;
+    await flushPromises();
+    jobs.delete('export');
+    await flushPromises();
+    expect(maps()).toBe(1);
+    expect(names()).not.toContain('cancelSystemCare');
+    settings.careFolderChoice = undefined;
+    await flushPromises();
+    expect(names()).toContain('cancelSystemCare');
+  } finally {
+    jobs.delete('export');
+    w.unmount();
+  }
+});
+
+it('leaves the open place alone when a guided tab is hidden and shown again', async () => {
+  const controls = reactive({ drive: sample(), personal: true, libraries: true, mappedAt: Date.now(), mapping: false });
+  const guided = { ...context, guidedTask: 'hidden' };
+  const w = mount(DriveMap, {
+    props: { context: guided, tasks: [], active: true },
+    global: { provide: { [folderControls as symbol]: controls } },
+  });
+  const open = () => w.find('[data-testid=sc-hidden]').exists();
+  const away = () => w.setProps({ context: { ...guided, visible: false } });
+  expect(open()).toBe(true);
+  await away();
+  expect(open()).toBe(true);
+  await w.setProps({ context: guided });
+  await w.get('[data-testid=sc-hidden-back]').trigger('click');
+  await away();
+  await w.setProps({ context: guided });
+  expect(open()).toBe(false);
+  w.unmount();
+});
+
+it('keeps the chosen large files when the finished map numbers them again', async () => {
+  const drive = (names: string[]) => {
+    const reading = sample();
+    reading.rows[0]!.largest = names.map((name) => ({
+      name,
+      logical: 6e9,
+      allocated: 2e9,
+      files: 1,
+      selection: 'token-' + names.length + name,
+    }));
+    return reading;
+  };
+  const controls = reactive({ drive: drive(['A.mov', 'B.mov']), personal: true, libraries: true });
+  const w = mount(LargeFiles, {
+    props: { context, shrink: true },
+    global: { provide: { [folderControls as symbol]: controls } },
+  });
+  const ticked = () => w.findAll<HTMLInputElement>('input:checked').map((box) => box.attributes('aria-label'));
+  await w.get('input[aria-label="Select B.mov"]').setValue(true);
+  await w.setProps({ context: { ...context, visible: false } });
+  controls.drive = drive(['New.mov', 'A.mov', 'B.mov']);
+  await w.setProps({ context });
+  expect(ticked()).toEqual(['Select B.mov']);
+  call.mockResolvedValueOnce([]);
+  await w.get('button.primary').trigger('click');
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith('careSelectedFiles', { tokens: ['token-3B.mov'] });
+  controls.drive = drive(['A.mov']);
+  await flushPromises();
+  expect(ticked()).toEqual([]);
   w.unmount();
 });
 

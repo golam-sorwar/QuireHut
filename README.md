@@ -41,7 +41,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
   <a href="docs/guides/documents.md"><img src="docs/screenshots/readme/documents.svg" alt="Documents and notes: edit Word files, write Markdown, checklists and reminders" width="49%"></a>
   <a href="docs/guides/images-scans.md"><img src="docs/screenshots/readme/pictures.svg" alt="Pictures and scans: resize ID photos, read text in scans, cut out subjects, convert formats" width="49%"></a>
   <a href="docs/guides/media-capture.md"><img src="docs/screenshots/readme/video.svg" alt="Video, audio and capture: trim and join, record the screen, take screenshots, extract the sound" width="49%"></a>
-  <a href="docs/guides/computer-care.md"><img src="docs/screenshots/readme/care.svg" alt="Computer Care: map your storage, find duplicates, review old caches, Safety Net" width="49%"></a>
+  <a href="docs/guides/computer-care.md"><img src="docs/screenshots/readme/care.svg" alt="Computer Care: map your storage, find duplicates, review old caches, Recovery" width="49%"></a>
   <a href="docs/guides/files-automation.md"><img src="docs/screenshots/readme/files.svg" alt="Files and batch jobs: rename many files, sync two folders, pack and unpack, repeat a recipe" width="49%"></a>
   <a href="docs/developer-tools.md"><img src="docs/screenshots/readme/developer.svg" alt="Developer tools: JSON Studio, Email Sandbox, API Studio and the command line" width="49%"></a>
 </p>
@@ -73,7 +73,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
     <td width="50%" valign="top">
       <strong><a href="docs/help.md#quirehut-computer-care">See where your space went</a></strong><br>
       <img src="docs/screenshots/computer-care.png" alt="Computer Care groups downloads by type and shows how much space each group uses"><br>
-      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Safety Net.
+      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Recovery.
     </td>
   </tr>
   <tr>

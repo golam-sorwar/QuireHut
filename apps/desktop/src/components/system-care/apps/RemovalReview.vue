@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareAppReview } from '@/bindings/CareAppReview';
+import type { CareRelatedReview } from '@/bindings/CareRelatedReview';
 import ModalDialog from '@/components/ModalDialog.vue';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
 import RelatedFiles from './RelatedFiles.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import CacheReview from '@/components/system-care/cleanup/CacheReview.vue';
 import { call } from '@/lib/bridge';
+import { measured } from '@/lib/system-care/apps/sizes';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 
 const props = defineProps<{ context: SystemCareContext; token: string; name: string; revealToken?: string }>();
@@ -27,6 +29,8 @@ const canSubmit = computed(
 );
 const manual = computed(() => ['manual', 'finder'].includes(review.value?.method ?? ''));
 const files = ref<'reset' | 'related'>();
+/** What else belongs to the app, shown before the decision. Nothing of it can be chosen yet. */
+const others = shallowRef<CareRelatedReview>();
 const action = computed(() =>
   review.value?.method === 'trash'
     ? 'Move to Trash'
@@ -53,6 +57,7 @@ function clear() {
   if (review.value) dismiss(review.value.plan);
   review.value = null;
   files.value = undefined;
+  others.value = undefined;
   working.value = false;
   message.value = '';
   saved.value = false;
@@ -60,6 +65,15 @@ function clear() {
 }
 watch(() => [props.context.visible, props.context.revision, props.token, props.name, props.revealToken] as const, clear);
 onBeforeUnmount(clear);
+
+async function look(plan: string) {
+  try {
+    const found = await call('careAppRelated', { plan, reset: true });
+    if (review.value?.plan === plan) others.value = found;
+  } catch {
+    // Without access to these files the app can still be removed, and they stay.
+  }
+}
 
 async function execute(task: 'review' | 'verify' | 'remove' | 'guide' | 'reset') {
   if (!ready.value || (task === 'remove' && !canSubmit.value)) return;
@@ -96,6 +110,7 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide' | 'reset')
       files.value = 'reset';
     }
     review.value = next;
+    if (task === 'review' && next.related) void look(next.plan);
   } catch {
     if (id !== generation) return;
     if (task === 'remove' && entry) {
@@ -190,6 +205,20 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide' | 'reset')
           />
         </label>
       </template>
+      <div v-if="others?.groups.length && !others.copy" class="others" data-testid="sc-app-others">
+        <h4>Its other files stay</h4>
+        <ul>
+          <li v-for="group in others.groups" :key="group.id">
+            <span>{{ group.category }}</span><span class="num">{{ measured(group.bytes, group.partial) }}</span>
+          </li>
+        </ul>
+        <p class="hint">
+          When the app is gone, you choose here which of them go to Trash.<template v-if="others.kept.length">
+            Folders that other apps may share are never offered.</template
+          >
+        </p>
+      </div>
+      <p v-else-if="others?.copy" class="hint">Another copy of this app uses its settings and data, so they stay.</p>
       <div class="actions">
         <button type="button" class="btn" :disabled="working" autofocus @click="clear">Cancel</button>
         <button
@@ -294,6 +323,25 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide' | 'reset')
 .package p {
   color: var(--muted);
   font-size: 13px;
+}
+.others {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.others ul {
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.others li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
 }
 .typed {
   display: grid;

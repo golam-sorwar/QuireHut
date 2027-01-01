@@ -20,7 +20,7 @@ import ChangeTimeline from './ChangeTimeline.vue';
 import TidyDownloads from '../storage/TidyDownloads.vue';
 import TrashReview from './TrashReview.vue';
 import ExtraSources from './ExtraSources.vue';
-import { settings, saveSettings, savingSettings } from '@/lib/store';
+import { careProgress, settings, saveSettings, savingSettings } from '@/lib/store';
 import { keyFor, protectedSource } from '@/lib/system-care/check';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { cacheImpact, consequence, download, needsTypedDelete, busyTools } from '@/lib/system-care/cleanup/impact';
@@ -55,6 +55,23 @@ function entryTotals(inventory: AppsInventory | null) {
 }
 const entries = shallowRef<ReturnType<typeof entryTotals> | null>(null);
 const changing = ref(false);
+/** What is done of the running change, and what it is called. */
+const work = shallowRef<{ name: string; ids: Set<string>; done: number }>();
+watch(
+  careProgress,
+  (value) => {
+    const current = work.value;
+    if (!value || !current?.ids.delete(value.item)) return;
+    work.value = { ...current, done: current.done + 1 };
+  },
+  { flush: 'sync' },
+);
+const doing = { move: 'Moving to Recovery', restore: 'Restoring', discard: 'Deleting', trash: 'Moving to Trash' };
+const applying = computed(() => {
+  const current = work.value;
+  if (!current) return 'Applying your choices…';
+  return `${current.name} · ${current.done.toLocaleString()} of ${(current.done + current.ids.size).toLocaleString()}`;
+});
 const plan = shallowRef<CarePlan | null>(null);
 const copies = ref(false);
 const selection = ref<number[]>([]);
@@ -264,6 +281,7 @@ const status: Record<string, string> = {
   trashed: 'In Trash',
   conflict: 'Name in use · Nothing replaced',
   skipped: 'Skipped · Check Recovery',
+  stopped: 'You stopped this · Left where it was',
   untrashed: 'Trash did not take it · Still in Recovery',
   'in-use': 'Left alone · Close the tool that uses it first',
   ask: 'Left alone · Something may be installing',
@@ -326,9 +344,18 @@ function leave() {
   clear();
 }
 
-watch([() => props.context.visible, () => props.context.tabId, () => props.browser, () => props.leftoverPlan], leave, {
-  flush: 'sync',
-});
+// Another tab in front changes nothing here: a check, a selection, a question and a result all wait.
+watch([() => props.context.tabId, () => props.browser, () => props.leftoverPlan], leave, { flush: 'sync' });
+// The automatic release works in the background, so a list of what is held can be old by now.
+watch(
+  () => props.context.visible,
+  async (shown) => {
+    if (!shown || !recovery.value || confirmation.value || reading.value || changing.value) return;
+    const current = id;
+    const records = await call('careRecovery').catch(() => null);
+    if (records && current === id && recovery.value && !confirmation.value) recovery.value = records;
+  },
+);
 // A refreshed snapshot invalidates previews. The outcome of a completed change is still useful.
 watch([() => props.context.revision, () => props.context.folder?.grant, () => props.context.recursive], clearReview);
 onBeforeUnmount(leave);
@@ -386,7 +413,7 @@ async function review(kind: Review) {
     if (current !== id) return;
     message.value =
       kind === 'copies'
-        ? 'Could not compare these files. Choose 2 to 32 local files and try again.'
+        ? 'Could not compare these files. Choose 2 to 128 local files and try again.'
         : kind === 'recovery'
           ? 'Could not read Recovery. Wait for any changes to finish and try again.'
           : kind === 'leftovers'
@@ -456,7 +483,12 @@ function inspectAll() {
 async function restoreGroups(groups: CareBatch[], current: number): Promise<CareResult> {
   const outcomes: CareResult['outcomes'] = [];
   for (const group of groups) {
-    if (stopped || current !== visit || !props.context.visible) break;
+    if (stopped || current !== visit) {
+      for (const { id, source, name, bytes } of group.items)
+        outcomes.push({ id, name: source + ' · ' + name, bytes, status: 'stopped' });
+      continue;
+    }
+    sent = group.batch;
     try {
       const reply = await call('careRestore', { batch: group.batch, items: group.items.map((i) => i.id) });
       const byId = new Map(reply.outcomes.map((o) => [o.id, o]));
@@ -471,7 +503,8 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
           id: item.id,
           name: item.source + ' · ' + item.name,
           bytes: item.bytes,
-          status: verified && ['restored', 'conflict', 'skipped'].includes(outcome.status) ? outcome.status : 'unverified',
+          status:
+            verified && ['restored', 'conflict', 'skipped', 'stopped'].includes(outcome.status) ? outcome.status : 'unverified',
         });
       }
     } catch {
@@ -484,10 +517,14 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
 /** What already moved stays moved. Everything else stays in place. */
 function stopMoves() {
   stopped = true;
+  // While a question is open, no change runs that could be stopped.
+  const asked = !!question.value;
   answer(false);
-  void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
+  if (!asked) void call('cancelSystemCare', { id: 'care-moves', change: sent }).catch(() => {});
 }
 let stopped = false;
+/** The plan or batch of the change that was sent last. A Stop names it, so it never reaches another one. */
+let sent = '';
 async function confirm() {
   const change = confirmation.value;
   if (!change || !ready.value) return;
@@ -499,25 +536,41 @@ async function confirm() {
   const current = visit;
   clear();
   changing.value = true;
+  work.value = {
+    name: change.action === 'trash' ? 'Moving to ' + binName.value : doing[change.action],
+    ids: new Set(change.items.map((item) => item.id)),
+    done: 0,
+  };
   stopped = false;
+  sent = change.action === 'move' ? change.plan : change.batch;
+  const ended = () => stopped || current !== visit;
   try {
     const reply =
       change.action === 'move'
-        ? await whenIdle(change.items, (items) => call('careApply', { plan: change.plan, items: items.map((item) => item.id) }))
+        ? await whenIdle(
+            change.items,
+            (items) => call('careApply', { plan: change.plan, items: items.map((item) => item.id) }),
+            ended,
+          )
         : change.action === 'restore'
           ? change.groups
             ? await restoreGroups(change.groups, current)
             : await call('careRestore', { batch: change.batch, items: change.items.map((item) => item.id) })
           : change.action === 'trash'
-            ? await whenIdle(change.items, (items) =>
-                call('careTrashItems', { batch: change.batch, items: items.map((item) => item.id) }),
+            ? await whenIdle(
+                change.items,
+                (items) => call('careTrashItems', { batch: change.batch, items: items.map((item) => item.id) }),
+                ended,
               )
-            : await whenIdle(change.items, (items) =>
-                call('careDiscardCache', {
-                  batch: change.batch,
-                  items: items.map((item) => item.id),
-                  confirmation: needsTypedDelete(change.items) ? 'DELETE' : 'CONFIRM',
-                }),
+            : await whenIdle(
+                change.items,
+                (items) =>
+                  call('careDiscardCache', {
+                    batch: change.batch,
+                    items: items.map((item) => item.id),
+                    confirmation: needsTypedDelete(change.items) ? 'DELETE' : 'CONFIRM',
+                  }),
+                ended,
               );
     if (change.action === 'move' && !reply.batch) void call('careDismiss', { plan: change.plan }).catch(() => {});
     if (current !== visit) return;
@@ -533,11 +586,22 @@ async function confirm() {
   } catch {
     if (current !== visit) return;
     if (change.action === 'move') void call('careDismiss', { plan: change.plan }).catch(() => {});
-    message.value = 'Could not verify the change. Open Recovery in Safety Net before trying again.';
+    message.value = 'Could not verify the change. Open Recovery before trying again.';
   } finally {
     changing.value = false;
+    work.value = undefined;
   }
 }
+/** Only these have a date. The rest of the group stays until the person acts. */
+function leaving(batch: CareBatch) {
+  return batch.items.filter((item) => item.releases && !protectedSource(item.source, settings.careIgnored)).length;
+}
+const day = (at: number) => new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+const releasing = computed(() =>
+  confirmation.value?.action === 'move' && settings.careAutoReleaseDays
+    ? confirmation.value.items.filter((item) => item.releases).length
+    : 0,
+);
 </script>
 
 <template>
@@ -550,7 +614,7 @@ async function confirm() {
     <CareTasks
       :guided-task="context.guidedTask"
       :model-value="screen"
-      :section="safety ? 'Safety Net' : 'System Cleanup'"
+      :section="safety ? 'Recovery' : 'System Cleanup'"
       :items="safety ? tasks.filter((t) => t.id === 'recovery' || t.id === 'result') : tasks"
       :disabled="changing || !!confirmation || (!screen && !enabled)"
       @update:model-value="chooseTask"
@@ -616,7 +680,7 @@ async function confirm() {
     </div>
     <div v-if="reading || changing" class="care-actions">
       <div class="grow">
-        <p role="status">{{ reading ? progress[reading] : 'Applying your choices…' }}</p>
+        <p role="status">{{ reading ? progress[reading] : applying }}</p>
         <div class="progress unknown" aria-hidden="true"><i /></div>
       </div>
       <button v-if="reading && reading !== 'recovery'" type="button" class="btn" data-testid="sc-clean-stop" @click="clear">
@@ -861,8 +925,10 @@ async function confirm() {
       </div>
       <p class="hint">
         Covers only caches that rebuild themselves, such as compiled scripts, browser page caches and build caches. Logs, reports,
-        temporary files, package downloads, copies, app leftovers and project builds stay until you act. QuireHut frees expired
-        caches in the background, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing.
+        temporary files, package downloads, copies, app leftovers and project builds stay until you act. Your choice counts for
+        what you move from now on. Groups you already hold keep the date they show, or stay if they show none. Off keeps
+        everything. QuireHut frees expired caches in the background, once your clock has run steadily for 15 minutes. Opening
+        Recovery deletes nothing.
       </p>
       <p v-if="recovery.released" class="care-note" role="status" data-testid="sc-released">
         {{ plural(recovery.released, 'held cache', 'held caches') }} released since you opened QuireHut, as you chose above.
@@ -894,6 +960,10 @@ async function confirm() {
           <summary>
             <strong>{{ heldName(batch) }} · {{ new Date(batch.when).toLocaleString() }}</strong>
             <span class="hint"> · {{ plural(batch.items.length, 'item') }} · {{ bytes(total(batch.items)) }}</span>
+            <span v-if="batch.expires && leaving(batch)" class="hint" data-testid="sc-expires">
+              · {{ leaving(batch) < batch.items.length ? plural(leaving(batch), 'item') + ' released' : 'Released' }} after
+              {{ day(batch.expires) }}</span
+            >
           </summary>
           <ul class="care-list scroll" tabindex="0">
             <li v-for="item in shownBatch === batch.batch ? batch.items.slice(0, heldLimit) : []" :key="item.id">
@@ -977,7 +1047,8 @@ async function confirm() {
           <span
             class="badge"
             :class="
-              ['conflict', 'skipped', 'untrashed', 'in-use', 'ask'].includes(item.status) || item.status === 'unverified'
+              ['conflict', 'skipped', 'stopped', 'untrashed', 'in-use', 'ask'].includes(item.status) ||
+              item.status === 'unverified'
                 ? 'warn'
                 : 'good'
             "
@@ -1037,7 +1108,7 @@ async function confirm() {
     </details>
 
     <ModalDialog
-      v-if="confirmation"
+      v-if="confirmation && context.visible"
       :title="restoringAll ? 'Restore all verified files?' : restoringOne ? 'Restore this file?' : titles[confirmation.action]"
       @close="closeDialog"
     >
@@ -1080,6 +1151,10 @@ async function confirm() {
         <p v-if="confirmation.action === 'move'">
           Move these files out of their current folders. Recovery keeps them and a local record of their locations on the same
           drive. This does not free space.
+          <template v-if="releasing">
+            {{ plural(releasing, 'item') }} here will be deleted for good after {{ settings.careAutoReleaseDays }} days, because
+            automatic release is on.
+          </template>
         </p>
         <p v-else-if="restoringAll">
           Restore only the listed files, newest group first. Existing names stay in place. Downloads moves have their own undo.
@@ -1114,7 +1189,7 @@ async function confirm() {
         again.
       </p>
       <p>
-        <strong>Copies</strong> · Pick 2 to 32 local files up to 128 MiB each. Compare up to 512 MiB of data. Only byte-for-byte
+        <strong>Copies</strong> · Pick 2 to 128 local files up to 16 GB each. Compare up to 64 GB of data. Only byte-for-byte
         matches can move. One copy always stays in place.
       </p>
       <p>

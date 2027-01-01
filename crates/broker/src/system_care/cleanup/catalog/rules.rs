@@ -4,10 +4,14 @@
 //! must be closed, risk, what comes back and how it is freed.
 
 use super::{
-    super::super::activity::{may_be_running, tool_activity, ToolActivity},
-    local, ordinary, CareProgram, CareSource, Kind, Pick, Source, Target,
+    super::{
+        super::activity::{may_be_running, tool_activity, ToolActivity},
+        CareExcluded, CareReason,
+    },
+    directory, local, ordinary, CareProgram, CareSource, Kind, Pick, Source, Target,
 };
 use std::{
+    collections::VecDeque,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -1891,102 +1895,202 @@ fn git_ignores_folder(project_root: &Path, folder: &str) -> bool {
     ignored
 }
 
-/// Read a whole folder without following links. Returns its size and its newest file, or nothing if any part
-/// could not be read. With `private`, a nested repository, environment file or key refuses the folder.
-fn folder_facts(dir: &Path, private: bool, stop: &AtomicBool) -> Option<(u64, SystemTime)> {
+/// The most entries of one folder that are read. Discovery and the check before a move share it, so a
+/// folder that was offered is not refused later for its size. Reading this many takes half a second
+/// when the system remembers them and about five seconds when it does not.
+const FOLDER_ENTRIES: usize = 300_000;
+
+/// When a long look ends: the person stopped, its time is over, or the folder is too large.
+pub(super) struct Limit<'a> {
+    stop: &'a AtomicBool,
+    until: Option<Instant>,
+    entries: usize,
+}
+
+impl<'a> Limit<'a> {
+    pub(super) fn new(stop: &'a AtomicBool, time: Duration) -> Self {
+        Self {
+            stop,
+            until: Some(Instant::now() + time),
+            entries: FOLDER_ENTRIES,
+        }
+    }
+
+    /// It reads the whole folder, whatever time that takes.
+    pub(super) fn whole() -> Self {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        Self {
+            stop: &NEVER,
+            until: None,
+            entries: FOLDER_ENTRIES,
+        }
+    }
+
+    /// For the check before a move. A Stop ends it, and then the folder stays.
+    pub(super) fn unless(stop: &'a AtomicBool) -> Self {
+        Self { stop, ..Self::whole() }
+    }
+
+    /// A share of the time that is left, so one folder can't use up all of it.
+    fn turn(&self) -> Self {
+        let share = Instant::now() + TURN;
+        Self {
+            until: Some(self.until.map_or(share, |until| until.min(share))),
+            ..*self
+        }
+    }
+
+    pub(super) fn ended(&self) -> bool {
+        self.stop.load(Relaxed) || self.until.is_some_and(|until| Instant::now() >= until)
+    }
+}
+
+/// Why a folder is not offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Skip {
+    /// There is nothing to tell, such as an empty folder or one that is not there.
+    Nothing,
+    /// The look ended before the answer.
+    Ended,
+    /// It stays, and the person learns why. The size is what was counted until then.
+    Stays(CareReason, Option<u64>),
+}
+
+type Look<T> = std::result::Result<T, Skip>;
+
+impl From<std::io::Error> for Skip {
+    fn from(error: std::io::Error) -> Self {
+        let denied = error.kind() == std::io::ErrorKind::PermissionDenied;
+        let reason = if denied {
+            CareReason::Denied
+        } else {
+            CareReason::Unreadable
+        };
+        Self::Stays(reason, None)
+    }
+}
+
+/// What was read in a whole folder.
+#[derive(Debug)]
+pub(super) struct Facts {
+    bytes: u64,
+    latest: SystemTime,
+    /// One of its files, which helps to recognise the folder again.
+    sample: PathBuf,
+}
+
+/// Whether the name belongs to a nested repository, an environment file or a key.
+fn private_name(lower: &str) -> bool {
+    // The list of public certificate authorities that comes with Python packages is not a key.
+    lower != "cacert.pem"
+        && (matches!(
+            lower,
+            ".git" | ".hg" | ".svn" | ".env" | "id_rsa" | "id_ed25519" | "id_ecdsa"
+        ) || lower.starts_with(".env.")
+            || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+                .iter()
+                .any(|end| lower.ends_with(end)))
+}
+
+/// Read a whole folder without following links. With `private`, a nested repository, environment file
+/// or key refuses the folder. The rest is still read, because its size helps the person to decide.
+fn folder_facts(dir: &Path, private: bool, limit: &Limit) -> Look<Facts> {
+    let mut found = false;
+    let facts = read_folder(dir, limit, |lower| found |= private && private_name(lower));
+    if found {
+        return Err(Skip::Stays(CareReason::Private, facts.ok().map(|facts| facts.bytes)));
+    }
+    facts
+}
+
+fn read_folder(dir: &Path, limit: &Limit, mut name: impl FnMut(&str)) -> Look<Facts> {
     let mut stack = vec![dir.to_path_buf()];
     let mut total: u64 = 0;
-    let mut latest: Option<SystemTime> = None;
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
     let mut visited = 0usize;
     while let Some(current) = stack.pop() {
-        if stop.load(Relaxed) {
-            return None;
-        }
-        for entry in fs::read_dir(&current).ok()? {
+        for entry in fs::read_dir(&current)? {
+            if limit.ended() {
+                return Err(Skip::Ended);
+            }
             visited += 1;
-            if visited > 150_000 {
-                return None;
+            if visited > limit.entries {
+                return Err(Skip::Stays(CareReason::Large, Some(total)));
             }
-            let entry = entry.ok()?;
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            // The list of public certificate authorities that comes with Python packages is not a key.
-            let public = lower == "cacert.pem";
-            if private
-                && !public
-                && (matches!(
-                    lower.as_str(),
-                    ".git" | ".hg" | ".svn" | ".env" | "id_rsa" | "id_ed25519" | "id_ecdsa"
-                ) || lower.starts_with(".env.")
-                    || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-                        .iter()
-                        .any(|end| lower.ends_with(end)))
-            {
-                return None;
-            }
+            let entry = entry?;
+            name(&entry.file_name().to_string_lossy().to_ascii_lowercase());
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path).ok()?;
+            let meta = fs::symlink_metadata(&path)?;
             if meta.is_symlink() {
                 // Moving the folder moves the link and leaves its target alone.
                 continue;
             }
-            if !ordinary(&meta) {
-                return None;
+            if !ordinary(&meta) || !meta.is_dir() && !meta.is_file() {
+                return Err(Skip::Stays(CareReason::Unreadable, None));
             }
             if meta.is_dir() {
                 stack.push(path);
-            } else if meta.is_file() {
-                let changed = meta.modified().ok()?;
-                latest = Some(latest.map_or(changed, |at| at.max(changed)));
-                // A file that a package store also holds keeps its space when this name goes.
-                #[cfg(unix)]
-                if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-                    continue;
-                }
-                total = total
-                    .checked_add(meta.len())
-                    .filter(|n| *n <= super::super::MAX_BYTES)?;
-            } else {
-                return None;
+                continue;
             }
+            let changed = meta.modified()?;
+            if newest.as_ref().is_none_or(|(at, _)| changed > *at) {
+                newest = Some((changed, path));
+            }
+            // A file that a package store also holds keeps its space when this name goes.
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+                continue;
+            }
+            total = total
+                .checked_add(meta.len())
+                .filter(|n| *n <= super::super::MAX_BYTES)
+                .ok_or(Skip::Stays(CareReason::Large, Some(total)))?;
         }
     }
-    (total > 0).then_some((total, latest?))
+    match newest {
+        Some((latest, sample)) if total > 0 => Ok(Facts {
+            bytes: total,
+            latest,
+            sample,
+        }),
+        _ => Err(Skip::Nothing),
+    }
 }
 
 fn quiet_since(at: SystemTime, days: u64) -> bool {
     at.elapsed().is_ok_and(|age| age >= Duration::from_secs(days * 86_400))
 }
 
-/// Whether nobody worked on the project: no source file at any depth and no commit is newer.
+/// Succeeds when nobody worked on the project: no source file at any depth and no commit is newer.
 /// Build folders do not count, because they are looked at by themselves.
-fn project_untouched_for_days(project_root: &Path, days: u64) -> bool {
+fn project_untouched_for_days(project_root: &Path, days: u64, limit: &Limit) -> Look<()> {
+    const RECENT: Skip = Skip::Stays(CareReason::Recent, None);
     for name in ["index", "HEAD", "logs/HEAD", "FETCH_HEAD", "COMMIT_EDITMSG"] {
         match fs::symlink_metadata(project_root.join(".git").join(name)) {
-            Ok(meta) if meta.modified().is_ok_and(|at| quiet_since(at, days)) => {}
+            Ok(meta) if quiet_since(meta.modified()?, days) => {}
+            Ok(_) => return Err(RECENT),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return false,
+            Err(e) => return Err(e.into()),
         }
     }
     let mut stack = vec![project_root.to_path_buf()];
     let mut visited = 0usize;
     let mut checked_any = false;
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return false;
-        };
-        for entry in entries {
+        for entry in fs::read_dir(&dir)? {
+            if limit.ended() {
+                return Err(Skip::Ended);
+            }
             visited += 1;
-            let Ok(entry) = entry else { return false };
+            let entry = entry?;
             if visited > 20_000 {
-                return false;
+                return Err(Skip::Stays(CareReason::Large, None));
             }
             let name = entry.file_name();
             if name == ".git" || dir == project_root && PROJECT_BUILD_DIRS.iter().any(|sub| name == *sub) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
-                return false;
-            };
+            let meta = entry.metadata()?;
             if meta.is_symlink() {
                 continue;
             }
@@ -1994,86 +2098,200 @@ fn project_untouched_for_days(project_root: &Path, days: u64) -> bool {
                 stack.push(entry.path());
                 continue;
             }
-            if !meta.modified().is_ok_and(|at| quiet_since(at, days)) {
-                return false;
+            if !quiet_since(meta.modified()?, days) {
+                return Err(RECENT);
             }
             checked_any = true;
         }
     }
-    checked_any
+    checked_any.then_some(()).ok_or(Skip::Nothing)
+}
+
+/// A folder that is not there, or is a file or a link, is no news. One that the system hides is.
+fn reachable(folder: &Path) -> Look<()> {
+    directory(folder).map_err(|status| match status {
+        "Not allowed" => Skip::Stays(CareReason::Denied, None),
+        _ => Skip::Nothing,
+    })
 }
 
 /// Check one whole cache folder, such as one project in Xcode DerivedData, against its rule.
-pub(super) fn eligible_cache_folder(rule: &Rule, place: &Path, folder: &Path, stop: &AtomicBool) -> Option<u64> {
-    let name = folder.file_name()?.to_str()?;
+pub(super) fn eligible_cache_folder(rule: &Rule, place: &Path, folder: &Path, limit: &Limit) -> Look<Facts> {
+    let name = folder.file_name().and_then(|name| name.to_str());
     if rule.pattern != Pattern::DisposableChildDirs
         || folder.parent() != Some(place)
-        || name.starts_with('.')
-        || !local(folder)
+        || name.is_none_or(|name| name.starts_with('.'))
         || is_trap_path(folder)
     {
-        return None;
+        return Err(Skip::Nothing);
     }
-    let (bytes, latest) = folder_facts(folder, false, stop)?;
-    quiet_since(latest, rule.min_days).then_some(bytes)
+    reachable(folder)?;
+    quiet(folder_facts(folder, false, limit)?, rule.min_days)
 }
+
+fn quiet(facts: Facts, days: u64) -> Look<Facts> {
+    if quiet_since(facts.latest, days) {
+        Ok(facts)
+    } else {
+        Err(Skip::Stays(CareReason::Recent, Some(facts.bytes)))
+    }
+}
+
+/// How long one folder is read before the next one has its turn. Those that need more come last.
+const TURN: Duration = Duration::from_secs(1);
+
+/// The folders of one source: what is offered, and what stays with the reason.
+#[derive(Default)]
+struct Review {
+    picks: Vec<Pick>,
+    excluded: Vec<CareExcluded>,
+}
+
+impl Review {
+    /// Returns false when the look ended before the answer.
+    fn settle(&mut self, source: &str, kind: Kind, name: &str, folder: &Path, look: Look<Facts>) -> bool {
+        let target = look.and_then(|facts| {
+            Target::new_folder(folder, facts.bytes, &facts.sample)
+                .map_err(|_| Skip::Stays(CareReason::Unreadable, Some(facts.bytes)))
+        });
+        match target {
+            Ok(target) => self.picks.push(Pick {
+                id: ff_jobs::id(),
+                source: source.into(),
+                kind,
+                target,
+                keeper: None,
+            }),
+            Err(Skip::Nothing) => {}
+            Err(Skip::Ended) => return false,
+            Err(Skip::Stays(reason, bytes)) => self.excluded.push(CareExcluded {
+                name: name.into(),
+                reason,
+                bytes,
+            }),
+        }
+        true
+    }
+
+    fn finish(mut self, name: &str, status: &str) -> (Vec<Pick>, CareSource) {
+        // The largest first, and those without a size last.
+        self.excluded.sort_by_key(|folder| std::cmp::Reverse(folder.bytes));
+        self.excluded.truncate(MAX_EXCLUDED);
+        let source = CareSource {
+            waiting: None,
+            returns: None,
+            excluded: self.excluded,
+            name: name.into(),
+            status: status.into(),
+            count: self.picks.len(),
+        };
+        (self.picks, source)
+    }
+}
+
+/// How many folders that stay are named for one source.
+const MAX_EXCLUDED: usize = 32;
 
 /// Offer the whole cache folders of this system. An app that uses one must be closed.
 pub(super) fn discover_cache_folders(home: &Path, protected: bool, stop: &AtomicBool) -> (Vec<Pick>, Vec<CareSource>) {
-    let start = Instant::now();
-    let (mut picks, mut sources) = (vec![], vec![]);
-    for rule in rules_for(System::current()) {
-        if rule.pattern != Pattern::DisposableChildDirs {
-            continue;
-        }
+    let rules = rules_for(System::current());
+    review_cache_folders(home, protected, &rules, &Limit::new(stop, Duration::from_secs(5)))
+}
+
+/// One rule with the folders in its place.
+struct Shelf {
+    rule: &'static Rule,
+    place: PathBuf,
+    entries: Option<fs::ReadDir>,
+    status: &'static str,
+    review: Review,
+    later: Vec<PathBuf>,
+}
+
+impl Shelf {
+    fn open(home: &Path, rule: &'static Rule, protected: bool) -> Self {
         let place = home.join(rule.place);
-        let mut count = 0;
+        let mut entries = None;
         let status = if rule.needs_protected && !protected {
             "Permission needed"
-        } else if !local(&place) {
-            "Missing"
+        } else if let Err(status) = directory(&place) {
+            status
         } else if tool(rule.name).map_or_else(
             || may_be_running(rule.app_processes),
             |tool| tool.activity() == ToolActivity::Open,
         ) {
             "In use or locked"
-        } else if let Ok(entries) = fs::read_dir(&place) {
-            let mut status = "Checked";
-            for entry in entries {
-                let Ok(entry) = entry else {
-                    status = "Partial";
-                    break;
-                };
-                if stop.load(Relaxed) || start.elapsed() > Duration::from_secs(5) || count >= 256 {
-                    status = "Partial";
-                    break;
-                }
-                let folder = entry.path();
-                let found = eligible_cache_folder(rule, &place, &folder, stop)
-                    .zip(first_regular_file(&folder))
-                    .and_then(|(bytes, sample)| Target::new_folder(&folder, bytes, &sample).ok());
-                if let Some(target) = found {
-                    count += 1;
-                    picks.push(Pick {
-                        id: ff_jobs::id(),
-                        source: rule.name.into(),
-                        kind: Kind::CacheFolder,
-                        target,
-                        keeper: None,
-                    });
-                }
-            }
-            status
+        } else if let Ok(found) = fs::read_dir(&place) {
+            entries = Some(found);
+            "Checked"
         } else {
             "Not allowed"
         };
-        sources.push(CareSource {
-            waiting: None,
-            returns: None,
-            name: rule.name.into(),
-            status: status.into(),
-            count,
-        });
+        Self {
+            rule,
+            place,
+            entries,
+            status,
+            review: Review::default(),
+            later: vec![],
+        }
+    }
+
+    fn look(&mut self, folder: &Path, limit: &Limit) -> bool {
+        let look = eligible_cache_folder(self.rule, &self.place, folder, limit);
+        let name = folder.file_name().map(super::super::super::label).unwrap_or_default();
+        self.review
+            .settle(self.rule.name, Kind::CacheFolder, &name, folder, look)
+    }
+
+    /// Look at the next folder of this place.
+    fn step(&mut self, limit: &Limit) {
+        let Some(entry) = self.entries.as_mut().and_then(Iterator::next) else {
+            self.entries = None;
+            return;
+        };
+        match entry {
+            Ok(entry) if self.review.picks.len() < 256 => {
+                let folder = entry.path();
+                if !self.look(&folder, &limit.turn()) {
+                    self.later.push(folder);
+                }
+            }
+            _ => {
+                self.status = "Partial";
+                self.entries = None;
+            }
+        }
+    }
+}
+
+/// The places take turns, so a full one does not use up the time of the others.
+fn review_cache_folders(
+    home: &Path,
+    protected: bool,
+    rules: &[&'static Rule],
+    limit: &Limit,
+) -> (Vec<Pick>, Vec<CareSource>) {
+    let mut shelves: Vec<_> = rules
+        .iter()
+        .filter(|rule| rule.pattern == Pattern::DisposableChildDirs)
+        .map(|rule| Shelf::open(home, rule, protected))
+        .collect();
+    while !limit.ended() && shelves.iter().any(|shelf| shelf.entries.is_some()) {
+        for shelf in &mut shelves {
+            shelf.step(limit);
+        }
+    }
+    let (mut picks, mut sources) = (vec![], vec![]);
+    for mut shelf in shelves {
+        let late = std::mem::take(&mut shelf.later);
+        let complete = late.iter().all(|folder| shelf.look(folder, limit));
+        if shelf.entries.is_some() || !complete {
+            shelf.status = "Partial";
+        }
+        let (found, source) = shelf.review.finish(shelf.rule.name, shelf.status);
+        picks.extend(found);
+        sources.push(source);
     }
     (picks, sources)
 }
@@ -2108,48 +2326,55 @@ pub(super) fn first_regular_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Check whether `build_dir` (e.g. `<project>/node_modules`) meets all Phase 2.4 safety rules.
-/// Whether a build may be running is a question for `Rules::tool_use`.
-pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool) -> Option<u64> {
-    if !local(build_dir) || is_trap_path(build_dir) {
-        return None;
-    }
-    let folder_name = build_dir.file_name()?.to_str()?;
-    if !PROJECT_BUILD_DIRS.contains(&folder_name) {
-        return None;
-    }
-    let project_root = build_dir.parent()?;
-    if !local(project_root) {
-        return None;
-    }
-    let has_manifest = PROJECT_MANIFESTS
+fn is_project(dir: &Path) -> bool {
+    PROJECT_MANIFESTS
         .iter()
-        .any(|m| fs::symlink_metadata(project_root.join(m)).is_ok_and(|meta| ordinary(&meta) && meta.is_file()));
-    if !has_manifest {
-        return None;
-    }
-    // 1. Project untouched for 30 days.
-    if !project_untouched_for_days(project_root, 30) {
-        return None;
-    }
-    // 2. Git ignores the folder and tracks nothing inside it.
-    if !git_ignores_folder(project_root, folder_name) {
-        return None;
-    }
-    if git_tracks_inside(project_root, folder_name) != Ok(false) {
-        return None;
-    }
-    // 3. Contents hold no nested repo, env file or key, and all items are older than 30 days.
-    let (bytes, latest) = folder_facts(build_dir, true, stop)?;
-    quiet_since(latest, 30).then_some(bytes)
+        .any(|m| fs::symlink_metadata(dir.join(m)).is_ok_and(|meta| ordinary(&meta) && meta.is_file()))
 }
 
+/// Check whether `build_dir` (e.g. `<project>/node_modules`) meets all Phase 2.4 safety rules.
+/// Whether a build may be running is a question for `Rules::tool_use`.
+pub(super) fn eligible_project_build_dir(build_dir: &Path, limit: &Limit) -> Look<Facts> {
+    let (Some(project_root), Some(folder_name)) =
+        (build_dir.parent(), build_dir.file_name().and_then(|name| name.to_str()))
+    else {
+        return Err(Skip::Nothing);
+    };
+    if !PROJECT_BUILD_DIRS.contains(&folder_name) || is_trap_path(build_dir) {
+        return Err(Skip::Nothing);
+    }
+    reachable(build_dir)?;
+    if !is_project(project_root) {
+        return Err(Skip::Nothing);
+    }
+    // 1. Project untouched for 30 days.
+    project_untouched_for_days(project_root, 30, limit)?;
+    // 2. Git ignores the folder and tracks nothing inside it.
+    if !git_ignores_folder(project_root, folder_name) {
+        return Err(Skip::Stays(CareReason::Tracked, None));
+    }
+    match git_tracks_inside(project_root, folder_name) {
+        Ok(false) => {}
+        Ok(true) => return Err(Skip::Stays(CareReason::Tracked, None)),
+        Err(()) => return Err(Skip::Stays(CareReason::Unreadable, None)),
+    }
+    // 3. Contents hold no nested repo, env file or key, and all items are older than 30 days.
+    quiet(folder_facts(build_dir, true, limit)?, 30)
+}
+
+/// How many folders are opened in the search for projects.
+const PROJECT_VISITS: usize = 5_000;
+/// Enough to read one folder of the largest size and the usual others from a disk that was idle.
+const PROJECT_TIME: Duration = Duration::from_secs(15);
+
 /// Automatically scan common project roots under `home` (bounded) for safe build folders.
+/// The starting folders take turns, and each one is searched from the top down.
 pub(in super::super) fn discover_project_build_dirs(home: &Path, stop: &AtomicBool) -> (Vec<Pick>, CareSource) {
-    let start = Instant::now();
-    let mut picks = Vec::new();
+    let limit = Limit::new(stop, PROJECT_TIME);
+    let mut review = Review::default();
+    let mut later = Vec::new();
     let mut seen_roots = std::collections::HashSet::new();
-    let mut roots: Vec<PathBuf> = [
+    let mut roots: Vec<VecDeque<PathBuf>> = [
         "Projects",
         "projects",
         "Code",
@@ -2166,6 +2391,7 @@ pub(in super::super) fn discover_project_build_dirs(home: &Path, stop: &AtomicBo
     .filter(|p| local(p))
     .filter_map(|p| p.canonicalize().ok())
     .filter(|p| seen_roots.insert(p.clone()))
+    .map(|p| VecDeque::from([p]))
     .collect();
     let mut visited = 0usize;
     let mut status = "Checked";
@@ -2173,66 +2399,68 @@ pub(in super::super) fn discover_project_build_dirs(home: &Path, stop: &AtomicBo
         roots.clear();
         status = "In use or locked";
     }
-    while let Some(dir) = roots.pop() {
-        if stop.load(Relaxed) || start.elapsed() > Duration::from_secs(5) || visited > 500 {
-            status = "Partial";
-            break;
-        }
-        visited += 1;
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let is_project = PROJECT_MANIFESTS
-            .iter()
-            .any(|m| fs::symlink_metadata(dir.join(m)).is_ok_and(|meta| ordinary(&meta) && meta.is_file()));
-        if is_project {
-            let project_name = dir
-                .file_name()
-                .map(super::super::super::label)
-                .unwrap_or_else(|| "Project".into());
-            for sub in PROJECT_BUILD_DIRS {
-                let candidate = dir.join(sub);
-                if let Some(bytes) = eligible_project_build_dir(&candidate, stop) {
-                    if let Some(sample) = first_regular_file(&candidate) {
-                        if let Ok(target) = Target::new_folder(&candidate, bytes, &sample) {
-                            picks.push(Pick {
-                                id: ff_jobs::id(),
-                                source: format!("{PROJECTS} · {project_name}"),
-                                kind: Kind::ProjectFolder,
-                                target,
-                                keeper: None,
-                            });
-                        }
+    'search: while roots.iter().any(|waiting| !waiting.is_empty()) {
+        for waiting in &mut roots {
+            let Some(dir) = waiting.pop_front() else {
+                continue;
+            };
+            if limit.ended() || visited >= PROJECT_VISITS {
+                status = "Partial";
+                break 'search;
+            }
+            visited += 1;
+            if is_project(&dir) {
+                for sub in PROJECT_BUILD_DIRS {
+                    let build = dir.join(sub);
+                    if !look_at_build(&mut review, &build, &limit.turn()) {
+                        later.push(build);
                     }
                 }
-            }
-            continue;
-        }
-        for (at, entry) in entries.flatten().enumerate() {
-            if at == 1024 {
+            } else if !folders_inside(&dir, waiting, &limit) {
                 status = "Partial";
-                break;
-            }
-            let path = entry.path();
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.starts_with('.') || PROJECT_BUILD_DIRS.contains(&name_str.as_ref()) || is_trap_path(&path) {
-                continue;
-            }
-            if entry.metadata().is_ok_and(|m| ordinary(&m) && m.is_dir()) {
-                roots.push(path);
             }
         }
     }
-    let count = picks.len();
-    let source = CareSource {
-        waiting: None,
-        returns: None,
-        name: PROJECTS.into(),
-        status: status.into(),
-        count,
+    for build in later {
+        if !look_at_build(&mut review, &build, &limit) {
+            status = "Partial";
+        }
+    }
+    review.finish(PROJECTS, status)
+}
+
+fn look_at_build(review: &mut Review, build: &Path, limit: &Limit) -> bool {
+    let look = eligible_project_build_dir(build, limit);
+    let shown = |path: Option<&Path>| path.and_then(Path::file_name).map(super::super::super::label);
+    let project = shown(build.parent()).unwrap_or_else(|| "Project".into());
+    let name = format!("{project} · {}", shown(Some(build)).unwrap_or_default());
+    let source = format!("{PROJECTS} · {project}");
+    review.settle(&source, Kind::ProjectFolder, &name, build, look)
+}
+
+/// Add the folders inside `dir` that can hold projects. Returns false when some may be missing.
+fn folders_inside(dir: &Path, waiting: &mut VecDeque<PathBuf>, limit: &Limit) -> bool {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
     };
-    (picks, source)
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        // No more can be visited than that.
+        if limit.ended() || waiting.len() >= PROJECT_VISITS {
+            return false;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || PROJECT_BUILD_DIRS.contains(&name_str.as_ref()) || is_trap_path(&path) {
+            continue;
+        }
+        if entry.metadata().is_ok_and(|m| ordinary(&m) && m.is_dir()) {
+            waiting.push_back(path);
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -2398,11 +2626,11 @@ mod tests {
         let nm = proj.join("node_modules");
         write_old(&nm.join("pkg/index.js"), b"module.exports = 1;");
         // Set folder mtimes back > 30 days too.
-        let stop = AtomicBool::new(false);
+        let (stop, whole) = (AtomicBool::new(false), Limit::whole());
         crate::system_care::activity::set_test_programs(&[]);
 
         // Untouched, git-ignored, untracked, clean build folder IS eligible!
-        assert!(eligible_project_build_dir(&nm, &stop).is_some());
+        assert!(eligible_project_build_dir(&nm, &whole).is_ok());
         let (found, _) = discover_project_build_dirs(&home, &stop);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Kind::ProjectFolder);
@@ -2412,29 +2640,44 @@ mod tests {
         // Tracking even one file inside node_modules vetoes it.
         write_git_index(&proj, &["package.json", "node_modules/pkg/index.js"]);
         assert_eq!(git_tracks_inside(&proj, "node_modules"), Ok(true));
-        assert!(eligible_project_build_dir(&nm, &stop).is_none());
+        assert_eq!(
+            eligible_project_build_dir(&nm, &whole).unwrap_err(),
+            Skip::Stays(CareReason::Tracked, None)
+        );
 
         // Restore clean git index, then add a secret .env inside node_modules -> must veto!
         write_git_index(&proj, &["package.json"]);
         write_old(&nm.join(".env"), b"SECRET=1");
-        assert!(folder_facts(&nm, true, &stop).is_none());
+        assert!(matches!(
+            folder_facts(&nm, true, &whole),
+            Err(Skip::Stays(CareReason::Private, Some(_)))
+        ));
         fs::remove_file(nm.join(".env")).unwrap();
 
         // Add a nested .git repo inside node_modules -> must veto!
         fs::create_dir(nm.join(".git")).unwrap();
-        assert!(folder_facts(&nm, true, &stop).is_none());
+        assert!(matches!(
+            folder_facts(&nm, true, &whole),
+            Err(Skip::Stays(CareReason::Private, Some(_)))
+        ));
         fs::remove_dir(nm.join(".git")).unwrap();
 
         // Add a private key inside node_modules -> must veto!
         write_old(&nm.join("cert.pem"), b"KEY");
-        assert!(folder_facts(&nm, true, &stop).is_none());
+        assert!(matches!(
+            folder_facts(&nm, true, &whole),
+            Err(Skip::Stays(CareReason::Private, Some(_)))
+        ));
         fs::remove_file(nm.join("cert.pem")).unwrap();
 
         // Unignored folder is vetoed even when untracked.
         let build = proj.join("build");
         write_old(&build.join("out.o"), b"obj");
         assert!(!git_ignores_folder(&proj, "build"));
-        assert!(eligible_project_build_dir(&build, &stop).is_none());
+        assert_eq!(
+            eligible_project_build_dir(&build, &whole).unwrap_err(),
+            Skip::Stays(CareReason::Tracked, None)
+        );
     }
 
     #[test]
@@ -2442,23 +2685,30 @@ mod tests {
         let d = tempfile::Builder::new().prefix("care-active-").tempdir().unwrap();
         let home = d.path().canonicalize().unwrap();
         let proj = home.join("Projects/active");
-        let stop = AtomicBool::new(false);
+        let whole = Limit::whole();
+        let recent = Skip::Stays(CareReason::Recent, None);
         write_old(&proj.join("package.json"), b"{}");
         write_old(&proj.join(".gitignore"), b"/dist/\n");
         write_git_index(&proj, &["package.json"]);
         write_old(&proj.join("dist/app.js"), b"built");
         write_old(&proj.join("src/pages/home.ts"), b"old source");
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_some());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &whole).is_ok());
 
         // Only a file far below the project changed.
         fs::write(proj.join("src/pages/home.ts"), b"written yesterday").unwrap();
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_none());
+        assert_eq!(
+            eligible_project_build_dir(&proj.join("dist"), &whole).unwrap_err(),
+            recent
+        );
 
         write_old(&proj.join("src/pages/home.ts"), b"old source");
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_some());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &whole).is_ok());
         fs::create_dir_all(proj.join(".git/logs")).unwrap();
         fs::write(proj.join(".git/logs/HEAD"), b"a new commit").unwrap();
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_none());
+        assert_eq!(
+            eligible_project_build_dir(&proj.join("dist"), &whole).unwrap_err(),
+            recent
+        );
     }
 
     #[test]
@@ -2518,14 +2768,14 @@ mod tests {
         let folder = home.join("node_modules");
         write_old(&folder.join("pkg/cli.js"), b"tool");
         std::os::unix::fs::symlink(&outside, folder.join("linked.js")).unwrap();
-        let stop = AtomicBool::new(false);
-        let (bytes, _) = folder_facts(&folder, true, &stop).unwrap();
+        let whole = Limit::whole();
+        let bytes = folder_facts(&folder, true, &whole).unwrap().bytes;
         assert_eq!(bytes, 4, "a link adds nothing");
         fs::create_dir(home.join("store")).unwrap();
         write_old(&home.join("store/shared.js"), b"kept by the package store");
         fs::hard_link(home.join("store/shared.js"), folder.join("shared.js")).unwrap();
         assert_eq!(
-            folder_facts(&folder, true, &stop).unwrap().0,
+            folder_facts(&folder, true, &whole).unwrap().bytes,
             4,
             "a shared file frees nothing"
         );
@@ -2575,12 +2825,15 @@ mod tests {
         let place = home.join(rule.place);
         let folder = place.join("Example-abc");
         write_old(&folder.join("Build/app.o"), b"object");
-        let stop = AtomicBool::new(false);
-        assert_eq!(eligible_cache_folder(rule, &place, &folder, &stop), Some(6));
-        assert!(eligible_cache_folder(rule, &place, &folder.join("Build"), &stop).is_none());
-        assert!(eligible_cache_folder(rule, &place, &place, &stop).is_none());
+        let whole = Limit::whole();
+        assert_eq!(eligible_cache_folder(rule, &place, &folder, &whole).unwrap().bytes, 6);
+        assert!(eligible_cache_folder(rule, &place, &folder.join("Build"), &whole).is_err());
+        assert!(eligible_cache_folder(rule, &place, &place, &whole).is_err());
         fs::write(folder.join("Build/new.o"), b"new").unwrap();
-        assert!(eligible_cache_folder(rule, &place, &folder, &stop).is_none());
+        assert_eq!(
+            eligible_cache_folder(rule, &place, &folder, &whole).unwrap_err(),
+            Skip::Stays(CareReason::Recent, Some(9))
+        );
     }
 
     #[test]
@@ -2661,5 +2914,196 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A project that nobody touched, with one build folder that Git ignores.
+    fn quiet_project(project: &Path, folder: &str) -> PathBuf {
+        write_old(&project.join("package.json"), b"{}");
+        write_old(&project.join(".gitignore"), format!("{folder}/\n").as_bytes());
+        write_git_index(project, &["package.json"]);
+        let build = project.join(folder);
+        write_old(&build.join("pkg/index.js"), b"made up");
+        build
+    }
+
+    #[test]
+    fn many_folders_in_documents_do_not_hide_the_other_places() {
+        let d = tempfile::Builder::new().prefix("care-share-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        crate::system_care::activity::set_test_programs(&[]);
+        for index in 0..600 {
+            fs::create_dir_all(home.join(format!("Documents/folder {index}/a/b"))).unwrap();
+        }
+        quiet_project(&home.join("Projects/shop"), "node_modules");
+        quiet_project(&home.join("Work/group/site"), "dist");
+        let (found, source) = discover_project_build_dirs(&home, &AtomicBool::new(false));
+        let mut names: Vec<_> = found.iter().map(|pick| pick.source.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["Project builds · shop", "Project builds · site"],
+            "{}",
+            source.status
+        );
+    }
+
+    #[test]
+    fn a_folder_that_stays_is_named_with_its_reason_and_the_largest_comes_first() {
+        let d = tempfile::Builder::new().prefix("care-reasons-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        crate::system_care::activity::set_test_programs(&[]);
+        let project = |name: &str| home.join("Projects").join(name);
+        let keys = quiet_project(&project("shop"), "node_modules");
+        write_old(&keys.join("pkg/test/server.pem"), &[0; 500]);
+        // The list of public authorities is no key, so this one is offered.
+        let public = quiet_project(&project("python"), ".venv");
+        write_old(&public.join("lib/certifi/cacert.pem"), b"public");
+        let fresh = quiet_project(&project("fresh"), "target");
+        fs::write(fresh.join("new.o"), b"new").unwrap();
+        quiet_project(&project("active"), "dist");
+        fs::write(project("active").join("notes.md"), b"today").unwrap();
+        quiet_project(&project("kept"), "build");
+        write_git_index(&project("kept"), &["build/pkg/index.js"]);
+
+        let (found, source) = discover_project_build_dirs(&home, &AtomicBool::new(false));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].source, "Project builds · python");
+        assert_eq!((source.status.as_str(), source.count), ("Checked", 1));
+        let mut rows: Vec<_> = source
+            .excluded
+            .iter()
+            .map(|row| (row.name.as_str(), row.reason, row.bytes))
+            .collect();
+        assert_eq!(rows[0], ("shop · node_modules", CareReason::Private, Some(507)));
+        assert_eq!(rows[1], ("fresh · target", CareReason::Recent, Some(10)));
+        rows[2..].sort_by_key(|row| row.0);
+        assert_eq!(
+            rows[2..],
+            [
+                ("active · dist", CareReason::Recent, None),
+                ("kept · build", CareReason::Tracked, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_above_the_limit_says_so_with_a_lower_bound_and_a_key_is_never_hidden_by_it() {
+        let d = tempfile::Builder::new().prefix("care-large-").tempdir().unwrap();
+        let folder = d.path().canonicalize().unwrap().join("node_modules");
+        for index in 0..8 {
+            write_old(&folder.join(format!("{index}.js")), b"1234");
+        }
+        let limit = |entries| Limit {
+            entries,
+            ..Limit::whole()
+        };
+        assert_eq!(folder_facts(&folder, true, &limit(8)).unwrap().bytes, 32);
+        assert_eq!(
+            folder_facts(&folder, true, &limit(7)).unwrap_err(),
+            Skip::Stays(CareReason::Large, Some(28))
+        );
+        fs::create_dir(folder.join("a")).unwrap();
+        write_old(&folder.join("a/id_rsa"), b"key");
+        assert_eq!(
+            folder_facts(&folder, true, &limit(10)).unwrap_err(),
+            Skip::Stays(CareReason::Private, Some(35))
+        );
+        assert_eq!(
+            Limit::whole().entries,
+            Limit::new(&AtomicBool::new(false), TURN).entries
+        );
+    }
+
+    #[test]
+    fn a_stop_or_the_end_of_the_time_ends_every_long_look() {
+        let d = tempfile::Builder::new().prefix("care-stop-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        crate::system_care::activity::set_test_programs(&[]);
+        let project = home.join("Projects/shop");
+        let build = quiet_project(&project, "node_modules");
+        let stop = AtomicBool::new(true);
+        for limit in [
+            Limit {
+                stop: &stop,
+                ..Limit::whole()
+            },
+            Limit::new(&AtomicBool::new(false), Duration::ZERO),
+        ] {
+            assert_eq!(
+                project_untouched_for_days(&project, 30, &limit).unwrap_err(),
+                Skip::Ended
+            );
+            assert_eq!(folder_facts(&build, true, &limit).unwrap_err(), Skip::Ended);
+            // Time that ran out is no reason to call a folder large.
+            let mut review = Review::default();
+            assert!(!look_at_build(&mut review, &build, &limit));
+            assert!(review.picks.is_empty() && review.excluded.is_empty());
+        }
+        let (found, source) = discover_project_build_dirs(&home, &stop);
+        assert_eq!((found.len(), source.status.as_str()), (0, "Partial"));
+
+        // The same folder is ready to move until the person stops.
+        let mut review = Review::default();
+        assert!(look_at_build(&mut review, &build, &Limit::whole()));
+        stop.store(false, Relaxed);
+        let mut rules = super::super::Rules::for_picks(&review.picks, Default::default(), &stop);
+        assert!(rules.eligible(&review.picks[0]));
+        stop.store(true, Relaxed);
+        assert!(!rules.eligible(&review.picks[0]));
+    }
+
+    #[test]
+    fn places_with_whole_cache_folders_take_turns_and_say_what_stays() {
+        let d = tempfile::Builder::new().prefix("care-shelves-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        crate::system_care::activity::set_test_programs(&[]);
+        let rules = rules_for(System::Mac);
+        let place = |name: &str| home.join(rules.iter().find(|rule| rule.name == name).unwrap().place);
+        for index in 0..300 {
+            write_old(
+                &place("Xcode · DerivedData").join(format!("App-{index}/a.o")),
+                b"object",
+            );
+        }
+        write_old(&place("CocoaPods cache").join("Release/a.h"), b"header");
+        fs::create_dir_all(place("CocoaPods cache").join("Busy")).unwrap();
+        fs::write(place("CocoaPods cache").join("Busy/b.h"), b"new").unwrap();
+        let (found, sources) = review_cache_folders(&home, true, &rules, &Limit::whole());
+        let row = |name: &str| sources.iter().find(|source| source.name == name).unwrap();
+        assert_eq!(found.len(), 257);
+        assert_eq!(
+            (
+                row("Xcode · DerivedData").status.as_str(),
+                row("Xcode · DerivedData").count
+            ),
+            ("Partial", 256)
+        );
+        let pods = row("CocoaPods cache");
+        assert_eq!((pods.status.as_str(), pods.count), ("Checked", 1));
+        assert_eq!(pods.excluded[0].name, "Busy");
+        assert_eq!(
+            (pods.excluded[0].reason, pods.excluded[0].bytes),
+            (CareReason::Recent, Some(3))
+        );
+        assert_eq!(row("Yarn downloads").status, "Missing");
+    }
+
+    #[test]
+    fn a_build_folder_that_changed_after_it_was_offered_stays() {
+        let d = tempfile::Builder::new().prefix("care-changed-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        crate::system_care::activity::set_test_programs(&[]);
+        let build = quiet_project(&home.join("Projects/shop"), "node_modules");
+        let (found, _) = discover_project_build_dirs(&home, &AtomicBool::new(false));
+        let eligible = || super::super::eligible_at(&home, &found[0]);
+        assert!(eligible());
+        write_old(&build.join("late.key"), b"key");
+        assert!(!eligible());
+        fs::remove_file(build.join("late.key")).unwrap();
+        assert!(eligible());
+        // Another folder under the same name is not the one that the person saw.
+        fs::rename(&build, home.join("aside")).unwrap();
+        quiet_project(&home.join("Projects/shop"), "node_modules");
+        assert!(!eligible());
     }
 }

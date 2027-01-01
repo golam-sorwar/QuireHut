@@ -326,6 +326,7 @@ fn review(scope: &Scope, stop: &AtomicBool, available: impl Fn(&Path, &str) -> b
         scan.sources.push(CareSource {
             waiting: None,
             returns: None,
+            excluded: vec![],
             name: name.into(),
             count: scan.picks.len() - before,
             status: status.into(),

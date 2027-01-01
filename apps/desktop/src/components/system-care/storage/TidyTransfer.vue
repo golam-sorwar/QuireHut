@@ -39,7 +39,7 @@ function reset() {
   busy.value = message.value = job.value = '';
   from.value = to.value = plan.value = undefined;
 }
-watch([() => props.context.visible, () => props.context.tabId], reset);
+watch(() => props.context.tabId, reset);
 onBeforeUnmount(reset);
 
 async function choose(source: boolean) {
@@ -83,7 +83,7 @@ async function start() {
       message.value = 'The selection or destination changed. Review the updated totals.';
       return;
     }
-    if (!props.context.visible || props.context.busy) return;
+    if (props.context.busy) return;
     busy.value = 'Starting the copy…';
     const id = await call('startTransfer', { request: r });
     if (ticket === serial) {

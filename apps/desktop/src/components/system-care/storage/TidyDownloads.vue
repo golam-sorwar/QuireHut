@@ -69,7 +69,7 @@ function clear() {
   busy.value = error.value = '';
 }
 watch(withheld, clear, { flush: 'sync' });
-watch([() => props.context.visible, () => props.context.tabId, () => props.historyOnly], clear);
+watch([() => props.context.tabId, () => props.historyOnly], clear);
 onBeforeUnmount(clear);
 
 async function open(mode: 'preview' | 'history') {
@@ -187,8 +187,7 @@ async function apply() {
         be excluded.
       </small>
       <small v-if="confirming && !undo"
-        >Creates missing folders. Undo in Safety Net leaves empty folders. Names and locations stay on this device for
-        undo.</small
+        >Creates missing folders. Undo in Recovery leaves empty folders. Names and locations stay on this device for undo.</small
       >
       <small v-if="confirming">Existing names are never replaced. Changed files are skipped.</small>
       <div class="actions">

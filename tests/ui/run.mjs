@@ -388,7 +388,7 @@ const flows = {
       const entry = active.getByTestId('sc-check-item');
       await entry.waitFor();
       assert.equal(await entry.count(), 1);
-      assert(await active.getByTestId('sc-review-plan').isDisabled());
+      assert(await active.getByTestId('sc-check-apply').isDisabled());
       assert(!(await entry.isChecked()));
       await entry.check();
       await room('Space');
@@ -458,11 +458,8 @@ const flows = {
       await room('Overview');
       assert(await entry.isChecked(), 'room changes preserve the shared selection');
       await shot('care-review');
-      await active.getByTestId('sc-review-plan').click();
       const move = active.getByTestId('sc-check-apply');
-      assert(await move.isDisabled());
       assert.equal(digest(cacheFile), original);
-      await active.getByTestId('sc-check-closed').check();
       await shot('care-plan');
       await move.click();
       await active.getByTestId('sc-check-finished').waitFor();
@@ -482,8 +479,6 @@ const flows = {
       await start.click();
       await active.getByTestId('sc-check-cleanup').click();
       await active.getByTestId('sc-check-item').check();
-      await active.getByTestId('sc-review-plan').click();
-      await active.getByTestId('sc-check-closed').check();
       renameSync(cacheFile, join(out, 'Earlier cache'));
       writeFileSync(cacheFile, 'Different cache');
       const replacement = digest(cacheFile);
@@ -678,7 +673,7 @@ const flows = {
       await matches.getByRole('radio', { name: /Keep Nested.txt/ }).check();
       await matches.getByRole('checkbox', { name: /Move Second.txt/ }).check();
       await matches.getByTestId('sc-review-exact').click();
-      await active.getByTestId('sc-review-plan').click();
+      await active.getByTestId('sc-check-apply').waitFor();
       const keepers = await active.getByTestId('sc-confirm-keeper').allInnerTexts();
       assert.equal(keepers.length, 2);
       assert.match(keepers.join(' '), /Keep .*Example[.]txt/);
@@ -791,7 +786,7 @@ const flows = {
       [1024, 640],
     ]) {
       await page.setViewportSize({ width, height });
-      for (const label of ['Overview', 'Clean up', 'Space', 'Apps', 'Speed', 'Privacy', 'Fix it', 'Safety Net']) {
+      for (const label of ['Overview', 'Clean up', 'Space', 'Apps', 'Speed', 'Privacy', 'Fix it', 'Recovery']) {
         await room(label);
         await active.evaluate((el) => {
           el.scrollTop = 0;

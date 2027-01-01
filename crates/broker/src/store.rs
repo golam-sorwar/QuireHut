@@ -313,9 +313,7 @@ impl Broker {
         let work = places.cache.join("work");
         let (scratch, lock) = workspace(&work)?;
         let restored = recover_renames(&places.config);
-        let settings: Settings = read(&places.config.join("settings.json"))
-            .filter(|s: &Settings| s.check().is_ok())
-            .unwrap_or_default();
+        let settings = settings::preferences(&places.config.join("settings.json")).unwrap_or_default();
         let out = shell.clone();
         let program = Program {
             exe: places.worker.clone(),
@@ -701,10 +699,17 @@ impl Broker {
     }
     /// Only for the background, which first makes sure that `at` can be believed.
     pub(crate) fn release_held_caches(&self, at: u64) {
-        let days = self.lock().settings.care_auto_release_days;
-        if let Some(days) = days {
-            let _ = self.cleanup.release_expired(self, days, at);
+        if self.care_releasing() {
+            let _ = self.cleanup.release_expired(self, at);
         }
+    }
+    /// The days that the person is told about when something moves to Recovery now.
+    pub(crate) fn care_release_days(&self) -> Option<u32> {
+        self.lock().settings.care_auto_release_days
+    }
+    /// Off as soon as the setting is, and when QuireHut closes.
+    pub(crate) fn care_releasing(&self) -> bool {
+        self.care_release_days().is_some() && self.release.on()
     }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
         let chosen = read::<PathBuf>(&self.config().join("scratch.json"));
@@ -4411,20 +4416,21 @@ impl Broker {
                 grant,
                 recursive,
                 photos,
+                from,
             } => {
                 let report = self.care.task(&id, Some(&grant), |scope, stop| {
                     let root = scope.ok_or_else(|| FfError::invalid("choose a folder"))?;
-                    crate::system_care::duplicates::find(self, &root, recursive, photos, stop)
+                    crate::system_care::duplicates::find(self, &root, recursive, photos, from, stop)
                 })?;
                 self.care.offer_copies(&grant, &report);
                 to_json(report)
             }
-            Command::CareHomeDuplicates { id, photos } => {
+            Command::CareHomeDuplicates { id, photos, from } => {
                 self.care_folder_access()?;
                 let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
                 let scope = self.care.home_copies(&home)?;
                 let mut report = self.care.task(&id, None, |_, stop| {
-                    crate::system_care::duplicates::find_home(self, &scope, photos, stop)
+                    crate::system_care::duplicates::find_home(self, &scope, photos, from, stop)
                 })?;
                 self.care_folder_access()?;
                 report.set_grant(self.care.offer_home_copies(scope, &report));
@@ -4457,7 +4463,7 @@ impl Broker {
                 self.cleanup.nothing_installing(&programs)?;
                 done()
             }
-            Command::CareRecovery => to_json(self.cleanup.recovery(self.config())?),
+            Command::CareRecovery => to_json(self.cleanup.review(self)?),
             Command::CareShowRecovery => {
                 self.cleanup.show_recovery(self)?;
                 done()
@@ -4472,6 +4478,13 @@ impl Broker {
             Command::CareScanProgress { id, paused } => to_json(self.care.progress(&id, paused)),
             Command::EnterCareFolder { grant, token } => to_json(self.care.enter(&grant, &token)?),
             Command::CareReference { grant, protect } => to_json(self.care.reference(&grant, protect)?),
+            Command::CarePhones { id } => {
+                self.care_folder_access()?;
+                to_json(self.care.task(&id, None, |_, stop| {
+                    self.cleanup
+                        .checked(|| crate::system_care::phones::phones(self.care_protected(), stop))
+                })?)
+            }
             Command::CareExtraSources { id } => to_json(self.care.task(&id, None, |_, stop| {
                 self.cleanup
                     .checked(|| crate::system_care::cleanup::extra_sources(self.care_protected(), stop))
@@ -4484,9 +4497,9 @@ impl Broker {
                 self.care.forget(&grant);
                 done()
             }
-            Command::CancelSystemCare { id } => {
+            Command::CancelSystemCare { id, change } => {
                 if id == "care-moves" {
-                    self.cleanup.stop();
+                    self.cleanup.stop(change.as_deref().unwrap_or_default());
                 }
                 self.care.cancel(&id);
                 done()

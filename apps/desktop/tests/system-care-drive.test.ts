@@ -219,7 +219,7 @@ it('requires an explicit keeper and a separate tick before a verified copy is ad
   await flushPromises();
   const review = wrapper.get('[data-testid=sc-review-exact]');
   expect(review.attributes('disabled')).toBeDefined();
-  const move = wrapper.get('input[aria-label="Move one to Safety Net"]');
+  const move = wrapper.get('input[aria-label="Move one to Recovery"]');
   expect(move.attributes('disabled')).toBeDefined();
   await wrapper.get('input[aria-label="Keep two in selected folder"]').setValue();
   await move.setValue(true);
@@ -266,14 +266,14 @@ it('reviews several groups at once and requires fresh selections after filtering
     ['D', 'C'],
   ]) {
     await wrapper.get('input[aria-label="Keep ' + keep + ' in selected folder"]').setValue();
-    await wrapper.get('input[aria-label="Move ' + move + ' to Safety Net"]').setValue(true);
+    await wrapper.get('input[aria-label="Move ' + move + ' to Recovery"]').setValue(true);
   }
   const action = wrapper.get('[data-testid=sc-review-exact]');
   const search = wrapper.get('input[type=search]');
   await search.setValue('A');
   expect(action.attributes('disabled')).toBeDefined();
   await search.setValue('');
-  for (const name of ['A', 'C']) await wrapper.get('input[aria-label="Move ' + name + ' to Safety Net"]').setValue(true);
+  for (const name of ['A', 'C']) await wrapper.get('input[aria-label="Move ' + name + ' to Recovery"]').setValue(true);
   await action.trigger('click');
   await flushPromises();
   expect(mocks.call).toHaveBeenLastCalledWith('careCopyReview', {
@@ -308,8 +308,10 @@ it('compares file sizes without retaining handles or requiring content inspectio
   expect(wrapper.text()).toContain('Compare PDF pages');
   expect(mocks.call.mock.calls.map(([name]) => name)).toEqual(['pickFiles', 'forget']);
   expect(mocks.call).toHaveBeenLastCalledWith('forget', { handles: ['a', 'b'] });
+  // The result is still there after a look at another tab.
   await wrapper.setProps({ context: { ...context, visible: false } });
-  expect(wrapper.text()).not.toContain('Smaller.pdf');
+  await wrapper.setProps({ context });
+  expect(wrapper.text()).toContain('2.5 KB smaller');
   wrapper.unmount();
 });
 

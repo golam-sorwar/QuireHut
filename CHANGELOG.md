@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 · Clean up with a clear way back
 
 - Send cells to a note right after opening a spreadsheet. Before, this could stop with “Processing stopped unexpectedly” while QuireHut was still looking for unsaved work.
+- Computer Care: review and confirm a cleanup on one page. It says what would move, what stays and why, what you can undo and what needs the Trash. The result shows the free space measured before and after, apart from the size of the files.
+- Computer Care: caches of a closed Firefox, and of a Chrome that crashed, are offered again. This was checked on Linux. Profiles from Snap, Flatpak and other usual places on Linux are found too.
+- Computer Care: **Documents** with hundreds of folders no longer keeps projects in other places from being found. Build folders with up to 300,000 files are checked, and a folder that stays is named with the reason.
+- Computer Care: a check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay when you look at another tab. When four checks run, the next ones wait their turn and say so. **Stop** now also ends putting back, deleting and moving to Trash before the next file.
+- Computer Care: **Auto-release held caches** covers only what you move while it is on. Groups you moved earlier wait for you.
+- Compare large libraries for copies in parts, the largest files first, and go on with **Compare the next part**. Before, the search ended at its limit.
+- See phone backups and Xcode support files by device, with older ones marked. Nothing is removed.
+- See the other files of an app before you remove it. They stay until you choose.
+- **Safety Net** is now called **Recovery**. Your held files and settings are the same.
 
 ## 1.5.0 · Safer hand-offs between the studios
 

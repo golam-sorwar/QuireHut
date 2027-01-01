@@ -14,7 +14,7 @@ afterEach(() => {
   timeline.value = [];
 });
 
-describe('Job speed in Safety Net', () => {
+describe('Job speed in Recovery', () => {
   it('records only confirmed speed changes and undo, never a failed save or preview', async () => {
     const panel = mount(SpeedChoice, { props: { enabled: true, waiting: null } });
     await panel.get('[data-testid=sc-performance-speed]').setValue('eco');

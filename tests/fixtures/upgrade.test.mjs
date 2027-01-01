@@ -94,12 +94,12 @@ test('Browser that is off must exit silently on a valid handshake without creati
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  const run = () => checkBrowserLaunch(program, '1.5.0');
+  const run = () => checkBrowserLaunch(program, '1.6.0');
   run();
   equal(seen.length, 2, 'a new profile and one with saved pages');
   equal(seen[0].choices, false);
   // The program corrects a record of another version, so this one has to be exact.
-  equal(seen[1].choices.version, '1.5.0');
+  equal(seen[1].choices.version, '1.6.0');
   equal(seen[1].choices.browser, 'disabled');
   for (const { file, args, options, config } of seen) {
     equal(file, program);

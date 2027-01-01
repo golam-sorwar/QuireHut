@@ -1,36 +1,28 @@
 One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
-## New in 1.5.0
+## New in 1.6.0
 
-Move work between the studios, check it before it changes and take it back afterwards.
+Computer Care shows what it would change, asks before anything moves and lets you take moves back.
 
-**Studios**
+**Clean up**
 
-- **Document Studio:** save one letter per person in a folder and go on after a stop. Keep your own templates and reusable text, place words around a picture and check a saved copy.
-- **Spreadsheet Studio:** check every sheet of a workbook, find the formulas that use a cell on any sheet, print charts and put cells back from an earlier file.
-- **Notes & Reminders:** restore a backup after seeing what would change, copy files into the notebook and make follow-up tasks from a table.
-- **JSON Studio and API Studio:** check large JSON files, keep chosen replies and conversations, listen to GraphQL subscriptions and test signed webhooks.
+- **One page to review:** see what would move, what stays and why, and what needs the Trash. Then confirm once.
+- **A result you can check:** it shows the free space measured before and after, apart from the size of the files.
+- **Look at another tab:** a check, your choice and a running move in **Care Check**, and for caches, copies and Recovery in **Clean up**, stay. **Stop** ends a change before the next file.
+- **Recovery** is the new name of Safety Net. Your held files and settings are the same.
+- **Auto-release held caches** is off until you turn it on. It covers only what you move while it is on.
 
-**Between the studios**
+**Find more**
 
-- **Send to:** what you send is checked for its size first, and **Undo sending** takes it back.
-- **Refresh:** bring new rows into a sheet, a document or a note. You see the difference first and can go back to earlier values.
-- **Scans:** turn a scanned table into cells and correct them beside the page.
+- Caches of a closed Firefox, and of a Chrome that crashed, are offered again. On Linux, browsers from Snap, Flatpak and other usual places are found too.
+- Projects are found in **Documents** with hundreds of folders. A folder that stays is named with the reason.
+- Large libraries are compared for copies in parts, the largest files first.
+- See phone backups and Xcode support files by device. Nothing is removed.
+- See the other files of an app before you remove it. They stay until you choose.
 
-**Everywhere**
+**Also fixed:** cells can be sent to a note right after a spreadsheet opens.
 
-- Home can offer the tabs of your last day. Nothing opens by itself.
-- Browser Reader Mode is back on Linux, Mac and Windows. It starts off for new users. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on. Reading pages on Windows and Mac still needs a check on a real computer.
-- Menus show their shortcuts, and more can be done without dragging.
-
-**Results you can rely on**
-
-- **PDFs:** attached files stay when documents are joined, or the result names what is missing. PDF to Word, Excel and text reads tables, chapter headings and slightly tilted scans better.
-- **Spreadsheets:** type below and beside the data. Formulas without saved results are calculated. Numbers of ODS files stay numbers.
-- **After a crash:** picture edits and unfinished forms come back too.
-- **ZIP files:** files keep their dates.
-
-**Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.
+Computer Care was tried with made-up files on Linux. On Windows and Mac, automatic tests cover parts of it, but not finding a closed browser, and nobody has used these changes there by hand yet.
 
 ## Download
 
@@ -38,10 +30,10 @@ One file for each system. Check it against the checksum on this page before you 
 
 | Your computer | Download | Size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-setup.exe) | about 443 MB | Open the file. Everything is included, and set-up needs no internet |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-apple-silicon.dmg) | about 137 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-intel.dmg) | about 147 MB | Drag the application to *Applications* |
-| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.AppImage) | about 235 MB | Allow the file to run under *Properties*, then open it |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-windows-x64-setup.exe) | about 444 MB | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-macos-apple-silicon.dmg) | about 138 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-macos-intel.dmg) | about 149 MB | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/QuireHut-linux-x64.AppImage) | about 236 MB | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
@@ -49,7 +41,7 @@ The other files in the list below are for updates and for checking. You don't ne
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.6.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)

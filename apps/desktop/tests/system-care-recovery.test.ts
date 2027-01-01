@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareRecovery } from '@/bindings/CareRecovery';
+import { careProgress } from '@/lib/store';
 import CacheReview from '@/components/system-care/cleanup/CacheReview.vue';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 
@@ -87,11 +88,44 @@ describe('cleanup review and recovery', () => {
     expect(call.mock.calls.filter(([name]) => name === 'careDiscardCache')).toHaveLength(1);
   });
 
-  it('returns to Safety Net after inspecting Recovery without showing cleanup tools', async () => {
+  it('deletes nothing when Stop is pressed while it asks about an open program', async () => {
+    const npm = { ...cache, source: 'npm downloads' };
+    const script = { ...other, source: 'VS Code · compiled scripts' };
+    call.mockImplementation(async (name, args) =>
+      name === 'careRecovery'
+        ? { ...records, batches: [{ batch: 'held', cache: true, when: 1, items: [npm, script] }] }
+        : name === 'careDiscardCache'
+          ? args.items.includes(npm.id)
+            ? {
+                batch: '',
+                outcomes: [
+                  { ...npm, status: 'ask', open: ['Node'] },
+                  { ...script, status: 'waiting' },
+                ],
+              }
+            : { batch: 'held', outcomes: [{ ...script, status: 'discarded' }] }
+          : null,
+    );
+    const { panel, click } = open();
+    await click('recovery');
+    await click('discard');
+    await panel.get(field('discard-word')).setValue('DELETE');
+    await click('clean-confirm');
+    await click('changing-stop');
+    expect(call.mock.calls.filter(([name]) => name === 'careDiscardCache')).toHaveLength(1);
+    expect(
+      panel
+        .get(field('clean-results'))
+        .text()
+        .match(/You stopped this/g),
+    ).toHaveLength(2);
+  });
+
+  it('returns to Recovery after inspecting Recovery without showing cleanup tools', async () => {
     call.mockResolvedValueOnce(records);
     const panel = mount(CacheReview, { props: { safety: true, context: { ...context, guidedTask: 'recovery' } } });
     await flushPromises();
-    expect(panel.get(field('task-back')).text()).toContain('Safety Net');
+    expect(panel.get(field('task-back')).text()).toContain('Recovery');
     expect(panel.find(field('quick')).exists()).toBe(false);
     await panel.get(field('task-back')).trigger('click');
     expect(panel.emitted('close')).toHaveLength(1);
@@ -197,7 +231,10 @@ describe('cleanup review and recovery', () => {
     expect(call).toHaveBeenLastCalledWith('careApply', { plan: plan.plan, items: [copy.id] });
     expect(panel.get(field('clean-results')).text()).toContain('Skipped');
     expect(panel.find(field('clean-undo')).exists()).toBe(false);
+    // Another tab in front keeps the result. A different Computer Care tab never sees these names.
     await panel.setProps({ context: { ...context, visible: false } });
+    expect(panel.html()).toContain('demo.pdf');
+    await panel.setProps({ context: { ...context, tabId: 'another' } });
     expect(panel.html()).not.toContain('demo.pdf');
   });
 
@@ -277,6 +314,105 @@ describe('cleanup review and recovery', () => {
     expect(result).toContain('empty');
     await click('open-trash');
     expect(call).toHaveBeenLastCalledWith('careOpenTrash');
+  });
+
+  it('keeps a review, its question and a running deletion through a tab change, and stops what is left', async () => {
+    const { panel, click } = open();
+    const scripts = ['one', 'two', 'three'].map((id) => ({
+      ...cache,
+      id,
+      name: 'Cache item ' + id,
+      source: 'VS Code · compiled scripts',
+      releases: true,
+    }));
+    const expires = new Date(2027, 1, 3, 12).getTime();
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 0,
+      batches: [
+        { batch: 'dated', cache: true, when: 2000, expires, items: [...scripts, cache] },
+        { batch: 'kept', cache: true, when: 1000, items: [scripts[0]] },
+      ],
+    });
+    await click('recovery');
+    expect(panel.findAll(field('expires'))).toHaveLength(1);
+    expect(panel.get(field('expires')).text()).toContain('3 items released after');
+    expect(panel.get(field('expires')).text()).toContain('2027');
+    await panel.findAll(field('discard'))[1]!.trigger('click');
+    const away = { context: { ...context, visible: false } };
+    await panel.setProps(away);
+    expect(panel.find('[role="dialog"]').exists()).toBe(false);
+    await panel.setProps({ context });
+    expect(panel.get('[role="dialog"]').text()).toContain('1 item');
+    await click('clean-cancel');
+
+    await panel.findAll(field('discard'))[0]!.trigger('click');
+    await panel.get(field('discard-word')).setValue('DELETE');
+    let finish!: (reply: unknown) => void;
+    call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await click('clean-confirm');
+    careProgress.value = { item: 'one', status: 'discarded' };
+    careProgress.value = { item: 'of-another-tab', status: 'moved' };
+    await flushPromises();
+    expect(panel.text()).toContain('Deleting · 1 of 4');
+    await panel.setProps(away);
+    expect(call).not.toHaveBeenCalledWith('cancelSystemCare', expect.anything());
+    await panel.setProps({ context });
+    await click('changing-stop');
+    expect(call).toHaveBeenLastCalledWith('cancelSystemCare', { id: 'care-moves', change: 'dated' });
+    finish({
+      batch: 'dated',
+      outcomes: [...scripts, cache].map((item, i) => ({ ...item, status: i ? 'stopped' : 'discarded' })),
+    });
+    await flushPromises();
+    const result = panel.get(field('clean-results')).text();
+    expect(result).toContain('Permanently deleted');
+    expect(result.match(/You stopped this · Left where it was/g)).toHaveLength(3);
+  });
+
+  it('keeps the result of a running change when the list of tools is asked for meanwhile', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce(records);
+    await click('recovery');
+    await click('restore-groups');
+    await panel.get(field('clean-closed')).setValue(true);
+    let finish!: (reply: unknown) => void;
+    call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    call.mockResolvedValueOnce({
+      batch: 'secret-caches',
+      outcomes: [cache, other].map((item) => ({ ...item, status: 'restored' })),
+    });
+    await click('clean-confirm');
+    await panel.setProps({ context: { ...context, guidedTask: 'tools' } });
+    finish({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'restored' }] });
+    await flushPromises();
+    expect(panel.find(field('clean-results')).exists()).toBe(true);
+    // Asked for again when nothing runs, the list opens.
+    await panel.setProps({ context });
+    await panel.setProps({ context: { ...context, guidedTask: 'tools' } });
+    expect(panel.find(field('clean-results')).exists()).toBe(false);
+  });
+
+  it('restores no further group after Stop and names each file that stays', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce(records);
+    await click('recovery');
+    await click('restore-groups');
+    await panel.get(field('clean-closed')).setValue(true);
+    let finish!: (reply: unknown) => void;
+    call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await click('clean-confirm');
+    await click('changing-stop');
+    expect(call).toHaveBeenLastCalledWith('cancelSystemCare', { id: 'care-moves', change: 'secret-copies' });
+    finish({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'restored' }] });
+    await flushPromises();
+    expect(call.mock.calls.filter(([name]) => name === 'careRestore')).toHaveLength(1);
+    expect(
+      panel
+        .get(field('clean-results'))
+        .text()
+        .match(/You stopped this/g),
+    ).toHaveLength(2);
   });
 
   it('says what was released and when Trash did not take an item', async () => {

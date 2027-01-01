@@ -31,6 +31,7 @@ import type { CareVitals } from '@/bindings/CareVitals';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
 import type { CareScanProgress } from '@/bindings/CareScanProgress';
 import type { CareExtraReview } from '@/bindings/CareExtraReview';
+import type { CarePhones } from '@/bindings/CarePhones';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareResult } from '@/bindings/CareResult';
 import type { CareRecovery } from '@/bindings/CareRecovery';
@@ -225,6 +226,7 @@ interface Results {
   enterCareFolder: Grant;
   careReference: boolean;
   careExtraSources: CareExtraReview;
+  carePhones: CarePhones;
   forgetCareFolder: null;
   systemCare: SystemCareSnapshot;
   careApps: AppsInventory;
