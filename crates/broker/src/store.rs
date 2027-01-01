@@ -313,7 +313,7 @@ impl Broker {
         let work = places.cache.join("work");
         let (scratch, lock) = workspace(&work)?;
         let restored = recover_renames(&places.config);
-        let settings = settings::preferences(&places.config.join("settings.json")).unwrap_or_default();
+        let settings = settings::at_start(&places.config.join("settings.json"));
         let out = shell.clone();
         let program = Program {
             exe: places.worker.clone(),

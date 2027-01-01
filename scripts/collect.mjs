@@ -45,7 +45,7 @@ if (name === 'linux-x64' && appImage) {
     `installers/${base}.AppImage`,
     'packaging/install.py',
     'apps/desktop/src-tauri/icons/icon.png',
-    'apps/desktop/src-tauri/artwork/sidebar.bmp',
+    ...readdirSync(join(root, 'apps/desktop/src-tauri/artwork/setup')).map((file) => `apps/desktop/src-tauri/artwork/setup/${file}`),
     './LICENSE',
   ], { cwd: root });
 }
