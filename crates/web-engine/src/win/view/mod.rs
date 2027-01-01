@@ -95,7 +95,6 @@ pub(super) struct View {
     /// The `https://` address tried instead of an `http://` one, and then its navigation.
     upgrade_to: RefCell<Option<String>>,
     upgrade_navigation: Cell<Option<u64>>,
-    certificate_seen: Cell<bool>,
     last_changed: Cell<Option<Instant>>,
     changed_due: Cell<bool>,
     leave: Cell<leave::Leave>,
@@ -169,7 +168,6 @@ impl View {
             popup_navigation: Cell::new(None),
             upgrade_to: RefCell::new(None),
             upgrade_navigation: Cell::new(None),
-            certificate_seen: Cell::new(false),
             last_changed: Cell::new(None),
             changed_due: Cell::new(false),
             leave: Cell::default(),

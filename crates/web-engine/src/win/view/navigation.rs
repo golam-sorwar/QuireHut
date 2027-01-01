@@ -56,7 +56,6 @@ impl View {
         }
         match verdict {
             Verdict::Open => {
-                self.certificate_seen.set(false);
                 self.ended.set(false);
                 let mut page = self.page.borrow_mut();
                 page.loading = true;
@@ -188,7 +187,7 @@ impl View {
         let reason = match status {
             _ if success => None,
             COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => None,
-            status if is_certificate(status) && self.certificate_seen.get() => None,
+            status if is_certificate(status) => Some(Failure::Certificate),
             _ if upgrading => Some(Failure::NoSecureConnection),
             status => Some(failure(status)),
         };
@@ -208,7 +207,6 @@ impl View {
         // SAFETY: a COM call on the UI thread on arguments of this event.
         unsafe { args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)? };
         if !self.closed.get() {
-            self.certificate_seen.set(true);
             self.fail(Failure::Certificate);
         }
         Ok(())

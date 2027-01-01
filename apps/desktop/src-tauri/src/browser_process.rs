@@ -235,6 +235,23 @@ fn system_engine() -> Option<&'static str> {
     })
 }
 
+/// The folders of this computer without those inside the AppImage. Browsers from Flatpak and Snap register in some
+/// of them, and "Open in default browser" has to find those.
+#[cfg(target_os = "linux")]
+fn system_data() -> std::ffi::OsString {
+    let inside = std::env::var_os("APPDIR").filter(|folder| !folder.is_empty());
+    let given = std::env::var_os("XDG_DATA_DIRS").unwrap_or_default();
+    let mut folders: Vec<_> = std::env::split_paths(&given)
+        .filter(|folder| folder.is_absolute() && !inside.as_ref().is_some_and(|inside| folder.starts_with(inside)))
+        .collect();
+    for usual in ["/usr/local/share", "/usr/share"] {
+        if !folders.iter().any(|folder| folder == std::path::Path::new(usual)) {
+            folders.push(usual.into());
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| "/usr/local/share:/usr/share".into())
+}
+
 struct Session {
     input: ChildStdin,
     child: Arc<Mutex<std::process::Child>>,
@@ -285,7 +302,7 @@ impl Session {
         if std::env::var_os("APPIMAGE").is_some() {
             if let Some(folder) = system_engine() {
                 cmd.env("LD_LIBRARY_PATH", folder)
-                    .env("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+                    .env("XDG_DATA_DIRS", system_data())
                     .current_dir("/");
             } else {
                 for key in [

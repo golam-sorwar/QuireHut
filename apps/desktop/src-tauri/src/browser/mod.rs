@@ -319,8 +319,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            // A click in the other pane of a split makes that pane current.
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            // A click in the other pane of a split makes that pane current, and so does a page that failed there.
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Pane(id)) => {
                 if tabs.selected != Some(Page::Web)
                     || !tabs.readers.split_tab().is_some_and(|t| t.id == id)
@@ -819,8 +819,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::Find(_) => return,
             #[cfg(all(any(target_os = "linux", windows), feature = "project-preview"))]
             Action::Shortcut(..) => return,
+            #[cfg(feature = "project-preview")]
+            Action::Pane(_) => return,
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
-            Action::Pane(_) | Action::Parting(..) => return,
+            Action::Parting(..) => return,
             #[cfg(target_os = "macos")]
             Action::Menu(..) => return,
             Action::Writing(editor::Event::Generate(_))

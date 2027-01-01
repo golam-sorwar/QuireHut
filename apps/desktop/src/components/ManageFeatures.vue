@@ -30,7 +30,7 @@ const cards = [
     icon: 'pen',
     name: 'Writing Assistant',
     summary:
-      'Select text and right-click in the Browser draft, supported website fields or Markdown Studio’s source view. Review suggestions before replacing text.',
+      'Select text and right-click in the Browser draft or Markdown Studio’s source view. On Linux this also works in plain text boxes of websites. Review suggestions before replacing text.',
     runtime:
       'Basic edits use English rules on this computer. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
   },

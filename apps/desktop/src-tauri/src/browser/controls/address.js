@@ -27,16 +27,18 @@ function updateBookmark(saved) {
 const issue = byId('loadIssue');
 const issueBar = byId('issueBar');
 const issueReason = byId('issueReason');
-let issueOrigin;
+let issueShown;
 function reportPageError(nav) {
   const message = nav && !nav.loading ? nav.message || '' : '';
-  if (!message || message !== issueReason.textContent || issueOrigin !== nav.current) closeIssue();
-  issueOrigin = message ? nav.current : null;
+  const shown = message && [message, nav.failed, nav.current].join('\n');
+  const same = shown === issueShown;
+  if (!message || !same) closeIssue();
+  issueShown = shown;
   issue.hidden = !message;
   const label = message ? nav.blocked ? 'Blocked' : 'Load failed' : '';
   issue.querySelector('span').textContent = label;
   issue.setAttribute('aria-label', label ? label + ' · Show details' : '');
-  if (issueReason.textContent === message) return;
+  if (same) return;
   const site = message && nav.failed ? nav.failed + ' didn’t open' : '';
   byId('issueSite').textContent = site;
   issueReason.textContent = message;

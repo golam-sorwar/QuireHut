@@ -59,7 +59,7 @@ impl Tab {
     /// The website of this tab, whether it is open or asleep.
     pub fn url(&self) -> Option<Url> {
         match &self.project {
-            Some(project) => project.status().url.filter(|_| project.live()),
+            Some(project) => project.url().filter(|_| project.live()),
             None => self.address.clone(),
         }
     }

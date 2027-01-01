@@ -54,7 +54,7 @@ pub fn parse(input: &str) -> Option<Request> {
 }
 
 /// The Browser itself turned the address down. Nothing went wrong on the way.
-fn refused(reason: Failure) -> bool {
+pub(super) fn refused(reason: Failure) -> bool {
     matches!(reason, Failure::OwnNetwork | Failure::Numbers | Failure::Unsupported)
 }
 
@@ -393,7 +393,7 @@ impl Navigation {
             self.message
         };
         serde_json::json!({
-            "current": project.map(|p| status.url.as_ref().filter(|_| p.live()).map_or_else(|| p.origin(), Url::to_string)),
+            "current": project.map(|p| p.url().filter(|_| p.live()).map_or_else(|| p.origin(), |url| url.to_string())),
             "serial":self.serial,
             "loading":status.loading,
             "progress":status.progress,

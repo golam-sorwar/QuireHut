@@ -59,7 +59,7 @@ pub(super) enum Action {
     Transfer(u64, u64, Step),
     #[cfg(all(any(target_os = "linux", windows), feature = "project-preview"))]
     Shortcut(u64, String, bool),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Pane(u64),
     /// The person is asked whether this tab may close, or has decided to stay.
     #[cfg(all(target_os = "linux", feature = "project-preview"))]

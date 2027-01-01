@@ -1,5 +1,5 @@
 //! Classify an explicit submission without looking up a host.
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use tauri::Url;
 
 #[derive(Debug)]
@@ -451,18 +451,30 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
     search(word, engine)
 }
 
-const LOCAL_WORD: &str = "For a local site, enter its full address. Nothing was sent.";
+const LOCAL_WORD: &str = "This can be the name of a device. To search for it, type “? ” before it. Nothing was sent.";
 
-const LOCAL_ADDRESS: &str = "Local addresses and addresses made of numbers don’t open here. Use your default browser.";
+const LOCAL_ADDRESS: &str =
+    "Addresses of devices and addresses made of numbers don’t open here. To search for this, type “? ” before it.";
 
 /// Typed text that can only be meant as an address of a device or as one made of numbers. Never a search.
 fn device(text: &str) -> bool {
     use web_engine::{site_policy, Failure};
+    if matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return true;
+    }
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match host.strip_prefix('[').and_then(|host| host.split_once(']')) {
+    let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if place.contains(char::is_whitespace) {
+        return false;
+    }
+    let port = |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let service = place
+        .split_once(':')
+        .is_some_and(|(name, end)| !name.contains('.') && name.contains(char::is_alphabetic) && port(end));
+    let host = match place.strip_prefix('[').and_then(|host| host.split_once(']')) {
         Some((host, _)) => host,
-        None => host.split(':').next().unwrap_or_default(),
+        None if place.parse::<Ipv6Addr>().is_ok() => place,
+        None => place.split(':').next().unwrap_or_default(),
     };
     let local = || {
         let url = Url::parse(&format!("https://{host}")).ok();
@@ -477,9 +489,13 @@ fn device(text: &str) -> bool {
             )
         })
     };
-    host.parse::<IpAddr>().is_ok()
+    service
+        || host.parse::<IpAddr>().is_ok()
+        // Short forms such as 127.1 lead to this computer too.
+        || host.starts_with("127.") && host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         || host.eq_ignore_ascii_case("localhost")
-        || host.contains('.') && !host.contains(char::is_whitespace) && local()
+        || rest.len() > place.len() && local_label(&host.to_lowercase())
+        || host.contains('.') && local()
 }
 
 /// The web address in typed text, whatever words it contains.
@@ -519,9 +535,9 @@ pub fn browse(input: &str, engine: &str) -> Intent {
     let words = text.strip_prefix("? ").map_or(text, str::trim);
     let ordinary = match submitted(input, engine) {
         Intent::External(url) => return Intent::External(url),
-        Intent::Search(url) => !search_needs_confirmation(&url),
-        Intent::Reject(LOCAL_WORD) => return Intent::Reject(LOCAL_WORD),
+        Intent::Reject(LOCAL_WORD) if !text.contains(char::is_whitespace) => return Intent::Reject(LOCAL_WORD),
         _ if device(text) => return Intent::Reject(LOCAL_ADDRESS),
+        Intent::Search(url) => !search_needs_confirmation(&url),
         _ => {
             !words.starts_with(['/', '~'])
                 && !words.contains(['@', '\\'])
@@ -1057,13 +1073,33 @@ mod tests {
             "office.local",
             "nas.lan/files",
             "localhost/class",
+            "nas:5000",
+            "myserver:8080/reset?user=anna",
+            "router/admin",
+            "intranet/wiki",
+            "fd00::1",
+            "::1",
+            "127.1",
+            "c:/Users/anna/tax.pdf",
         ] {
             assert!(
                 matches!(browse(input, "google"), Intent::Reject(LOCAL_ADDRESS)),
                 "{input}"
             );
         }
-        for input in ["3.14", "node.js 20", "what is 192.168.1.1", "rust 1.90"] {
+        for input in [
+            "node.js 20",
+            "rust 1.90",
+            "local restaurants",
+            "best vpn",
+            "canon printer driver",
+            "? nas:5000",
+            "? vpn",
+            "tcp/ip",
+        ] {
+            assert!(matches!(browse(input, "google"), Intent::Open(_)), "{input}");
+        }
+        for input in ["3.14", "what is 192.168.1.1"] {
             assert!(!matches!(browse(input, "google"), Intent::Reject(_)), "{input}");
         }
         assert!(matches!(browse("bbc.co.uk/news", "google"), Intent::Open(_)));

@@ -12,7 +12,7 @@ Use the plus button for a new tab or choose More → New private tab. Private ta
 
 Use the star to bookmark a page. Choose More → Bookmarks and history to find bookmarks and manage optional session history. Use Browser settings to choose which shortcuts appear on new tabs.
 
-A profile keeps its own cookies and sign-ins. Choose More → Add profile to keep work and personal sites apart. Erase a profile to remove its cookies and site data.
+A profile keeps its own cookies and sign-ins. Choose Add profile under More, or under the profile button once you have several, to keep work and personal sites apart. Erase a profile to remove its cookies and site data.
 
 Choose More → Tabs and resources to find tabs, change their order or put one to sleep. Sleep frees memory and loses text that you typed on the page. A sleeping tab opens its page again when you select it.
 
@@ -22,7 +22,7 @@ Use Control on Windows and Linux, or Command on a Mac. Press it with L for the a
 
 Review a rewrite
 
-Enable Writing Assistant in Manage Features. Select text in the Browser draft, a supported website field or Markdown Studio’s source view and right-click to see writing actions. If the field is unsupported, use the Browser draft on a new tab. Leave sensitive text out.
+Enable Writing Assistant in Manage Features. Select text in the Browser draft or Markdown Studio’s source view and right-click to see writing actions. On Linux this also works in plain text boxes of websites. Everywhere else, use the Browser draft on a new tab. Leave sensitive text out.
 
 Basic edits use offline English rules. In Browser, choose Local Ollama only if you trust your local service and have a model installed. Generate and Regenerate send the selected text and instructions to that service. Review names, dates, prices and links before you replace or copy a suggestion. The choice to send a message is yours.
 

@@ -167,7 +167,11 @@ impl Page {
         let all = self.ivars().questions.take();
         self.leave_forgotten();
         drop(all);
-        // Its window for files must not stay and name a site that is no longer there.
+        self.end_panel();
+    }
+
+    /// A window for files must not stay over another page than the one it names.
+    pub(super) fn end_panel(&self) {
         if let Some(panel) = self.ivars().panel.take().load() {
             if let Some(window) = panel.sheetParent() {
                 window.endSheet(&panel);
