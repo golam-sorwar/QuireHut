@@ -133,4 +133,9 @@ test('a disk image that is still in use is ejected a moment later, and other fai
   assert.deepEqual(tries(99, 16), [13, true]);
   assert.deepEqual(tries(99, 1), [1, true]);
   assert.deepEqual(tries(99, 16, false), [1, false]);
+  // Without the name of the disk, a missing folder is no proof that it was ejected.
+  const refuse = () => {
+    throw Object.assign(new Error('refused'), { status: 1 });
+  };
+  assert.throws(() => detach('/volume', refuse, () => {}, '/volume', () => false), { status: 1 });
 });

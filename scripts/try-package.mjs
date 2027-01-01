@@ -2,7 +2,7 @@
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
 import { duplicateLibraries } from './size-guard.mjs';
-import { checkBrowserBuild, detach } from './package.mjs';
+import { checkBrowserBuild, detach, diskImage } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
 import { failAndRetry } from '../tests/fixtures/retry.mjs';
@@ -28,7 +28,7 @@ const old = (version, end) => downloadInstaller(name, version, end);
 const image = (f, app) => {
   const at = mkdtempSync(join(tmpdir(), 'ff-dmg-'));
   // An image that shows a licence asks for agreement first.
-  run('hdiutil', ['attach', f, '-nobrowse', '-mountpoint', at], { input: 'Y\n', stdio: ['pipe', 'inherit', 'inherit'] });
+  diskImage('hdiutil', ['attach', f, '-nobrowse', '-mountpoint', at], { input: 'Y\n' });
   run('cp', ['-R', join(at, app), '/Applications/']);
   detach(at);
 };
