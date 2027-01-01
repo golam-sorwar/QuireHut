@@ -37,15 +37,16 @@ watch(items, () => {
   page.value = 0;
   focus.value = '';
 });
-const current = computed(() => items.value.find((r) => r.item.id === focus.value) ?? items.value[0]);
+const shown = computed(() => items.value.slice(page.value * 80, page.value * 80 + 80));
+const current = computed(() => shown.value.find((r) => r.item.id === focus.value) ?? shown.value[0]);
 const ignored = computed(() => current.value && protectedSource(current.value.item.source, settings.careIgnored));
 const gaps = computed(() => coverageGaps(props.plan));
-const visible = computed(() => items.value.filter((r) => r.allowed).map((r) => r.item.id));
+const visible = computed(() => shown.value.filter((r) => r.allowed).map((r) => r.item.id));
 const selected = computed(() => new Set(keys.value));
 const all = computed(() => !!visible.value.length && visible.value.every((id) => selected.value.has(id)));
 function toggle() {
-  const shown = new Set(visible.value);
-  const others = keys.value.filter((id) => !shown.has(id));
+  const ids = new Set(visible.value);
+  const others = keys.value.filter((id) => !ids.has(id));
   keys.value = all.value ? others : [...others, ...visible.value];
 }
 </script>
@@ -103,7 +104,7 @@ function toggle() {
           <button class="btn" :disabled="(page + 1) * 80 >= items.length" @click="page++">Next</button>
         </div>
         <ul class="care-list scroll" aria-label="Reviewed cache files">
-          <li v-for="row in items.slice(page * 80, page * 80 + 80)" :key="row.item.id" :class="{ pointed: row === current }">
+          <li v-for="row in shown" :key="row.item.id" :class="{ pointed: row === current }">
             <input
               type="checkbox"
               v-model="keys"

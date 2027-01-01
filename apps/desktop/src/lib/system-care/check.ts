@@ -27,8 +27,28 @@ export const groups: Record<Safety, IconName> = {
 export function keyFor(source: string) {
   return source.startsWith('Firefox · profile ') ? 'Firefox' : source;
 }
+// Match the broker's collision numbers. A literal name such as Work (2) stays separate.
+function collisionTitle(source: string) {
+  const match = /^(Chrome|Chromium|Edge|Brave|Vivaldi) · (.+) \(([2-9]|1[0-2])\)$/u.exec(source);
+  const [, product, profile] = match ?? [];
+  if (!product || !profile) return;
+  if (
+    [...profile].length === 40 ||
+    profile.includes('\uFFFD') ||
+    profile === 'profiles' ||
+    profile.endsWith(' · Flatpak') ||
+    (['Chromium', 'Brave', 'Vivaldi'].includes(product) && profile.endsWith(' · Snap'))
+  )
+    return `${product} · ${profile}`;
+}
 export function protectedSource(source: string, ignored: readonly string[]) {
-  return ignored.includes(keyFor(source));
+  if (!ignored.length) return false;
+  if (ignored.includes(keyFor(source)) || ignored.includes(source)) return true;
+  const title = collisionTitle(source);
+  return ignored.some((label) => {
+    const other = collisionTitle(label);
+    return title === label || other === source || (title !== undefined && title === other);
+  });
 }
 export function classify(item: CareItem, ignored: readonly string[]): Safety {
   const decision = item.decision;

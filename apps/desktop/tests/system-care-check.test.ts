@@ -219,6 +219,16 @@ describe('Care Check', () => {
     ).toEqual(['a']);
     expect(eligibleRows(data, []).map((r) => r.safety)).toEqual(['Rebuilds at a cost', 'Protected', 'Rebuilds at a cost']);
   });
+  it('keeps exclusions when ambiguous browser names are renumbered, without grouping distinct profiles', () => {
+    const allowed = (source: string, ignored: string) =>
+      eligibleRows({ privacy: plan({ ...web, source }) }, [ignored])[0]?.allowed;
+    const clipped = 'Chromium · ' + 'p'.repeat(40);
+    expect(allowed(clipped, clipped + ' (2)')).toBe(false);
+    expect(allowed(clipped + ' (3)', clipped + ' (2)')).toBe(false);
+    expect(allowed('Brave · Work · Flatpak (2)', 'Brave · Work · Flatpak')).toBe(false);
+    expect(allowed('Chrome · Work (2)', 'Chrome · Work')).toBe(true);
+    expect(allowed('Chrome · ' + 'p'.repeat(40), clipped)).toBe(true);
+  });
   it('never infers permission from a familiar name or a decision for another file', () => {
     const missing = { id: 'not-verified', name: 'obj', source: 'Go build cache', bytes: 12, keeper: null, modified: 1 };
     const verified = { ...missing, id: 'verified', decision: suggested };
@@ -359,9 +369,8 @@ describe('Care Check', () => {
   it('lets one installer stay while another one moves', async () => {
     const first: CareItem = { ...sample, id: 'd', name: 'Downloads / First.dmg', source: 'Old installers', decision: trash };
     const second: CareItem = { ...first, id: 'e', name: 'Downloads / Second.dmg' };
-    call.mockImplementation(async (name, args) =>
-      name === 'careFolders' ? { ...plan(first), items: [first, second] } : reply(name, args),
-    );
+    const items = [first, second, ...Array.from({ length: 79 }, (_, i) => ({ ...first, id: `${i}`, name: `${i}.dmg` }))];
+    call.mockImplementation(async (name, args) => (name === 'careFolders' ? { ...plan(first), items } : reply(name, args)));
     const w = open();
     await w.get('[data-testid=sc-start-check]').trigger('click');
     await flushPromises();
@@ -375,7 +384,16 @@ describe('Care Check', () => {
     await press('Build folders and installers');
     expect(w.text()).toContain('Second.dmg');
     await w.findAll('[data-testid=sc-check-item]')[1]!.setValue(true);
-    expect(w.get('[aria-label="Before you confirm"]').text()).toContain('1 item');
+    const selection = w.get('[aria-label="Before you confirm"] h3');
+    expect(selection.text()).toMatch(/^1 item /);
+    await press('Select shown');
+    await press('Next');
+    expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
+    expect(selection.text()).toMatch(/^80 items /);
+    await press('Select shown');
+    await press('Previous');
+    await press('Clear shown');
+    expect(selection.text()).toMatch(/^1 item /);
   });
 
   it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { CareFolder } from '@/bindings/CareFolder';
 import { bytes, exact } from '@/lib/format';
 import { call } from '@/lib/bridge';
 import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import {
   answers,
@@ -29,8 +30,9 @@ const props = defineProps<{
   remaining: number;
   loading: boolean;
 }>();
-const emit = defineEmits<{ back: []; large: []; navigate: [section: 'apps' | 'cleanup' | 'privacy', task: string] }>();
+const emit = defineEmits<{ back: []; large: []; navigate: [section: 'apps' | 'cleanup', task: string] }>();
 const plan = useCarePlan();
+const permissions = inject(reviewAccess, null);
 const web = computed(() => props.context.snapshot?.platform ?? '');
 const mac = computed(() => web.value === 'macos');
 const labels = computed(() => ({
@@ -93,6 +95,7 @@ const active = computed(
 );
 const access = computed(
   () =>
+    !!permissions &&
     !!chart.value &&
     chart.value.unknown > chart.value.used * 0.1 &&
     !props.loading &&
@@ -122,9 +125,7 @@ function choose(id: Answer) {
 async function act(row: Place) {
   if (busy.value || !props.context.visible || props.context.busy) return;
   const action = row.action;
-  if (row.kind === 'unknown' && access.value) {
-    return emit('navigate', 'privacy', 'permissions');
-  }
+  if (row.kind === 'unknown' && access.value) return permissions?.('protected');
   if (action === 'review' && row.review) return plan?.review(row.review.ids);
   if (action === 'apps') return emit('navigate', 'apps', 'app');
   if (action === 'project') return emit('navigate', 'cleanup', 'extra');

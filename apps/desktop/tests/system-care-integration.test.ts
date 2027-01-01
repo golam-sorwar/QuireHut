@@ -162,6 +162,31 @@ describe('Computer Care workspace', () => {
     w.unmount();
   });
 
+  it('measures home drive space again on a full check but not a group retry', async () => {
+    const reading = { rows: [], capacity: 100e9, free: 20e9 };
+    bridge.careSpace.mockReturnValueOnce(reading).mockReturnValue({ ...reading, free: 2e9 });
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-check-storage]').text()).toContain('20 GB free');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Check again')!
+      .trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-check-storage]').text()).toContain('2 GB free');
+    expect(w.get('[data-testid=sc-results] h2').text()).toBe('Low on space');
+    await w.get('[data-testid=sc-refresh]').trigger('click');
+    await flushPromises();
+    expect(bridge.careSpace).toHaveBeenCalledTimes(3);
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    await w.get('[data-testid=sc-retry-folders]').trigger('click');
+    await flushPromises();
+    expect(bridge.careSpace).toHaveBeenCalledTimes(3);
+    w.unmount();
+  });
+
   it('retries only the requested group when the drive map is missing', async () => {
     const w = open();
     await flushPromises();

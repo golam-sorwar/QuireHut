@@ -120,12 +120,12 @@ const stamp = computed(() => {
   return t ? new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
 });
 function reviewDrive() {
-  if (!snapshot.value?.activeCount && !folder.value && !drive.value) void mapDrive();
+  if (!snapshot.value?.activeCount && !folder.value) void mapDrive();
 }
 function recheck() {
   if (locked.value || occupied.value || busy.value) return;
-  if (!folder.value) void mapDrive();
   const again = !run.keys.value.length && stage.value === 'results';
+  if (!again && !folder.value) void mapDrive();
   void refresh().then(() => {
     if (again && visible.value && !busy.value && stage.value === 'results' && !run.keys.value.length && !occupied.value)
       void run.start(section.value);
@@ -163,7 +163,7 @@ watch(
       void receipts();
       return;
     }
-    if (room === 'storage') reviewDrive();
+    if (room === 'storage' && !drive.value) reviewDrive();
     if (room !== 'overview' && stage.value === 'welcome' && task.value !== 'permissions') void run.start(section.value);
   },
   { immediate: true },

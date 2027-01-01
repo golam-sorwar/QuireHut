@@ -351,6 +351,9 @@ struct Target {
     parent: Root,
     leaf: String,
     identity: Identity,
+    // Bind a thumbnail to the original seen at review without recording its path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumbnail_of: Option<Box<Identity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dir: Option<Root>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,6 +391,7 @@ impl Target {
             parent,
             leaf,
             identity,
+            thumbnail_of: None,
             dir: None,
             bytes: None,
         };
@@ -419,6 +423,7 @@ impl Target {
             parent,
             leaf,
             identity,
+            thumbnail_of: None,
             dir: Some(dir),
             bytes: Some(bytes),
         };
@@ -466,6 +471,7 @@ impl Target {
             parent: parent.clone(),
             leaf,
             identity: self.identity.clone(),
+            thumbnail_of: self.thumbnail_of.clone(),
             dir,
             bytes: self.bytes,
         }
@@ -577,7 +583,7 @@ impl Pick {
 
     /// A saved label is not permission. Check the original layout without opening a path
     /// from the receipt: a cache or even its entire profile may have gone since the move.
-    fn can_discard(&self, broker: &Broker, home: Option<&Path>) -> bool {
+    fn can_discard(&self, broker: &Broker, home: Option<&Path>, held: &Target) -> bool {
         let Some(home) = home else { return false };
         if !self.kind.discardable() || self.keeper.is_some() || self.kind == Kind::Thumbnail {
             return false;
@@ -633,34 +639,48 @@ impl Pick {
             }
             .accepts_record(&path)
         };
-        matches && self.blocked(broker).is_none()
+        matches
+            && self.blocked(broker).is_none()
+            && rule.is_none_or(|r| {
+                r.pattern != catalog::rules::Pattern::VerifiedThumbnails
+                    || broker.care_folders() && catalog::rules::matches_content(r, &path, held)
+            })
     }
 
-    /// Reading a packed cache or hashing a build result belongs to the final check, not
-    /// to listing Recovery. Old receipts can describe entries we no longer recognise.
-    fn verified_for_discard(&self, broker: &Broker, home: Option<&Path>, held: &Target) -> Option<Vec<Target>> {
-        if !self.can_discard(broker, home) {
+    /// Old receipts can describe entries we no longer recognise. Hash large build
+    /// results only for the final check, never just to list Recovery.
+    fn verified_for_discard(
+        &self,
+        broker: &Broker,
+        home: Option<&Path>,
+        held: &Target,
+        stop: &AtomicBool,
+    ) -> Option<Vec<Target>> {
+        if !self.can_discard(broker, home, held) {
             return None;
         }
         if self.kind.is_block() {
-            return move_file::block_files(held).ok();
+            return move_file::block_files(held, stop).ok();
         }
-        (catalog::held_entry(self, held)
-            && catalog::rules::rule_by_name(&self.source).is_none_or(|rule| {
-                rule.pattern != catalog::rules::Pattern::HashedBuildFiles
-                    || catalog::rules::build_entry(rule, &self.target.path(), held)
-            }))
+        (catalog::held_entry(self, held, stop)
+            && catalog::rules::rule_by_name(&self.source)
+                .filter(|rule| rule.pattern == catalog::rules::Pattern::HashedBuildFiles)
+                .is_none_or(|rule| catalog::rules::matches_content(rule, &self.target.path(), held)))
         .then(Vec::new)
     }
 
-    fn discard_held(&self, grant: Permit<'_>, held: &Target, files: &[Target]) -> Result<()> {
-        grant.run(|| {
-            if self.kind.is_block() {
-                move_file::discard_block_dir(held, files)
-            } else {
-                move_file::discard(held)
-            }
-        })
+    fn discard_held(
+        &self,
+        grant: Permit<'_>,
+        held: &Target,
+        files: &[Target],
+        running: impl Fn() -> bool,
+    ) -> Result<()> {
+        if self.kind.is_block() {
+            move_file::discard_block_dir(held, files, grant, running)
+        } else {
+            grant.run(|| move_file::discard(held))
+        }
     }
 
     /// Browser profile labels aren't fixed rules. Bind the label to its browser, installation
@@ -684,52 +704,8 @@ impl Pick {
                         && (root == home.join("snap/firefox/common/.cache/mozilla/firefox")
                             || root == home.join(".var/app/org.mozilla.firefox/cache/mozilla/firefox")));
         }
-        if !matches!(self.kind, Kind::Chromium | Kind::ChromiumBlock) || !dir.ends_with("Cache/Cache_Data") {
-            return false;
-        }
-        let Some((product, title)) = self.source.split_once(" · ") else {
-            return false;
-        };
-        let id = match product {
-            "Chrome" => "com.google.Chrome",
-            "Chromium" => "org.chromium.Chromium",
-            "Edge" => "com.microsoft.Edge",
-            "Brave" => "com.brave.Browser",
-            "Vivaldi" => "com.vivaldi.Vivaldi",
-            _ => return false,
-        };
-        let Some(rule) = catalog::rules::rule_by_name(&format!("{product} · Default")) else {
-            return false;
-        };
-        let Some(base) = Path::new(rule.place).ancestors().nth(3) else {
-            return false;
-        };
-        let Some(name) = profile.file_name() else { return false };
-        let shown: String = label(name).chars().take(40).collect();
-        if root == home.join(base) {
-            return title == shown;
-        }
-        if !cfg!(target_os = "linux") {
-            return false;
-        }
-        let Ok(folder) = base.strip_prefix(".cache") else {
-            return false;
-        };
-        if title == format!("{shown} · Flatpak") {
-            return root == home.join(".var/app").join(id).join("cache").join(folder);
-        }
-        title == format!("{shown} · Snap")
-            && match product {
-                "Chromium" => root == home.join("snap/chromium/common/chromium"),
-                "Brave" | "Vivaldi" => {
-                    root == home
-                        .join("snap")
-                        .join(product.to_ascii_lowercase())
-                        .join("common")
-                        .join(base)
-                }
-                _ => false,
-            }
+        matches!(self.kind, Kind::Chromium | Kind::ChromiumBlock)
+            && catalog::chromium_receipt(home, dir, &self.source, false).is_some()
     }
 
     fn held(&self, root: &Root) -> Result<Target> {
@@ -1115,11 +1091,7 @@ impl Cleanup {
 
     pub(crate) fn caches(&self, broker: &Broker, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
         let grant = self.permit();
-        let scan = if broker.care_protected() {
-            discover(browser, stop)?
-        } else {
-            catalog::restricted(browser, stop)?
-        };
+        let scan = discover(browser, broker.care_protected(), broker.care_folders(), stop)?;
         grant.publish(broker, scan, stop)
     }
 
@@ -1344,7 +1316,7 @@ impl Cleanup {
                     return Err(FfError::Cancelled);
                 }
                 grant.check()?;
-                if p.blocked(broker).is_some() {
+                if p.blocked(broker).is_some() || p.target.thumbnail_of.is_some() && !broker.care_folders() {
                     return Err(changed());
                 }
                 if let Some(k) = &p.keeper {
@@ -1490,12 +1462,24 @@ impl Cleanup {
                     unavailable += 1;
                     continue;
                 }
+                let complete = if p.kind.is_block() && available > 0 {
+                    let Some(verified) = catalog::held_block(&held) else {
+                        if !matches!(held.path().try_exists(), Ok(false)) {
+                            unavailable += 1;
+                        }
+                        continue;
+                    };
+                    verified
+                } else {
+                    true
+                };
                 if available == 0 {
                     unavailable += 1;
                 } else if (p.kind.is_folder() && held.open_dir().is_ok())
                     || (!p.kind.is_folder() && held.open().is_ok())
                 {
-                    let discardable = cache && broker.is_some_and(|b| p.can_discard(b, home.as_deref()));
+                    let discardable =
+                        cache && complete && broker.is_some_and(|b| p.can_discard(b, home.as_deref(), &held));
                     items.push(CareItem {
                         typed: Some(p.typed()),
                         discardable: Some(discardable),
@@ -1620,9 +1604,13 @@ impl Cleanup {
                 let Some(files) = grant
                     .check()
                     .ok()
-                    .and_then(|_| p.verified_for_discard(broker, home.as_deref(), &held))
+                    .and_then(|_| p.verified_for_discard(broker, home.as_deref(), &held, &self.stop))
                 else {
-                    tell(broker, &mut outcomes, outcome(p, "skipped"));
+                    tell(
+                        broker,
+                        &mut outcomes,
+                        outcome(p, if self.stopped() { "stopped" } else { "skipped" }),
+                    );
                     continue;
                 };
                 if rules.tool_use(p) != ToolUse::Free {
@@ -1633,12 +1621,17 @@ impl Cleanup {
                     "stopped"
                 } else if p.blocked(broker).is_some() {
                     "skipped"
-                } else if p.discard_held(grant, &held, &files).is_ok() {
-                    "discarded"
                 } else {
-                    // A refused deletion leaves the file under its waiting name. Take it back at once.
-                    let _ = move_file::reconcile(&held);
-                    still_held(&held)
+                    match p.discard_held(grant, &held, &files, || !self.stopped()) {
+                        Ok(()) => "discarded",
+                        Err(FfError::Cancelled) => "stopped",
+                        Err(_) if p.kind.is_block() => "unverified",
+                        Err(_) => {
+                            // A refused deletion can leave a file under its waiting name.
+                            let _ = move_file::reconcile(&held);
+                            still_held(&held)
+                        }
+                    }
                 }
             } else if !broker.care_available(&p.target.path())
                 || !catalog::local(&p.target.parent.path)
@@ -1735,7 +1728,7 @@ impl Cleanup {
                     "skipped"
                 }
             } else if if p.kind.is_folder() {
-                move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
+                move_file::trash_dir(&held, &p.target, p.kind.is_block(), &self.stop).is_ok()
             } else {
                 move_file::trash(&held, &p.target).is_ok()
             } {
@@ -1748,7 +1741,11 @@ impl Cleanup {
                 held.open().is_ok()
             } {
                 // Nothing changed here, so the system did not take it.
-                "untrashed"
+                if self.stopped() {
+                    "stopped"
+                } else {
+                    "untrashed"
+                }
             } else {
                 still_held(&held)
             };
@@ -1807,13 +1804,13 @@ impl Cleanup {
                 if matches!(held.path().try_exists(), Ok(false)) {
                     continue;
                 }
-                let Some(files) = p.verified_for_discard(broker, home.as_deref(), &held) else {
+                let Some(files) = p.verified_for_discard(broker, home.as_deref(), &held, &self.stop) else {
                     continue;
                 };
                 if rules.tool_use(p) != ToolUse::Free || p.blocked(broker).is_some() || !goes_on() {
                     continue;
                 }
-                if p.discard_held(grant, &held, &files).is_ok() {
+                if p.discard_held(grant, &held, &files, goes_on).is_ok() {
                     released += 1;
                 } else {
                     let _ = move_file::reconcile(&held);

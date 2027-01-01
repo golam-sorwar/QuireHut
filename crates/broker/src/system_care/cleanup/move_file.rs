@@ -1,7 +1,10 @@
 //! An exclusive same-volume rename preserves file identity, permissions and extended attributes.
 //! There is deliberately no copy, replace or recursive-delete fallback.
-use super::{changed, invalid, File, Identity, Locked, Path, Result, Target};
-use std::fs;
+use super::{changed, invalid, FfError, File, Identity, Locked, Path, Permit, Result, Target};
+use std::{
+    fs,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 // Restore remains possible if a project has appeared since the move. Preview
 // and confirmation both need the stronger test for choosing a new copy.
@@ -300,7 +303,7 @@ pub(super) fn drop_view_note(dir: &Path) {
 
 /// Pin the exact files before verifying the address table. A later directory listing
 /// must never authorise an extra file, even one with a plausible cache name.
-pub(super) fn block_files(held: &Target) -> Result<Vec<Target>> {
+pub(super) fn block_files(held: &Target, stop: &AtomicBool) -> Result<Vec<Target>> {
     if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
         return Err(invalid());
     }
@@ -309,6 +312,9 @@ pub(super) fn block_files(held: &Target) -> Result<Vec<Target>> {
     let mut files = Vec::new();
     let mut index = None;
     for entry in fs::read_dir(&dir)? {
+        if stop.load(Relaxed) {
+            return Err(FfError::Cancelled);
+        }
         let entry = entry?;
         let name = entry.file_name().into_string().map_err(|_| changed())?;
         if !super::catalog::block_name(&name) || files.len() >= 50_000 {
@@ -322,7 +328,9 @@ pub(super) fn block_files(held: &Target) -> Result<Vec<Target>> {
         }
     }
     let index = index.ok_or_else(changed)?;
-    if index.identity != held.identity || super::catalog::blockfile_cache(&dir).ok_or_else(changed)? != held.size() {
+    if index.identity != held.identity
+        || super::catalog::blockfile_cache(&dir, stop).ok_or_else(changed)? != held.size()
+    {
         return Err(changed());
     }
     files.push(index);
@@ -331,11 +339,19 @@ pub(super) fn block_files(held: &Target) -> Result<Vec<Target>> {
 
 /// Keep the identifying index until last. An interrupted, incomplete set whose
 /// address table can no longer be verified stays in Recovery for manual review.
-pub(super) fn discard_block_dir(held: &Target, files: &[Target]) -> Result<()> {
+pub(super) fn discard_block_dir(
+    held: &Target,
+    files: &[Target],
+    grant: Permit<'_>,
+    running: impl Fn() -> bool,
+) -> Result<()> {
     held.open_block()?;
     let dir = held.path();
     let mut entries = fs::read_dir(&dir)?;
     for file in files {
+        if !running() {
+            return Err(FfError::Cancelled);
+        }
         entries.next().ok_or_else(changed)??;
         file.identity.check(&file.path())?;
     }
@@ -343,8 +359,14 @@ pub(super) fn discard_block_dir(held: &Target, files: &[Target]) -> Result<()> {
         return Err(changed());
     }
     drop(entries);
-    for file in files {
-        remove_verified(file)?;
+    for (at, file) in files.iter().enumerate() {
+        // Only a stop before the first unlink leaves a known complete cache.
+        if !running() {
+            return Err(if at == 0 { FfError::Cancelled } else { changed() });
+        }
+        grant
+            .run(|| remove_verified(file))
+            .map_err(|e| if at == 0 { e } else { changed() })?;
     }
     fs::remove_dir(&dir)?;
     if !matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
@@ -521,18 +543,21 @@ pub(super) fn trash(held: &Target, original: &Target) -> Result<()> {
 }
 
 /// The same for a verified folder, moved as one unit. A browser cache must still have its layout.
-pub(super) fn trash_dir(held: &Target, original: &Target, block: bool) -> Result<()> {
+pub(super) fn trash_dir(held: &Target, original: &Target, block: bool, stop: &AtomicBool) -> Result<()> {
     if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
         return Err(invalid());
     }
     if block {
         held.open_block()?;
         drop_view_note(&held.path());
-        if super::catalog::blockfile_cache(&held.path()).is_none() {
+        if super::catalog::blockfile_cache(&held.path(), stop).is_none() {
             return Err(changed());
         }
     } else {
         held.open_dir()?;
+    }
+    if stop.load(Relaxed) {
+        return Err(FfError::Cancelled);
     }
     trash_verified(held, original, true)
 }

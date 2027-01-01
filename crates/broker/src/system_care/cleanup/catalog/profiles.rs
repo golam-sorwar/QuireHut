@@ -8,6 +8,7 @@ use std::{
 
 /// How many profiles of one browser are looked at, in all its places together.
 const PROFILES: usize = 12;
+const SHOWN: usize = 40;
 /// How many names in one folder of profiles are read.
 const NAMES: usize = 4096;
 const PAGES: &str = "Cache/Cache_Data";
@@ -60,7 +61,7 @@ const PRODUCTS: [(&str, &str); 5] = [
     ("Vivaldi", "Vivaldi/User Data"),
 ];
 
-fn chromium_places(home: &Path, product: &str, folder: &str) -> Vec<Place> {
+fn chromium_places(home: &Path, product: &str, folder: &str, with_revisions: bool) -> Vec<Place> {
     #[cfg(target_os = "macos")]
     let (cache, profiles) = ("Library/Caches", "Library/Application Support");
     #[cfg(target_os = "linux")]
@@ -73,13 +74,13 @@ fn chromium_places(home: &Path, product: &str, folder: &str) -> Vec<Place> {
         packed: "",
     }];
     if cfg!(target_os = "linux") {
-        places.extend(packaged(home, product, folder));
+        places.extend(packaged(home, product, folder, with_revisions));
     }
     places
 }
 
 /// The Flatpak and the Snap of a browser have a home folder of their own.
-fn packaged(home: &Path, product: &str, folder: &str) -> Vec<Place> {
+fn packaged(home: &Path, product: &str, folder: &str, with_revisions: bool) -> Vec<Place> {
     let id = match product {
         "Chrome" => "com.google.Chrome",
         "Chromium" => "org.chromium.Chromium",
@@ -103,10 +104,14 @@ fn packaged(home: &Path, product: &str, folder: &str) -> Vec<Place> {
         }),
         "Brave" | "Vivaldi" => places.push(Place {
             cache: snap.join("common/.cache").join(folder),
-            profiles: revisions(&snap)
-                .into_iter()
-                .map(|revision| revision.join(".config").join(folder))
-                .collect(),
+            profiles: if with_revisions {
+                revisions(&snap)
+                    .into_iter()
+                    .map(|revision| revision.join(".config").join(folder))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             packed: " · Snap",
         }),
         // Chrome and Edge are not published as Snaps.
@@ -203,11 +208,92 @@ fn has_preferences(owners: &[&PathBuf], name: &str) -> std::result::Result<bool,
     Ok(found)
 }
 
+fn chromium_title(product: &str, name: &str, place: &Place) -> String {
+    let shown: String = label(name.as_ref()).chars().take(SHOWN).collect();
+    format!("{product} · {shown}{}", place.packed)
+}
+
+fn collision_title(label: &str) -> Option<&str> {
+    let (title, number) = label.strip_suffix(')')?.rsplit_once(" (")?;
+    if number.starts_with(['0', '+']) || !(2..=PROFILES).contains(&number.parse::<usize>().ok()?) {
+        return None;
+    }
+    Some(title)
+}
+
+impl super::super::Cleanup {
+    /// Collision numbers depend on the other profiles present at the time. Keep the
+    /// exception across scans and old receipts, but don't merge ordinary names like
+    /// “Work” and “Work (2)”. Only a shortened, sanitised or shared title can collide.
+    pub(crate) fn chromium_alias(source: &str, ignored: &str) -> bool {
+        let title = match (collision_title(source), collision_title(ignored)) {
+            (Some(a), _) if a == ignored => a,
+            (_, Some(b)) if b == source => b,
+            (Some(a), Some(b)) if a == b => a,
+            _ => return false,
+        };
+        let Some((product, profile)) = title.split_once(" · ") else {
+            return false;
+        };
+        PRODUCTS.iter().any(|(name, _)| *name == product)
+            && (profile.chars().count() == SHOWN
+                || profile.contains(char::REPLACEMENT_CHARACTER)
+                || profile == "profiles"
+                || cfg!(target_os = "linux")
+                    && (profile.ends_with(" · Flatpak")
+                        || matches!(product, "Chromium" | "Brave" | "Vivaldi") && profile.ends_with(" · Snap")))
+    }
+}
+
+fn chromium_source(home: &Path, dir: PathBuf, title: String, owners: &[&PathBuf]) -> Source {
+    let locks = owners
+        .iter()
+        .flat_map(|dir| ["SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile"].map(|name| dir.join(name)))
+        .collect();
+    Source {
+        home: home.to_path_buf(),
+        label: title,
+        dir,
+        kind: Kind::Chromium,
+        locks,
+    }
+}
+
+/// A whole cache can leave no source to discover. Discard checks only its original
+/// location and label; Undo also needs the profile and every current owner's locks.
+pub(in crate::system_care::cleanup) fn chromium_receipt(
+    home: &Path,
+    dir: &Path,
+    label: &str,
+    restoring: bool,
+) -> Option<Source> {
+    let (product, _) = label.split_once(" · ")?;
+    let (_, folder) = PRODUCTS.into_iter().find(|(name, _)| *name == product)?;
+    let name = dir.ancestors().nth(2)?.file_name()?.to_str()?;
+    let place = chromium_places(home, product, folder, restoring)
+        .into_iter()
+        .find(|place| place.cache.join(name).join(PAGES) == dir)?;
+    let title = chromium_title(product, name, &place);
+    if label != title && collision_title(label) != Some(title.as_str()) {
+        return None;
+    }
+    let owners = if restoring {
+        let owners = owners(&place, name).ok()?;
+        if name != "Default" && !numbered(name) && !has_preferences(&owners, name).ok()? {
+            return None;
+        }
+        owners
+    } else {
+        Vec::new()
+    };
+    Some(chromium_source(home, dir.to_owned(), label.to_owned(), &owners))
+}
+
 fn chromium(home: &Path, found: &mut Found) {
     for (product, folder) in PRODUCTS {
         let mut count = 0;
         let mut partial = false;
-        for place in chromium_places(home, product, folder) {
+        for place in chromium_places(home, product, folder, true) {
             let (mut names, gap) = folders(&place.cache);
             if let Some(status) = gap {
                 found
@@ -228,8 +314,7 @@ fn chromium(home: &Path, found: &mut Found) {
                     partial = true;
                     break;
                 }
-                let shown: String = label(name.as_ref()).chars().take(40).collect();
-                let title = found.unused(format!("{product} · {shown}{}", place.packed));
+                let title = found.unused(chromium_title(product, &name, &place));
                 let dir = place.cache.join(&name).join(PAGES);
                 let custom = name != "Default" && !numbered(&name);
                 let owners = match owners(&place, &name) {
@@ -257,20 +342,10 @@ fn chromium(home: &Path, found: &mut Found) {
                     }
                 }
                 count += 1;
-                let locks = owners
-                    .iter()
-                    .flat_map(|dir| {
-                        ["SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile"].map(|name| dir.join(name))
-                    })
-                    .chain([dir.join("LOCK")])
-                    .collect();
-                found.sources.push(Source {
-                    home: home.to_path_buf(),
-                    label: title,
-                    dir,
-                    kind: Kind::Chromium,
-                    locks,
-                });
+                let mut source = chromium_source(home, dir, title, &owners);
+                // Only discovery checks this lock. It moves with the whole cache.
+                source.locks.push(source.dir.join("LOCK"));
+                found.sources.push(source);
             }
         }
         if partial {
@@ -382,6 +457,89 @@ impl Found {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn undo_of_the_only_snap_cache_checks_locks_in_every_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let snap = home.join("snap/vivaldi");
+        let dir = snap.join("common/.cache/vivaldi/Profile 1").join(PAGES);
+        let owners = ["12", "x13"].map(|n| snap.join(n).join(".config/vivaldi"));
+        for owner in &owners {
+            fs::create_dir_all(owner.join("Profile 1")).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+        let original = find(&home).sources.into_iter().find(|s| s.dir == dir).unwrap();
+        fs::rename(&dir, home.join("held")).unwrap();
+        assert!(!find(&home).sources.iter().any(|s| s.dir.starts_with(&snap)));
+        let restored = chromium_receipt(&home, &dir, &original.label, true).unwrap();
+        assert_eq!(restored.locks.len(), 8);
+        assert!(!restored.locked());
+        for owner in &owners {
+            let lock = owner.join("SingletonLock");
+            fs::write(&lock, b"open").unwrap();
+            assert!(restored.locked());
+            fs::remove_file(lock).unwrap();
+            fs::remove_dir(owner.join("Profile 1")).unwrap();
+        }
+        assert!(chromium_receipt(&home, &dir, &original.label, true).is_none());
+        assert!(chromium_receipt(&home, &dir, &original.label, false).is_some());
+    }
+
+    #[test]
+    fn a_flatpak_receipt_keeps_its_collision_number_after_the_profiles_disappear() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let app = home.join(".var/app/com.google.Chrome");
+        let shown = "é".repeat(40);
+        let [first, second] = ["a", "b"].map(|tail| {
+            let name = format!("{shown}{tail}");
+            let dir = app.join("cache/google-chrome").join(&name).join(PAGES);
+            let profile = app.join("config/google-chrome").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&profile).unwrap();
+            fs::write(profile.join("Preferences"), b"{}").unwrap();
+            (dir, profile)
+        });
+        let (dir, profile) = second;
+        let title = format!("Chrome · {shown} · Flatpak");
+        let label = format!("{title} (2)");
+        assert!(find(&home).sources.iter().any(|s| s.dir == dir && s.label == label));
+        fs::remove_dir(first.0).unwrap();
+        fs::rename(&dir, home.join("held")).unwrap();
+        assert!(chromium_receipt(&home, &dir, &label, true).is_some());
+        fs::remove_file(profile.join("Preferences")).unwrap();
+        assert!(chromium_receipt(&home, &dir, &label, true).is_none());
+        fs::remove_dir_all(app).unwrap();
+        assert!(chromium_receipt(&home, &dir, &label, false).is_some());
+        for suffix in [" (1)", " (02)", " (+2)", " (13)", " (2) (3)", " (2) extra"] {
+            assert!(chromium_receipt(&home, &dir, &format!("{title}{suffix}"), false).is_none());
+        }
+    }
+
+    #[test]
+    fn a_receipt_cannot_change_the_browser_installation_profile_or_cache_location() {
+        let home = Path::new("/home/example");
+        let root = home.join("snap/chromium/common/chromium");
+        let dir = root.join("Default").join(PAGES);
+        let title = "Chromium · Default · Snap";
+        assert!(chromium_receipt(home, &dir, title, false).is_some());
+        for wrong in [
+            "Chrome · Default · Snap",
+            "Chromium · Default",
+            "Chromium · Default · Flatpak",
+            "Chromium · Work · Snap",
+        ] {
+            assert!(chromium_receipt(home, &dir, wrong, false).is_none());
+        }
+        for wrong in [
+            root.join("extra/Default").join(PAGES),
+            root.join("Default/Cache/Data"),
+            dir.join("index"),
+        ] {
+            assert!(chromium_receipt(home, &wrong, title, false).is_none());
+        }
+    }
 
     #[test]
     fn a_custom_profile_reports_inaccessible_preferences_instead_of_disappearing() {

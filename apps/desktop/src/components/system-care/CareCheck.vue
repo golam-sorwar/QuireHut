@@ -92,10 +92,10 @@ const title = ref<HTMLElement>();
 const mode = ref<PlanKind>('cleanup');
 const prefs = ref<'history' | 'ignore'>();
 const word = ref('');
-const discard = ref<{ index: number; items: CareItem[] }>();
-const trashIndex = ref<number>();
+const choice = ref<{ action: 'discard' | 'trash'; index: number; batch: string; items: CareItem[] }>();
+const discard = computed(() => (choice.value?.action === 'discard' ? choice.value : undefined));
+const trash = computed(() => (choice.value?.action === 'trash' ? choice.value : undefined));
 const batchNeedsDelete = computed(() => !discard.value || needsTypedDelete(discard.value.items));
-const trashBatch = computed(() => (trashIndex.value === undefined ? undefined : parts.value[trashIndex.value]));
 const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
 const itemsOf = (key: 'moved' | 'restored' | 'discarded' | 'trashed' | 'gone' | 'skipped' | 'failed') =>
@@ -187,7 +187,7 @@ watch(stage, (next) => {
 });
 watch([stage, reviewScope], async ([next]) => {
   await nextTick();
-  if (!props.context.visible || next === 'checking' || next === 'moving') return;
+  if (!props.context.visible || next !== stage.value) return;
   title.value?.focus({ preventScroll: true });
   const panel = title.value?.closest('[role=tabpanel]');
   if (panel) panel.scrollTop = 0;
@@ -239,27 +239,26 @@ function open(card: Card) {
 }
 function close() {
   word.value = '';
-  discard.value = undefined;
-  trashIndex.value = undefined;
+  choice.value = undefined;
 }
 function remove() {
-  if (!discard.value) return;
-  const { index, items } = discard.value;
+  if (!choice.value) return;
+  const { action, index, batch, items } = choice.value;
   const part = parts.value[index];
-  const current = part && releasable(part);
-  if (!current || current.length !== items.length || items.some((item, i) => item.id !== current[i]?.id)) {
+  const current = part && (action === 'discard' ? releasable(part) : part.moved);
+  if (
+    !current ||
+    part?.batch !== batch ||
+    current.length !== items.length ||
+    items.some((item, i) => item.id !== current[i]?.id)
+  ) {
     close();
     message.value = 'The files changed. Review what is still held before trying again.';
     return;
   }
-  const token = batchNeedsDelete.value ? word.value : 'CONFIRM';
-  if (batchNeedsDelete.value && token !== 'DELETE') return;
-  void finish(index, 'discard', token);
-  close();
-}
-function moveToTrash() {
-  if (trashIndex.value === undefined) return;
-  void finish(trashIndex.value, 'trash', '');
+  const token = action === 'trash' ? '' : batchNeedsDelete.value ? word.value : 'CONFIRM';
+  if (action === 'discard' && batchNeedsDelete.value && token !== 'DELETE') return;
+  void finish(index, action, token);
   close();
 }
 async function openTrash() {
@@ -454,7 +453,7 @@ async function undoAll() {
       </svg>
       <CareIcon :key="current.id" :name="rooms[current.id][1]" />
     </div>
-    <h2 role="status">
+    <h2 ref="title" tabindex="-1" role="status">
       {{ onHold ? 'Waiting for your export or recording' : retrying ? 'Checking ' + labels[retrying] : steps[current.id] }}
     </h2>
     <p v-if="onHold">The check goes on by itself afterwards. {{ finished.length }} of 6 checks are done and stay.</p>
@@ -772,7 +771,7 @@ async function undoAll() {
           :disabled="changing"
           v-if="(part.kind === 'cleanup' || part.kind === 'privacy') && releasable(part).length"
           data-testid="sc-check-delete"
-          @click="discard = { index: i, items: releasable(part) }"
+          @click="choice = { action: 'discard', index: i, batch: part.batch, items: releasable(part) }"
         >
           Permanently delete {{ plural(releasable(part).length, 'held cache item') }}…
         </button>
@@ -782,7 +781,7 @@ async function undoAll() {
           :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
           v-if="part.kind !== 'cleanup' && part.kind !== 'privacy'"
           data-testid="sc-check-trash"
-          @click="trashIndex = i"
+          @click="choice = { action: 'trash', index: i, batch: part.batch, items: part.moved }"
         >
           <AppIcon name="trash" :size="16" />Move to {{ binName }} · {{ bytes(total(part.moved)) }}
         </button>
@@ -820,22 +819,22 @@ async function undoAll() {
       </button>
     </div>
   </ModalDialog>
-  <ModalDialog v-if="trashBatch && context.visible" :title="'Move to ' + binName + '?'" @close="close">
+  <ModalDialog v-if="trash && context.visible" :title="'Move to ' + binName + '?'" @close="close">
     <p>
-      {{ plural(trashBatch.moved.length, 'item') }} · {{ exact(total(trashBatch.moved)) }}.
+      {{ plural(trash.items.length, 'item') }} · {{ exact(total(trash.items)) }}.
       {{
-        trashBatch.kind === 'copies'
+        parts[trash.index]?.kind === 'copies'
           ? 'Your verified kept original stays in place. You can still restore moved copies from ' + binName + '.'
           : 'You can restore these files from ' + binName + '.'
       }}
       Space comes back only when you empty {{ binName }}. QuireHut never empties it.
     </p>
     <ul class="care-list scroll chosen" tabindex="0">
-      <li v-for="item in trashBatch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
+      <li v-for="item in trash.items" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
     </ul>
     <div class="care-actions">
       <button type="button" class="btn" @click="close">Cancel</button
-      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="moveToTrash">
+      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="remove">
         Move to {{ binName }}
       </button>
     </div>

@@ -524,6 +524,87 @@ fn browser(home: &Path) {
     put("Documents/letter.txt".into(), b"mine");
 }
 
+#[test]
+fn an_ignored_chromium_profile_stays_protected_when_its_collision_number_changes() {
+    let Some(home) = receipt_home() else { return };
+    let (_, broker) = desk(&home);
+    set_test_programs(&[]);
+    let shown = "é".repeat(40);
+    let title = format!("Chrome · {shown}");
+    let numbered = format!("{title} (2)");
+    let [first, second] = ["a", "b"].map(|tail| {
+        let name = format!("{shown}{tail}");
+        let profile = home.join(BROWSER.1).join(&name);
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("Preferences"), b"{}").unwrap();
+        let dir = home.join(BROWSER.0).join(name).join("Cache/Cache_Data");
+        catalog::split_index(&dir);
+        let entry = dir.join("0000000000000001_0");
+        fs::write(&entry, catalog::record(tail.as_bytes())).unwrap();
+        File::options()
+            .write(true)
+            .open(&entry)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(100_000))
+            .unwrap();
+        entry
+    });
+    let ignore = |label: &str| {
+        let settings = Box::new(Settings {
+            care_auto_release_days: Some(7),
+            care_protected_choice: Some(true),
+            care_ignored: vec![label.into()],
+            ..Default::default()
+        });
+        broker.run(Command::SetSettings { settings, review: None }).unwrap();
+    };
+    let scan = || send(&broker, json!({"do": "careCaches", "id": "profiles", "browser": true})).unwrap();
+    choose(&broker, Some(7));
+    let plan = scan();
+    let item = &plan["items"][1];
+    assert_eq!(item["source"], numbered);
+    let moved = send(
+        &broker,
+        json!({"do": "careApply", "plan": plan["plan"], "items": [item["id"]]}),
+    )
+    .unwrap();
+    assert_eq!(statuses(&moved), ["moved"]);
+    fs::rename(first.parent().unwrap(), home.join("earlier")).unwrap();
+    ignore(&title);
+    let held = || send(&broker, json!({"do": "careRecovery"})).unwrap()["batches"][0].clone();
+    assert_eq!(held()["items"][0]["discardable"], false);
+    let request = json!({"do": "careDiscardCache", "batch": moved["batch"],
+        "items": [item["id"]], "confirmation": "CONFIRM"});
+    assert_eq!(statuses(&send(&broker, request).unwrap()), ["skipped"]);
+    broker.release_held_caches(now() + 8 * DAY_MS);
+    assert_eq!(held()["items"][0]["id"], item["id"]);
+    assert_eq!(statuses(&restore_all(&broker)[0]), ["restored"]);
+    assert_eq!(fs::read(second).unwrap(), catalog::record(b"b"));
+
+    ignore(&numbered);
+    let current = scan();
+    assert_eq!(current["items"][0]["source"], title);
+    assert_eq!(current["items"][0]["decision"]["eligible"], false);
+    assert!(broker.care_ignored(&format!("{title} (12)")));
+    for other in [" (1)", " (02)", " (+2)", " (13)", " · Flatpak", " · Snap"] {
+        assert!(!broker.care_ignored(&format!("{title}{other}")));
+    }
+    assert!(!broker.care_ignored(&format!("Edge · {shown}")));
+    ignore("Chrome · Work (2)");
+    assert!(!broker.care_ignored("Chrome · Work"));
+    ignore("Chrome · Work� (2)");
+    assert!(broker.care_ignored("Chrome · Work�"));
+    #[cfg(target_os = "linux")]
+    {
+        ignore(&format!("{title} · Flatpak (2)"));
+        assert!(broker.care_ignored(&format!("{title} · Flatpak")));
+        assert!(!broker.care_ignored(&title));
+        ignore("Brave · Work · Snap");
+        assert!(broker.care_ignored("Brave · Work · Snap (2)"));
+        assert!(!broker.care_ignored("Brave · Work"));
+    }
+}
+
 /// Every file with its whole content, without the records of QuireHut itself.
 fn inventory(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, home: &Path, all: &mut BTreeMap<PathBuf, Vec<u8>>) {

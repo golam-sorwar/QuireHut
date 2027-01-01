@@ -6,7 +6,7 @@
 use super::{
     super::{
         super::activity::{may_be_running, tool_activity, ToolActivity},
-        CareExcluded, CareReason,
+        CareExcluded, CareReason, Identity,
     },
     directory, local, ordinary, CareProgram, CareSource, Kind, Pick, Source, Target,
 };
@@ -1577,68 +1577,150 @@ pub(super) fn pattern_accepts(pattern: Pattern, name: &str) -> bool {
     }
 }
 
-/// For Linux freedesktop thumbnails, parse only the PNG `tEXt` chunk `Thumb::URI`
-/// and confirm the referenced local `file://` original still exists on disk.
-pub(super) fn thumbnail_original_exists(png_path: &Path) -> bool {
-    let Ok(f) = fs::File::open(png_path) else {
-        return false;
-    };
-    let mut buf = Vec::new();
-    if f.take(65_536).read_to_end(&mut buf).is_err() || buf.len() < 8 || &buf[..8] != b"\x89PNG\r\n\x1a\n" {
-        return false;
-    }
-    let mut pos = 8usize;
-    while pos + 12 <= buf.len() {
-        let len = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
-        let kind = &buf[pos + 4..pos + 8];
-        let data_start = pos + 8;
-        let Some(data_end) = data_start.checked_add(len) else {
-            return false;
-        };
-        if data_end + 4 > buf.len() {
-            break;
-        }
-        if kind == b"tEXt" {
-            let chunk = &buf[data_start..data_end];
-            if let Some(rest) = chunk.strip_prefix(b"Thumb::URI\0") {
-                if let Ok(uri) = std::str::from_utf8(rest) {
-                    if let Some(raw_path) = uri.strip_prefix("file://") {
-                        let decoded = percent_decode(raw_path);
-                        let orig = PathBuf::from(decoded);
-                        if orig.is_absolute() && fs::symlink_metadata(&orig).is_ok_and(|m| ordinary(&m) && m.is_file())
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if kind == b"IEND" {
-            break;
-        }
-        pos = data_end + 4;
-    }
-    false
+/// The freedesktop filename is keyed by the exact URI, not its decoded path.
+#[cfg(target_os = "linux")]
+fn thumbnail_key(uri: &str) -> String {
+    use md5::{Digest, Md5};
+    let digest = Md5::digest(uri.as_bytes());
+    format!("{:032x}.png", u128::from_be_bytes(digest.into()))
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
+#[cfg(not(target_os = "linux"))]
+pub(super) fn thumbnail_original(_: &Path, _: &Target) -> Option<Identity> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn thumbnail_source(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file:///")?;
+    if raw.len() > 3 * 4096 || raw.contains(['?', '#', '\\']) || !raw.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let mut bytes = raw.bytes();
+    let mut path = vec![b'/'];
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            let decoded = (hi * 16 + lo) as u8;
+            if decoded.is_ascii_control() || matches!(decoded, b'/' | b'\\') {
+                return None;
+            }
+            path.push(decoded);
+        } else {
+            path.push(b);
+        }
+    }
+    let path = String::from_utf8(path).ok()?;
+    if path.len() >= 4096
+        || path[1..].split('/').enumerate().any(|(depth, part)| {
+            depth >= 64
+                || matches!(part, "" | "." | "..")
+                || part.eq_ignore_ascii_case("thumbnails")
+                || part.eq_ignore_ascii_case(".thumbnails")
+        })
+    {
+        return None;
+    }
+    Some(path.into())
+}
+
+/// Read bounded PNG framing and uncompressed metadata only. Never choose between
+/// two possible originals or accept metadata after a truncated image.
+#[cfg(target_os = "linux")]
+fn thumbnail_metadata(png: &[u8]) -> Option<(&str, u64, Option<u64>)> {
+    let mut chunks = png.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?.get(17..)?;
+    let (mut uri, mut modified, mut size) = (None, None, None);
+    let mut pixels = false;
+    loop {
+        let len = u32::from_be_bytes(chunks.get(..4)?.try_into().ok()?) as usize;
+        let kind = chunks.get(4..8)?;
+        let (data, rest) = chunks.get(8..)?.split_at_checked(len)?;
+        chunks = rest.get(4..)?;
+        match kind {
+            b"IEND" => return (pixels && data.is_empty() && chunks.is_empty()).then_some((uri?, modified?, size)),
+            b"IDAT" => pixels |= !data.is_empty(),
+            b"IHDR" | b"zTXt" | b"iTXt" => return None,
+            b"tEXt" if data.starts_with(b"Thumb::") => {
+                let (key, value) = std::str::from_utf8(data).ok()?.split_once('\0')?;
+                match key {
+                    "Thumb::URI" if uri.replace(value).is_some() => return None,
+                    "Thumb::MTime" if modified.replace(value.parse().ok()?).is_some() => return None,
+                    "Thumb::Size" if size.replace(value.parse().ok()?).is_some() => return None,
+                    _ => {}
                 }
             }
+            _ => {}
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Even after a move, use the cache name for the key and the held file for all bytes.
+fn verified_thumbnail(original_path: &Path, held: &Target) -> bool {
+    held.thumbnail_of
+        .as_deref()
+        .is_some_and(|expected| thumbnail_original(original_path, held).as_ref() == Some(expected))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn thumbnail_original(original_path: &Path, held: &Target) -> Option<Identity> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    let dir = original_path.parent()?;
+    if !matches!(
+        dir.file_name().and_then(|n| n.to_str()),
+        Some("normal" | "large" | "x-large" | "xx-large")
+    ) || !dir.parent().is_some_and(|root| root.ends_with(".cache/thumbnails"))
+        || held.identity.len > 65_536
+    {
+        return None;
+    }
+    let file = held.open().ok()?;
+    let mut png = Vec::new();
+    if file.take(65_537).read_to_end(&mut png).ok().map(|n| n as u64) != Some(held.identity.len) {
+        return None;
+    }
+    let (uri, modified, size) = thumbnail_metadata(&png)?;
+    let source = thumbnail_source(uri)?;
+    let key = thumbnail_key(uri);
+    let home = dir.ancestors().nth(3)?;
+    if original_path.file_name().and_then(|n| n.to_str()) != Some(key.as_str())
+        || source
+            .strip_prefix(home)
+            .ok()?
+            .iter()
+            .any(|part| part.as_encoded_bytes().starts_with(b"."))
+        || is_trap_path(&source)
+        || !crate::system_care::insight::local_mount(&source)
+    {
+        return None;
+    }
+    // The URI is untrusted. Pin each component without following links or opening the original for reading.
+    let mut node = fs::File::open("/").ok()?;
+    for part in source.strip_prefix("/").ok()? {
+        let parent = PathBuf::from(format!("/proc/self/fd/{}", node.as_raw_fd()));
+        node = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(parent.join(part))
+            .ok()?;
+        if node.metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    let original = Identity::of_file(&node).ok()?;
+    (original.len > 0
+        && node.metadata().ok()?.nlink() == 1
+        && !original.same_file(&held.identity)
+        && size.is_none_or(|n| n == original.len)
+        && original
+            .modified()
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .is_some_and(|time| time.as_secs() == modified))
+    .then_some(original)
 }
 
 /// `catalog::sources` finds these by itself, with every profile and its lock files.
@@ -1728,10 +1810,18 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
 
 /// Keep the broad path check above for restoring old receipts. Before offering or moving a
 /// build result, check the tool's actual format as well, not just a hash-shaped filename.
-pub(super) fn rule_accepts_content(rule: &Rule, file: &Path) -> bool {
+pub(super) fn review_content(rule: &Rule, target: &mut Target) -> bool {
+    if rule.pattern == Pattern::VerifiedThumbnails {
+        target.thumbnail_of = thumbnail_original(&target.path(), target).map(Box::new);
+        return target.thumbnail_of.is_some();
+    }
+    matches_content(rule, &target.path(), target)
+}
+
+pub(in super::super) fn matches_content(rule: &Rule, file: &Path, target: &Target) -> bool {
     match rule.pattern {
-        Pattern::VerifiedThumbnails => thumbnail_original_exists(file),
-        Pattern::HashedBuildFiles => Target::new(file).is_ok_and(|target| build_entry(rule, file, &target)),
+        Pattern::VerifiedThumbnails => verified_thumbnail(file, target),
+        Pattern::HashedBuildFiles => build_entry(rule, file, target),
         _ => true,
     }
 }
@@ -1741,7 +1831,7 @@ fn lower_hex(value: &[u8]) -> bool {
 }
 
 /// The original path carries the key even when the bytes are now held under another name.
-pub(in super::super) fn build_entry(rule: &Rule, original: &Path, target: &Target) -> bool {
+fn build_entry(rule: &Rule, original: &Path, target: &Target) -> bool {
     let (Some(parent), Some(name)) = (original.parent(), original.file_name().and_then(|n| n.to_str())) else {
         return false;
     };
@@ -2554,6 +2644,10 @@ fn folders_inside(dir: &Path, waiting: &mut VecDeque<PathBuf>, limit: &Limit) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rule_accepts_content(rule: &Rule, path: &Path) -> bool {
+        Target::new(path).is_ok_and(|mut target| review_content(rule, &mut target))
+    }
     use std::time::UNIX_EPOCH;
 
     fn old_time() -> SystemTime {
@@ -2681,26 +2775,203 @@ mod tests {
         write_old(&shared, b"wheel");
         fs::hard_link(&shared, &linked).unwrap();
         assert!(Target::new(&shared).is_err(), "hard-linked file must be skipped");
+    }
 
-        // 3. Verified thumbnails require an existing original referenced by PNG tEXt Thumb::URI.
-        let orig_photo = home.join("photo.jpg");
-        write_old(&orig_photo, b"jpeg");
-        let thumb_root = home.join("thumbnails");
-        let thumb_file = thumb_root.join(format!("normal/{}.png", "a".repeat(32)));
-        let uri = format!("file://{}", orig_photo.display());
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut chunk_data = b"Thumb::URI\0".to_vec();
-        chunk_data.extend_from_slice(uri.as_bytes());
-        png.extend_from_slice(&(chunk_data.len() as u32).to_be_bytes());
-        png.extend_from_slice(b"tEXt");
-        png.extend_from_slice(&chunk_data);
-        png.extend_from_slice(&[0u8; 4]);
-        write_old(&thumb_file, &png);
-        let thumb_rule = RULES.iter().find(|r| r.pattern == Pattern::VerifiedThumbnails).unwrap();
-        assert!(rule_accepts_file(thumb_rule, &thumb_root, &thumb_file));
-        assert!(rule_accepts_content(thumb_rule, &thumb_file));
-        fs::remove_file(&orig_photo).unwrap();
-        assert!(!rule_accepts_content(thumb_rule, &thumb_file));
+    #[cfg(target_os = "linux")]
+    fn thumbnail(uri: &str) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            &[0],
+            1,
+            1,
+            image::ExtendedColorType::L8,
+        )
+        .unwrap();
+        let end = png.split_off(png.len() - 12);
+        for data in [
+            format!("Thumb::URI\0{uri}"),
+            "Thumb::MTime\x00100000".into(),
+            "Thumb::Size\x004".into(),
+        ] {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            png.extend_from_slice(b"tEXt");
+            png.extend_from_slice(data.as_bytes());
+            png.extend_from_slice(&[0; 4]);
+        }
+        png.extend_from_slice(&end);
+        png
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thumbnail_decoys_cannot_use_another_files_key_or_a_thumbnail_as_the_original() {
+        assert_eq!(
+            thumbnail_key("file:///pictures/photo%201.jpg"),
+            "c75bea5c5697986252e636a63ce73ce8.png"
+        );
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let rule = RULES.iter().find(|r| r.pattern == Pattern::VerifiedThumbnails).unwrap();
+        let root = home.join(rule.place);
+        let dir = root.join("normal");
+        let photo = home.join("photo.jpg");
+        write_old(&photo, b"jpeg");
+        let uri = format!("file://{}", photo.display());
+        let decoy = dir.join(format!("{}.png", "a".repeat(32)));
+        write_old(&decoy, &thumbnail(&uri));
+        assert!(rule_accepts_file(rule, &root, &decoy));
+        assert!(!rule_accepts_content(rule, &decoy));
+        write_old(&decoy, &thumbnail(&format!("file://{}", decoy.display())));
+        assert!(!rule_accepts_content(rule, &decoy));
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        for path in [
+            dir.join("other.png"),
+            home.join(".thumbnails/large/other.png"),
+            home.join(".config/secret"),
+            elsewhere.path().join("outside.jpg"),
+        ] {
+            write_old(&path, b"jpeg");
+            let uri = format!("file://{}", path.display());
+            let thumb = dir.join(thumbnail_key(&uri));
+            write_old(&thumb, &thumbnail(&uri));
+            assert!(!rule_accepts_content(rule, &thumb));
+        }
+        for bad in [
+            "file://host/photo",
+            "file:////host/photo",
+            "file:///%2e%2e/photo",
+            "file:///a%2fb",
+            "file:///a%ff",
+            "file:///a%",
+        ] {
+            assert!(thumbnail_source(bad).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thumbnail_release_needs_folder_consent_and_a_current_original_but_undo_does_not() {
+        use crate::system_care::cleanup::{
+            tests::{receipt_home, QuietShell},
+            Cleanup,
+        };
+        use crate::{Broker, Command, Places, Settings};
+        let Some(home) = receipt_home() else { return };
+        let broker = Broker::new(
+            std::sync::Arc::new(QuietShell),
+            Places {
+                worker: home.join("unused"),
+                config: home.join("config"),
+                cache: home.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let consent = |yes| {
+            let settings = Box::new(Settings {
+                care_folder_choice: Some(yes),
+                care_auto_release_days: Some(7),
+                ..Default::default()
+            });
+            broker.run(Command::SetSettings { settings, review: None }).unwrap();
+        };
+        let photo = home.join("pictures/photo.jpg");
+        write_old(&photo, b"jpeg");
+        let uri = format!("file://{}", photo.display());
+        let thumb = home.join(".cache/thumbnails/normal").join(thumbnail_key(&uri));
+        let bytes = thumbnail(&uri);
+        write_old(&thumb, &bytes);
+        let cleanup = Cleanup::default();
+        let scan = || cleanup.caches(&broker, false, &AtomicBool::new(false)).unwrap();
+        let verified = "Thumbnail cache · verified";
+        assert!(!scan().items.iter().any(|item| item.source == verified));
+        consent(true);
+        let plan = scan();
+        let ids = vec![plan
+            .items
+            .iter()
+            .find(|item| item.source == verified)
+            .unwrap()
+            .id
+            .clone()];
+        let result = cleanup.apply(&broker, &plan.plan, ids.clone()).unwrap();
+        assert_eq!(result.outcomes[0].status, "moved");
+        let check = |allowed| {
+            let listing = cleanup.review(&broker).unwrap();
+            let batch = &listing.batches[0];
+            assert_eq!(batch.items[0].discardable, Some(allowed));
+            assert_eq!(batch.expires.is_some(), allowed);
+        };
+        check(true);
+        consent(false);
+        check(false);
+        assert_eq!(cleanup.release_expired(&broker, u64::MAX).unwrap(), 0);
+        consent(true);
+        fs::remove_file(&photo).unwrap();
+        check(false);
+        assert_eq!(
+            cleanup
+                .discard(&broker, &result.batch, &ids, "DELETE")
+                .unwrap()
+                .outcomes[0]
+                .status,
+            "skipped"
+        );
+        consent(false);
+        cleanup.finish(&broker, &result.batch, &ids, false).unwrap();
+        assert_eq!(fs::read(thumb).unwrap(), bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_held_thumbnail_requires_the_same_current_original_without_links() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let rule = RULES.iter().find(|r| r.pattern == Pattern::VerifiedThumbnails).unwrap();
+        let photo = home.join("pictures/photo 1.jpg");
+        write_old(&photo, b"jpeg");
+        let uri = format!("file://{}", photo.display()).replace(' ', "%20");
+        let thumb = home.join(rule.place).join("normal").join(thumbnail_key(&uri));
+        write_old(&thumb, &thumbnail(&uri));
+        assert!(rule_accepts_content(rule, &thumb));
+        let original = thumbnail_original(&thumb, &Target::new(&thumb).unwrap()).unwrap();
+        let moved = home.join("held");
+        fs::rename(&thumb, &moved).unwrap();
+        let mut held = Target::new(&moved).unwrap();
+        write_old(&thumb, b"not the held bytes");
+        assert!(!verified_thumbnail(&thumb, &held));
+        held.thumbnail_of = Some(Box::new(original));
+        assert!(verified_thumbnail(&thumb, &held));
+        let saved = home.join("saved");
+        fs::rename(&photo, &saved).unwrap();
+        write_old(&photo, b"fake");
+        assert!(!verified_thumbnail(&thumb, &held));
+        fs::remove_file(&photo).unwrap();
+        fs::rename(saved, &photo).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&photo)
+            .unwrap()
+            .set_modified(old_time() + Duration::from_secs(1))
+            .unwrap();
+        assert!(!verified_thumbnail(&thumb, &held));
+        write_old(&photo, b"new size");
+        assert!(!verified_thumbnail(&thumb, &held));
+        fs::remove_file(&photo).unwrap();
+        assert!(!verified_thumbnail(&thumb, &held));
+        let other = home.join("elsewhere/photo 1.jpg");
+        write_old(&other, b"jpeg");
+        fs::hard_link(&other, &photo).unwrap();
+        assert!(!verified_thumbnail(&thumb, &held));
+        fs::remove_file(&photo).unwrap();
+        std::os::unix::fs::symlink(&other, &photo).unwrap();
+        assert!(!verified_thumbnail(&thumb, &held));
+        fs::remove_file(&photo).unwrap();
+        fs::remove_dir(home.join("pictures")).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere"), home.join("pictures")).unwrap();
+        assert!(!verified_thumbnail(&thumb, &held));
     }
 
     #[test]

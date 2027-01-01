@@ -260,7 +260,7 @@ fn recovery_lists_only_completed_moves_after_an_interruption() {
     assert!(!dir.path.exists());
 }
 
-struct QuietShell;
+pub(super) struct QuietShell;
 impl crate::Shell for QuietShell {
     fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
         vec![]
@@ -475,7 +475,7 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
 }
 
 /// Receipts must refer to the current home. Set it only in a child running this one test.
-fn receipt_home() -> Option<PathBuf> {
+pub(super) fn receipt_home() -> Option<PathBuf> {
     const HOME: &str = "QH_RECEIPT_HOME";
     if let Some(path) = std::env::var_os(HOME) {
         let home = catalog::home().unwrap();

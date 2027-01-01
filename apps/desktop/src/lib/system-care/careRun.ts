@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareItem } from '@/bindings/CareItem';
+import type { CareRecovery } from '@/bindings/CareRecovery';
 import type { CareResult } from '@/bindings/CareResult';
 import type { Section, SystemCareContext, SystemCareRequest } from './contract';
 import { call } from '@/lib/bridge';
@@ -41,11 +42,66 @@ interface Part {
   trashed: CareItem[];
   /** Why an item was not changed, by its identifier. */
   left: Map<string, Left>;
+  /** Recovery can withdraw permission to delete without withdrawing Undo. */
+  restoreOnly: Set<string>;
   /** When the automatic release may delete what rebuilds itself. Decided at the move, not by the setting of today. */
   expires?: number;
   /** Moved by this run, and then put back, deleted or sent to the Trash somewhere else, such as in Recovery. */
   gone: CareItem[];
 }
+
+/** After a lost move reply only the original, one-use item IDs can identify its receipt. */
+function reconcile(part: Part, now: CareRecovery, revisit = false) {
+  const ids = new Set(part.items.map((item) => item.id));
+  const match = part.batch || now.batches.find((b) => b.items.some((item) => ids.has(item.id)))?.batch;
+  const matches = now.batches.filter((b) => b.batch === match || (!part.batch && b.items.some((item) => ids.has(item.id))));
+  const batch = matches.length === 1 ? matches[0] : undefined;
+  const cache = part.kind === 'cleanup' || part.kind === 'privacy';
+  const valid = batch?.batch && batch.cache === cache && batch.items.every((item) => ids.has(item.id));
+  const rows = new Map<string, CareItem | null>();
+  if (batch && valid) {
+    for (const item of batch.items) rows.set(item.id, rows.has(item.id) ? null : item);
+  }
+  const held = new Set(part.moved.map((item) => item.id));
+  const uncertain = new Set(part.failed.map((item) => item.id));
+  const skipped = new Set(part.skipped.map((item) => item.id));
+  for (const item of part.items) {
+    const { id } = item;
+    if (!uncertain.has(id) && !held.has(id) && !(part.batch && skipped.has(id))) continue;
+    const row = rows.get(id);
+    if (
+      batch &&
+      row &&
+      row.name === item.name &&
+      row.bytes === item.bytes &&
+      row.source === item.source &&
+      row.modified === item.modified &&
+      row.keeper === item.keeper
+    ) {
+      part.batch = batch.batch;
+      part.expires = batch.expires;
+      if (row.discardable && (row.typed === false || item.decision?.typed)) part.restoreOnly.delete(id);
+      else part.restoreOnly.add(id);
+      held.add(id);
+      uncertain.delete(id);
+      skipped.delete(id);
+      if (part.left.get(id)?.action === 'move') part.left.delete(id);
+    } else if ((revisit || held.has(id)) && !skipped.has(id)) {
+      held.delete(id);
+      // Missing from an incomplete reading is not evidence that a held file left Recovery.
+      if (!now.unavailable && (!matches.length || valid) && !rows.has(id) && part.left.get(id)?.action !== 'move') {
+        part.gone.push(item);
+        uncertain.delete(id);
+        part.left.delete(id);
+      } else uncertain.add(id);
+    }
+  }
+  // Keep the original receipt order, including anything excluded from the attempted change.
+  part.moved = part.items.filter((item) => held.has(item.id));
+  part.failed = part.items.filter((item) => uncertain.has(item.id));
+  part.skipped = part.items.filter((item) => skipped.has(item.id));
+}
+
 export function useCareRun(context: () => SystemCareContext, request: (event: SystemCareRequest) => void) {
   const stage = ref<Stage>('welcome');
   const checked = ref(0);
@@ -335,21 +391,18 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   }
   /** The person can change held files in Recovery and then come back to this receipt. */
   async function lookAgain() {
-    if (stage.value !== 'finished' || pending.value || !parts.value.some((part) => part.moved.length)) return;
-    const epoch = version;
+    if (stage.value !== 'finished' || pending.value) return;
+    if (!parts.value.some((part) => part.moved.length || part.failed.length || (part.batch && part.skipped.length))) return;
+    const epoch = ++version;
+    const now = await call('careRecovery').catch(() => ({ batches: [], unavailable: 1, released: 0 }));
+    if (!now || epoch !== version || stage.value !== 'finished' || pending.value) return;
+    for (const part of parts.value) reconcile(part, now, true);
+  }
+  async function verify(part: Part) {
+    sent = '';
+    if (!part.failed.length && !(part.pending === 'move' && part.batch && part.skipped.length)) return;
     const now = await call('careRecovery').catch(() => null);
-    // With something unreadable, a missing file is no proof that it is gone.
-    if (!now || now.unavailable || epoch !== version || stage.value !== 'finished' || pending.value) return;
-    for (const part of parts.value) {
-      if (!part.moved.length) continue;
-      const batch = now.batches.find((b) => b.batch === part.batch);
-      const ids = new Set(batch?.items.map((item) => item.id));
-      const gone = part.moved.filter((item) => !ids.has(item.id));
-      part.gone.push(...gone);
-      for (const item of gone) part.left.delete(item.id);
-      part.moved = part.moved.filter((item) => ids.has(item.id));
-      part.expires = batch?.expires;
-    }
+    if (now) reconcile(part, now);
   }
   let halted: 'stopped' | 'access' | undefined;
   /** The plan or batch of the change that was sent last. A Stop names it, so it never reaches another one. */
@@ -372,6 +425,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
               discarded: [],
               trashed: [],
               left: new Map<string, Left>(),
+              restoreOnly: new Set<string>(),
               gone: [],
             },
           ]
@@ -379,6 +433,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     });
     clearTimeout(timeout);
     progress.value.clear();
+    message.value = '';
     stage.value = 'moving';
     halted = undefined;
     space.value = { action: 'move' };
@@ -409,20 +464,20 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
           () => !!halted || !opened,
         );
         if (!response.batch) dismiss(plan);
-        const { done, skipped, failed } = summarise(response, part.items, 'moved');
+        part.batch = response.batch;
+        const { done, skipped, failed } = outcomes(response, part.items, 'moved', part.batch);
         part.moved = done;
         part.failed = failed;
         part.skipped = skipped;
-        part.batch = response.batch;
         if (days && done.some((item) => item.releases)) part.expires = Date.now() + days * 86_400_000;
         explain(part, response, 'move', 'moved');
-        measure(response);
       } catch {
         measure();
         dismiss(plan);
         part.failed = part.items;
         for (const item of part.items) part.left.set(item.id, { action: 'move', why: 'unverified' });
       } finally {
+        await verify(part);
         data.value = { ...data.value, [part.kind]: plan ? { ...plan, plan: '' } : null };
         part.pending = null;
       }
@@ -440,14 +495,26 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     // While a question is open, no change runs that could be stopped.
     const asked = !!idle.question.value;
     idle.answer(false);
-    if (!asked) void call('cancelSystemCare', { id: 'care-moves', change: sent }).catch(() => {});
+    if (!asked && sent) void call('cancelSystemCare', { id: 'care-moves', change: sent }).catch(() => {});
   }
-  function explain(part: Part, result: CareResult, action: Left['action'], word: string) {
+  function outcomes(result: CareResult, items: CareItem[], expected: Parameters<typeof summarise>[2], batch: string) {
+    // A question or an early stop can have no batch. A completed change must name its own batch.
+    const ids = new Set(result.outcomes.map((o) => o.id));
+    const wrongBatch = result.batch
+      ? result.batch !== batch
+      : result.outcomes.some((o) => !['ask', 'stopped'].includes(o.status));
+    if (ids.size !== result.outcomes.length || ids.size > items.length || wrongBatch) {
+      measure();
+      return { done: [], skipped: [], failed: items };
+    }
+    measure(result);
+    return summarise(result, items, expected);
+  }
+  function explain(part: Part, result: CareResult, action: Left['action'], word: string, items = part.items) {
     const statuses = new Map(result.outcomes.map((o) => [o.id, o.status]));
     const failed = new Set(part.failed);
-    for (const item of part.items) {
+    for (const item of items) {
       const status = statuses.get(item.id);
-      if (action !== 'move' && !status) continue;
       if (failed.has(item)) part.left.set(item.id, { action, why: 'unverified' });
       else if (status && status !== word) {
         part.left.set(item.id, { action, why: status === 'stopped' && halted ? halted : (status as Left['why']) });
@@ -490,6 +557,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       return;
     const { batch } = part;
     let left: CareItem[] = [];
+    version++;
     part.pending = action;
     message.value = '';
     if (!together) {
@@ -508,21 +576,23 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       };
       const response = await idle.run(items, change, () => !!halted || !opened);
       const expected = action === 'discard' ? 'discarded' : action === 'trash' ? 'trashed' : 'restored';
-      const { done, skipped, failed } = summarise(response, items, expected);
+      const { done, skipped, failed } = outcomes(response, items, expected, batch);
       if (action === 'discard') part.discarded.push(...done);
       else if (action === 'trash') part.trashed.push(...done);
       else part.restored.push(...done);
       // These answers say that the item is still held, so it can be undone or freed later.
       const kept = new Set(
         response.outcomes
-          .filter((o) => ['ask', 'in-use', 'untrashed', 'conflict', 'stopped'].includes(o.status))
+          .filter(
+            (o) => ['ask', 'in-use', 'untrashed', 'conflict'].includes(o.status) || (!response.batch && o.status === 'stopped'),
+          )
           .map((o) => o.id),
       );
       left = skipped.filter((item) => kept.has(item.id));
-      part.skipped.push(...skipped.filter((item) => !kept.has(item.id)));
       part.failed.push(...failed);
-      explain(part, response, action, expected);
-      measure(response);
+      explain(part, response, action, expected, items);
+      // A skipped item may be missing, or a check may have refused to change a file that is still held.
+      part.failed.push(...skipped.filter((item) => !kept.has(item.id)));
     } catch {
       measure();
       part.failed.push(...items);
@@ -532,12 +602,15 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       // The broker returns each subsequent result in the original receipt order.
       for (const item of left) attempted.delete(item.id);
       part.moved = part.moved.filter((i) => !attempted.has(i.id));
+      await verify(part);
       part.pending = null;
       if (!together) request({ type: 'refresh' });
     }
   }
   function releasable(part: Part) {
-    return part.moved.filter((i) => i.decision?.discardable && !protectedSource(i.source, settings.careIgnored));
+    return part.moved.filter(
+      (i) => i.decision?.discardable && !part.restoreOnly.has(i.id) && !protectedSource(i.source, settings.careIgnored),
+    );
   }
   async function restoreAll() {
     if (pending.value || stage.value !== 'finished' || !context().visible || context().busy || savingSettings.value) return;

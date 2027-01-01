@@ -6,6 +6,7 @@ import type { CareHiddenPlace } from '@/bindings/CareHiddenPlace';
 import type { CareItem } from '@/bindings/CareItem';
 import { useCareRun } from '@/lib/system-care/careRun';
 import type { SystemCareContext, SystemCareSnapshot } from '@/lib/system-care/contract';
+import { reviewAccess } from '@/lib/system-care/review';
 import { shareCarePlan, type CareGroup } from '@/lib/system-care/sharedPlan';
 import { asRow } from '@/lib/system-care/storage/drive';
 import { describe, hiddenAmount, hiddenHeadline, places, towardHiddenGoal } from '@/lib/system-care/storage/hidden';
@@ -441,7 +442,9 @@ it('groups sub-500 MB places, filters by answer and shows a three-question panel
 });
 
 it('offers permissions only above 10% missing on a completed Mac check and opens Privacy without probing protected folders', async () => {
-  const w = page(reading([], 10e9), 'unknown');
+  const review = vi.fn();
+  const global = { provide: { [reviewAccess]: review } };
+  const w = mount(HiddenSpace, { props: pageProps(reading([], 10e9), 'unknown'), global });
   const action = () => w.get('[data-testid=sc-hidden-action]');
   expect(action().text()).not.toBe('Review permissions');
   const missing = reading([], 10e9 + 1);
@@ -452,13 +455,14 @@ it('offers permissions only above 10% missing on a completed Mac check and opens
   expect(action().text()).toBe('Review permissions');
   expect(w.text()).toContain('Protected app data');
   await action().trigger('click');
-  expect(w.emitted('navigate')).toEqual([['privacy', 'permissions']]);
+  expect(review).toHaveBeenCalledExactlyOnceWith('protected');
+  expect(w.emitted('navigate')).toBeUndefined();
   settings.careFolderChoice = false;
   await flushPromises();
   expect(action().text()).not.toBe('Review permissions');
   w.unmount();
   settings.careFolderChoice = true;
-  const linux = page(missing, 'unknown', 'linux');
+  const linux = mount(HiddenSpace, { props: pageProps(missing, 'unknown', 'linux'), global });
   expect(linux.get('[data-testid=sc-hidden-action]').text()).not.toBe('Review permissions');
   linux.unmount();
   expect(call).not.toHaveBeenCalled();

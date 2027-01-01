@@ -14,6 +14,7 @@ use super::{
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
 use markers::Marker;
+pub(super) use profiles::chromium_receipt;
 pub(super) use project::{project_lease, project_restore};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -176,14 +177,36 @@ pub(super) fn block_name(name: &str) -> bool {
 /// Recognise a Chromium packed block-file cache directory (`index`, `data_0`..`data_3`,
 /// optional `f_xxxxxx` external entry files) and reject any directory containing
 /// unexpected files, subdirectories, symlinks or Simple Cache entries.
-pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
-    block_bytes(dir, &rules::Limit::whole(), false)
+pub(super) fn blockfile_cache(dir: &Path, stop: &AtomicBool) -> Option<u64> {
+    block_bytes(dir, &rules::Limit::unless(stop), BlockCheck::Scan)
 }
 
-fn block_bytes(dir: &Path, limit: &rules::Limit, restoring: bool) -> Option<u64> {
+enum BlockCheck<'a> {
+    Scan,
+    Restore,
+    Reconcile(&'a Target),
+}
+
+/// A complete legacy set can be restored but must not be advertised for release.
+/// Incomplete sets have no trustworthy held size.
+pub(super) fn held_block(held: &Target) -> Option<bool> {
+    held.open_block().ok()?;
+    let limit = rules::Limit::whole();
+    let dir = held.path();
+    let size = held.bytes?;
+    if block_bytes(&dir, &limit, BlockCheck::Reconcile(held)) == Some(size) {
+        // A Finder note isn't a cache member and must not authorise deletion.
+        return Some(matches!(dir.join(super::VIEW_NOTE).try_exists(), Ok(false)));
+    }
+    (block_bytes(&dir, &limit, BlockCheck::Restore) == Some(size)).then_some(false)
+}
+
+fn block_bytes(dir: &Path, limit: &rules::Limit, check: BlockCheck<'_>) -> Option<u64> {
     if !local(dir) {
         return None;
     }
+    let restoring = matches!(check, BlockCheck::Restore);
+    let mut pending = None;
     let mut index = None;
     let mut records = None;
     let mut external = HashMap::new();
@@ -197,11 +220,27 @@ fn block_bytes(dir: &Path, limit: &rules::Limit, restoring: bool) -> Option<u64>
         }
         let entry = entry.ok()?;
         let name = entry.file_name();
-        let name = name.to_str()?;
+        let leaf = name.to_str()?;
+        if !matches!(check, BlockCheck::Scan) && leaf == super::VIEW_NOTE {
+            cache_file(dir, leaf)?;
+            continue;
+        }
+        let name = match (&check, leaf.strip_prefix("pending-")) {
+            (BlockCheck::Reconcile(_), Some(name)) if cfg!(unix) && pending.is_none() && block_name(name) => {
+                let from = Target::new(&entry.path()).ok()?;
+                let to = from.placed(&from.parent, name.to_owned());
+                if !matches!(fs::symlink_metadata(to.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                    return None;
+                }
+                pending = Some((from, to));
+                name
+            }
+            _ => leaf,
+        };
         if !block_name(name) {
             return None;
         }
-        let (mut file, len) = cache_file(dir, name)?;
+        let (mut file, len) = cache_file(dir, leaf)?;
         total = total.checked_add(len).filter(|n| *n <= super::MAX_BYTES)?;
         // Older receipts required the four data files and their signatures, not a
         // readable address table. Only returning the same folder can use that rule.
@@ -321,7 +360,19 @@ fn block_bytes(dir: &Path, limit: &rules::Limit, restoring: bool) -> Option<u64>
             }
         }
     }
-    (visited == count && external.is_empty()).then_some(total)
+    if visited != count || !external.is_empty() {
+        return None;
+    }
+    // An interruption between isolation and unlink can leave one intact member.
+    // Return its name only after the complete set matches. Never resume deletion.
+    if let (BlockCheck::Reconcile(held), Some((from, to))) = (check, pending) {
+        if held.bytes != Some(total) || held.open_block().is_err() {
+            return None;
+        }
+        super::move_file::move_one(&from, &to).ok()?;
+        let _ = super::move_file::sync(dir);
+    }
+    Some(total)
 }
 
 /// Locate an isolated profile or recognise the two indexes required by older receipts.
@@ -495,12 +546,12 @@ fn unmixed(dir: &Path, limit: &rules::Limit) -> bool {
 }
 
 /// Recovery renames files to receipt IDs. The original leaf determines the stream format.
-pub(super) fn held_entry(item: &Pick, held: &Target) -> bool {
+pub(super) fn held_entry(item: &Pick, held: &Target, stop: &AtomicBool) -> bool {
     !item.kind.simple()
         || item.kind.matches(&item.target.leaf)
             && held.identity == item.target.identity
             && held.open().is_ok_and(|file| {
-                simple_entry(file, held.identity.len, &item.target.leaf, &rules::Limit::whole()).is_some()
+                simple_entry(file, held.identity.len, &item.target.leaf, &rules::Limit::unless(stop)).is_some()
             })
 }
 
@@ -905,14 +956,14 @@ struct CheckedStore {
     stamp: StoreStamp,
     valid: bool,
     #[cfg(target_os = "linux")]
-    changes: Option<fs::File>,
+    changes: Option<(fs::File, i32)>,
 }
 
 impl CheckedStore {
     // Linux can give a rename and the next file creation identical directory timestamps.
-    // Listen for changes other than our own outward rename for the life of this batch.
+    // Watch both directions: another rename can arrive alongside our own, including during Undo.
     #[cfg(target_os = "linux")]
-    fn watch(dir: &Path, stamp: &StoreStamp) -> Option<fs::File> {
+    fn watch(dir: &Path, stamp: &StoreStamp) -> Option<(fs::File, i32)> {
         use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
         // SAFETY: the descriptor, if valid, is owned only by this File.
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
@@ -921,30 +972,49 @@ impl CheckedStore {
         }
         // SAFETY: checked above; dropping the file removes both watches.
         let file = unsafe { fs::File::from_raw_fd(fd) };
-        let sub = dir.join("index-dir");
-        for path in [dir, &sub] {
-            if path == sub && stamp.indexes.is_none() {
-                continue;
-            }
-            let mut mask = libc::IN_ONLYDIR
+        let add = |path: &Path| {
+            let mask = libc::IN_ONLYDIR
                 | libc::IN_DONT_FOLLOW
                 | libc::IN_CREATE
                 | libc::IN_DELETE
                 | libc::IN_MODIFY
-                | libc::IN_ATTRIB;
-            if !stamp.restoring || path != dir {
-                mask |= libc::IN_MOVED_TO;
-            }
-            if stamp.restoring || path != dir {
-                mask |= libc::IN_MOVED_FROM;
-            }
+                | libc::IN_ATTRIB
+                | libc::IN_MOVE_SELF
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVED_FROM;
             let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
             // SAFETY: the open descriptor and terminated path outlive the call.
-            if unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) } < 0 {
-                return None;
-            }
+            let wd = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
+            (wd >= 0).then_some(wd)
+        };
+        let folder = add(dir)?;
+        if stamp.indexes.is_some() {
+            add(&dir.join("index-dir"))?;
         }
-        Some(file)
+        Some((file, folder))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn only_move(&mut self, leaf: &str) -> bool {
+        let Some((file, folder)) = &mut self.changes else {
+            return false;
+        };
+        let mut events = [0; 4096];
+        let Ok(n) = file.read(&mut events) else { return false };
+        // inotify_event has four native 32-bit fields: watch, mask, cookie and padded name length.
+        // The first record must fill the read. A second record invalidates the whole check.
+        let Some((header, name)) = events[..n].split_first_chunk::<16>() else {
+            return false;
+        };
+        let expected = if self.stamp.restoring {
+            libc::IN_MOVED_TO
+        } else {
+            libc::IN_MOVED_FROM
+        };
+        header[..4] == folder.to_ne_bytes()
+            && header[4..8] == expected.to_ne_bytes()
+            && header[12..] == (name.len() as u32).to_ne_bytes()
+            && std::ffi::CStr::from_bytes_until_nul(name).is_ok_and(|s| s.to_bytes() == leaf.as_bytes())
     }
 
     fn unchanged(&self, stamp: &StoreStamp) -> bool {
@@ -953,8 +1023,9 @@ impl CheckedStore {
         }
         #[cfg(target_os = "linux")]
         {
-            self.changes.as_ref().is_some_and(|mut file| {
-                file.read(&mut [0; 4096])
+            self.changes.as_ref().is_some_and(|watch| {
+                (&watch.0)
+                    .read(&mut [0; 4096])
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
             })
         }
@@ -1067,13 +1138,17 @@ impl<'a> Rules<'a> {
             return;
         }
         let dir = &item.target.parent.path;
-        if let Some(CheckedStore { stamp, valid: true, .. }) = self.checked_stores.get_mut(dir) {
-            if let Some(folder) = DirectoryStamp::read(dir) {
-                stamp.folder = folder;
-            } else {
-                self.checked_stores.remove(dir);
+        // Read the stamp first so the watch also accounts for changes up to that read.
+        #[cfg(target_os = "linux")]
+        if let Some(store) = self.checked_stores.get_mut(dir) {
+            if let Some(folder) =
+                DirectoryStamp::read(dir).filter(|_| store.valid && store.only_move(&item.target.leaf))
+            {
+                store.stamp.folder = folder;
+                return;
             }
         }
+        self.checked_stores.remove(dir);
     }
 
     /// Whether a held item may go back to its own place.
@@ -1091,7 +1166,7 @@ impl<'a> Rules<'a> {
                 simple_entry(file, item.target.identity.len, &item.target.leaf, &limit).is_some()
             }))
             && rules::rule_by_name(&item.source)
-                .is_none_or(|rule| rules::rule_accepts_content(rule, &item.target.path()))
+                .is_none_or(|rule| rules::matches_content(rule, &item.target.path(), &item.target))
             // Reading a large folder takes time, so this comes last.
             && self.tool_use(item) == ToolUse::Free
     }
@@ -1125,34 +1200,39 @@ impl<'a> Rules<'a> {
             if let Some(held) = held {
                 if held.identity != item.target.identity
                     || held.open_block().is_err()
-                    || !block_bytes(&held.path(), &whole, true).is_some_and(|size| item.target.bytes == Some(size))
+                    || !block_bytes(&held.path(), &whole, BlockCheck::Restore)
+                        .is_some_and(|size| item.target.bytes == Some(size))
                 {
                     return false;
                 }
-                // Discovery omits a non-default profile whose entire cache was moved.
-                // Its installation's singleton locks still apply, not the moved LOCK file.
-                let Some(owner) = self.sources.iter().find(|s| {
-                    s.kind == base_kind
-                        && (s.dir == path && s.label == item.source
-                            || base_kind == Kind::Chromium
-                                && !s.in_table()
-                                && s.dir.ancestors().nth(3) == path.ancestors().nth(3)
-                                && item.profile_matches(&s.home, &path))
-                }) else {
-                    return false;
+                // A packaged installation can disappear from discovery when its only
+                // cache moves. Check the original profile and its locks directly.
+                let mut source = if let Some(owner) = self
+                    .sources
+                    .iter()
+                    .find(|s| s.kind == base_kind && s.dir == path && s.label == item.source)
+                {
+                    Source {
+                        home: owner.home.clone(),
+                        dir: path,
+                        kind: base_kind,
+                        label: item.source.clone(),
+                        locks: owner.locks.clone(),
+                    }
+                } else {
+                    if base_kind != Kind::Chromium {
+                        return false;
+                    }
+                    let Some(home) = self.sources.first().map(|s| s.home.clone()).or_else(|| home().ok()) else {
+                        return false;
+                    };
+                    let Some(source) = chromium_receipt(&home, &path, &item.source, true) else {
+                        return false;
+                    };
+                    source
                 };
-                let source = Source {
-                    home: owner.home.clone(),
-                    dir: path,
-                    kind: base_kind,
-                    label: item.source.clone(),
-                    locks: owner
-                        .locks
-                        .iter()
-                        .filter(|p| p.parent() != Some(&owner.dir))
-                        .cloned()
-                        .collect(),
-                };
+                // The cache itself is in Recovery. Only the installation locks remain.
+                source.locks.retain(|p| p.parent() != Some(&source.dir));
                 return !source.locked() && !source.app_busy();
             }
             let Some(source) = self
@@ -1165,7 +1245,7 @@ impl<'a> Rules<'a> {
             if source.locked() {
                 return false;
             }
-            return block_bytes(&path, &whole, false).is_some_and(|size| item.target.bytes == Some(size))
+            return block_bytes(&path, &whole, BlockCheck::Scan).is_some_and(|size| item.target.bytes == Some(size))
                 && item.target.open_block().is_ok()
                 && !source.locked()
                 && !source.app_busy();
@@ -1337,39 +1417,35 @@ pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
     rules_at(home, item).eligible(item)
 }
 
-pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
+pub(super) fn discover(browser: bool, protected: bool, personal: bool, stop: &AtomicBool) -> Result<Scan> {
     // Browser profile discovery itself can trigger an OS prompt.
+    if browser && protected {
+        let found = profiles::find(&home()?);
+        let mut result = scan(found.sources, stop)?;
+        result
+            .sources
+            .extend(found.gaps.into_iter().map(|(name, status)| unread(name, status)));
+        return Ok(result);
+    }
     let mut result = if browser {
         scan(Vec::new(), stop)?
     } else {
         scan(
             sources(&home()?, false)
                 .into_iter()
-                .filter(|s| s.kind != Kind::Script && !rules::rule_by_name(&s.label).is_some_and(|r| r.needs_protected))
+                .filter(|s| {
+                    let rule = rules::rule_by_name(&s.label);
+                    (protected || s.kind != Kind::Script && !rule.is_some_and(|r| r.needs_protected))
+                        && (personal || !rule.is_some_and(|r| r.pattern == rules::Pattern::VerifiedThumbnails))
+                })
                 .collect(),
             stop,
         )?
     };
-    result.sources.push(CareSource {
-        name: if browser { "Browser profiles" } else { "Editor caches" }.into(),
-        status: "Permission needed".into(),
-        count: 0,
-        waiting: None,
-        returns: None,
-        excluded: vec![],
-    });
-    Ok(result)
-}
-
-pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
-    if !browser {
-        return scan(sources(&home()?, false), stop);
+    if !protected {
+        let name = if browser { "Browser profiles" } else { "Editor caches" };
+        result.sources.push(unread(name.into(), "Permission needed"));
     }
-    let found = profiles::find(&home()?);
-    let mut result = scan(found.sources, stop)?;
-    result
-        .sources
-        .extend(found.gaps.into_iter().map(|(name, status)| unread(name, status)));
     Ok(result)
 }
 
@@ -1436,7 +1512,7 @@ impl Walk {
         } else if let Err(status) = source.marker() {
             status
         } else if matches!(source.kind, Kind::Chromium | Kind::Leftover) {
-            if let Some(bytes) = block_bytes(&source.dir, limit, false) {
+            if let Some(bytes) = block_bytes(&source.dir, limit, BlockCheck::Scan) {
                 if source.locked() || source.app_busy() {
                     waiting.locked = bytes;
                     "In use or locked"
@@ -1567,14 +1643,13 @@ impl Walk {
         if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.accepts(&e.path()) {
             return;
         }
-        let Ok(target) = Target::new(&e.path()) else {
+        let Ok(mut target) = Target::new(&e.path()) else {
             self.status = "Partial";
             *skipped += 1;
             return;
         };
         if !self.source.accepts(&target.path())
-            || rules::rule_by_name(&self.source.label)
-                .is_some_and(|rule| !rules::rule_accepts_content(rule, &target.path()))
+            || rules::rule_by_name(&self.source.label).is_some_and(|rule| !rules::review_content(rule, &mut target))
         {
             self.status = "Partial";
             *skipped += 1;
@@ -2005,8 +2080,11 @@ mod tests {
         let mut applying = rules_at(&home, &first);
         assert!(applying.eligible(&first));
         move_file::move_one(&first.target, &held).unwrap();
+        fs::write(dir.join("sqldb1"), b"appeared during the move").unwrap();
         applying.moved(&first);
-        assert!(held_entry(&first, &held));
+        assert!(!applying.eligible(&next));
+        fs::remove_file(dir.join("sqldb1")).unwrap();
+        assert!(held_entry(&first, &held, &AtomicBool::new(false)));
         assert!(applying.eligible(&next));
         for name in ["sqldb2", "index-dir/extra"] {
             let path = dir.join(name);
@@ -2015,13 +2093,38 @@ mod tests {
             fs::remove_file(&path).unwrap();
             assert!(applying.eligible(&next));
         }
+        let second = next.held(&vault).unwrap();
+        #[cfg(target_os = "linux")]
+        let watched = applying.checked_stores[dir].changes.is_some();
+        move_file::move_one(&next.target, &second).unwrap();
+        applying.moved(&next);
+        #[cfg(target_os = "linux")]
+        assert_eq!(applying.checked_stores.contains_key(dir), watched);
+
+        // A second incoming rename during Undo must not be mistaken for our own.
+        let other = home.join("other");
+        fs::write(&other, b"new format").unwrap();
+        assert!(applying.restorable(&first, &held));
+        move_file::move_one(&held, &first.target).unwrap();
+        fs::rename(&other, dir.join("sqldb0")).unwrap();
+        applying.moved(&first);
+        assert!(!applying.restorable(&next, &second));
+        fs::remove_file(dir.join("sqldb0")).unwrap();
+        assert!(applying.restorable(&next, &second));
+        #[cfg(target_os = "linux")]
+        let watched = applying.checked_stores[dir].changes.is_some();
+        move_file::move_one(&second, &next.target).unwrap();
+        applying.moved(&next);
+        #[cfg(target_os = "linux")]
+        assert_eq!(applying.checked_stores.contains_key(dir), watched);
+
         let legacy = pick("0000000000000003_0", b"old format");
         let old = legacy.held(&vault).unwrap();
         move_file::move_one(&legacy.target, &old).unwrap();
         fs::write(dir.join("index"), b"old marker").unwrap();
         fs::write(dir.join("index-dir/the-real-index"), b"old index").unwrap();
         fs::write(dir.join("notes.txt"), b"untouched").unwrap();
-        assert!(!held_entry(&legacy, &old));
+        assert!(!held_entry(&legacy, &old, &AtomicBool::new(false)));
         assert!(!eligible_at(&home, &next));
         assert!(rules_at(&home, &legacy).restorable(&legacy, &old));
         fs::write(dir.join("sqldb0"), b"new format").unwrap();
@@ -2128,10 +2231,11 @@ mod tests {
         fs::write(cache.join("f_000001"), &first).unwrap();
         fs::write(cache.join("f_0a1b2c"), second).unwrap();
         fs::write(cache.join("index"), &idx[..68]).unwrap();
-        assert!(blockfile_cache(&cache).is_none());
+        let stop = AtomicBool::new(false);
+        assert!(blockfile_cache(&cache, &stop).is_none());
         fs::write(cache.join("index"), &idx).unwrap();
         fs::write(cache.join("f_123456"), &first).unwrap();
-        assert!(blockfile_cache(&cache).is_none());
+        assert!(blockfile_cache(&cache, &stop).is_none());
         fs::remove_file(cache.join("f_123456")).unwrap();
 
         let make_source = |locks: Vec<PathBuf>, kind: Kind, label: &str| Source {
@@ -2216,14 +2320,17 @@ mod tests {
         let held = pick.held(&dir).unwrap();
         move_file::move_dir(&pick.target, &held).unwrap();
         assert!(!cache.exists());
-        assert!(move_file::block_files(&held).is_ok());
+        stop.store(true, Relaxed);
+        assert!(move_file::block_files(&held, &stop).is_err());
+        stop.store(false, Relaxed);
+        assert!(move_file::block_files(&held, &stop).is_ok());
         // An older packed folder can have the expected signatures and size but an
         // unreadable table. It can go back, never through the disposal path.
         let data = held.path().join("data_1");
         let mut bytes = fs::read(&data).unwrap();
         bytes[4] ^= 1;
         fs::write(&data, &bytes).unwrap();
-        assert!(move_file::block_files(&held).is_err());
+        assert!(move_file::block_files(&held, &stop).is_err());
         let mut restoring = Rules {
             sources: vec![make_source(vec![], Kind::Chromium, "Vivaldi · Default")],
             ..Rules::default()
@@ -2234,8 +2341,16 @@ mod tests {
         crate::system_care::activity::set_test_programs(&[]);
         bytes[4] ^= 1;
         fs::write(&data, bytes).unwrap();
-        assert!(move_file::block_files(&held).is_ok());
+        assert!(move_file::block_files(&held, &stop).is_ok());
+        #[cfg(unix)]
+        fs::rename(held.path().join("data_0"), held.path().join("pending-data_0")).unwrap();
+        let note = held.path().join(super::super::VIEW_NOTE);
+        fs::write(&note, b"view").unwrap();
         let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
+        assert!(held.path().join("data_0").exists());
+        assert_eq!(fs::read(&note).unwrap(), b"view");
+        assert_eq!(held_block(&held), Some(false));
+        fs::remove_file(note).unwrap();
         assert_eq!(rec.batches.len(), 1);
         assert!(rec.batches[0].cache);
         assert_eq!(rec.batches[0].items.len(), 1);
@@ -2244,29 +2359,48 @@ mod tests {
         assert_eq!(fs::read(cache.join("f_000001")).unwrap(), first);
         // Move again and permanently discard file by file.
         move_file::move_dir(&pick.target, &held).unwrap();
-        let files = move_file::block_files(&held).unwrap();
+        let files = move_file::block_files(&held, &stop).unwrap();
+        let cleanup = cleanup::Cleanup::default();
+        let grant = cleanup.permit();
+        assert!(matches!(
+            move_file::discard_block_dir(&held, &files, grant, || false),
+            Err(FfError::Cancelled)
+        ));
+        assert_eq!(cleanup.recovery(&home).unwrap().batches[0].items.len(), 1);
         let added = held.path().join("f_123456");
         fs::write(&added, b"personal").unwrap();
-        assert!(move_file::discard_block_dir(&held, &files).is_err());
+        assert!(move_file::discard_block_dir(&held, &files, grant, || true).is_err());
         assert_eq!(fs::read(&added).unwrap(), b"personal");
         fs::remove_file(added).unwrap();
         // A removal that stopped halfway is not permission to delete an incomplete store.
+        let first_file = files[0].path();
+        let original = fs::read(&first_file).unwrap();
+        assert!(move_file::discard_block_dir(&held, &files, grant, || first_file.exists()).is_err());
+        assert!(!first_file.exists());
+        assert!(files[1..].iter().all(|file| file.path().exists()));
+        let partial = cleanup.recovery(&home).unwrap();
+        assert!(partial.batches.is_empty());
+        assert_eq!(partial.unavailable, 1);
+        fs::write(first_file, original).unwrap();
         let original = fs::read(held.path().join("data_1")).unwrap();
         fs::remove_file(held.path().join("data_1")).unwrap();
         fs::rename(held.path().join("data_2"), held.path().join("pending-data_2")).unwrap();
         fs::write(held.path().join(".DS_Store"), b"view").unwrap();
         fs::write(held.path().join("Cookies"), b"secret").unwrap();
-        assert!(move_file::discard_block_dir(&held, &files).is_err());
+        assert!(move_file::discard_block_dir(&held, &files, grant, || true).is_err());
         assert!(held.path().join("f_000001").exists());
         fs::remove_file(held.path().join("Cookies")).unwrap();
         move_file::drop_view_note(&held.path());
         fs::rename(held.path().join("pending-data_2"), held.path().join("data_2")).unwrap();
-        assert!(move_file::block_files(&held).is_err());
+        assert!(move_file::block_files(&held, &stop).is_err());
+        let partial = cleanup::Cleanup::default().recovery(&home).unwrap();
+        assert!(partial.batches.is_empty());
+        assert_eq!(partial.unavailable, 1);
         fs::write(held.path().join("data_1"), original).unwrap();
-        let verified = move_file::block_files(&held).unwrap();
+        let verified = move_file::block_files(&held, &stop).unwrap();
         fs::write(root.path.join(".DS_Store"), b"view").unwrap();
         fs::write(dir.path.join(".DS_Store"), b"view").unwrap();
-        move_file::discard_block_dir(&held, &verified).unwrap();
+        move_file::discard_block_dir(&held, &verified, grant, || true).unwrap();
         assert!(!held.path().exists());
         let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
         assert_eq!((rec.batches.len(), rec.unavailable), (0, 0));

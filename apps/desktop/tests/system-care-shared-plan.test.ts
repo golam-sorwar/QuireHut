@@ -186,12 +186,16 @@ describe('A shared review across rooms', () => {
     change({ busy: false });
     settings.careIgnored = [pkg.source];
     const batch = 'receipt-cache';
-    call.mockResolvedValueOnce(receipt({ batch, items: [script.id] }, 'stopped'));
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careDiscardCache') return receipt(args, 'stopped');
+      if (name === 'careRecovery') return { batches: [{ batch, cache: true, when: 1, items: [script, pkg] }], unavailable: 0 };
+      return answer(name, args);
+    });
     await run.finish(0, 'discard', 'CONFIRM');
     change({ busy: false });
     expect(requestFor('careDiscardCache')).toEqual([{ batch, items: [script.id], confirmation: 'CONFIRM' }]);
-    call.mockResolvedValueOnce(receipt({ batch, items: [script.id, pkg.id] }, 'restored'));
     await run.restoreAll();
+    expect(requestFor('careRestore')).toEqual([{ batch, items: [script.id, pkg.id] }]);
     expect(run.parts.value[0]?.restored).toEqual([script, pkg]);
   });
 
@@ -310,6 +314,151 @@ describe('A shared review across rooms', () => {
     expect(view.text()).toContain('Open Recovery to see what is held');
     expect(view.text()).not.toContain('Nothing was moved');
     expect(view.text()).not.toContain('The move could not be verified');
+  });
+
+  it('finds a move with a lost reply by its unique reviewed IDs, never by the newest batch', async () => {
+    const { run, change, view } = await open();
+    run.review();
+    run.confirmed.value = true;
+    const batch = { batch: 'actual', cache: true, when: 1, items: [{ ...script, discardable: false }] };
+    const unrelated = { ...batch, batch: 'newer', when: 2, items: [{ ...script, id: 'different' }] };
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careApply') throw new Error('lost reply');
+      if (name === 'careRecovery') return { batches: [unrelated, batch], unavailable: 1 };
+      return answer(name, args);
+    });
+    await run.apply();
+    change({ busy: false });
+    await nextTick();
+    expect(run.parts.value[0]?.moved).toEqual([script]);
+    expect(run.parts.value[0]?.failed).toEqual([]);
+    expect(view.find('[data-testid=sc-check-delete]').exists()).toBe(false);
+    await run.restoreAll();
+    expect(requestFor('careRestore')).toEqual([{ batch: 'actual', items: ['script'] }]);
+  });
+
+  it('rechecks an unverified move, rejects ambiguous batches and never changes a known batch', async () => {
+    const { run, change } = await open();
+    run.review();
+    run.confirmed.value = true;
+    const batch = { batch: 'receipt-cache', cache: true, when: 1, items: [script] };
+    const other = { ...batch, batch: 'other' };
+    let batches = [other];
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careApply') return receipt(args, 'unverified');
+      if (name === 'careRecovery') return { batches, unavailable: 0 };
+      return answer(name, args);
+    });
+    await run.apply();
+    change({ busy: false });
+    for (const invalid of [
+      [other],
+      [batch, batch],
+      [{ ...batch, items: [script, script] }],
+      [{ ...batch, items: [{ ...script, bytes: 99 }] }],
+    ]) {
+      batches = invalid;
+      await run.lookAgain();
+      expect(run.parts.value[0]?.moved).toEqual([]);
+    }
+    batches = [batch];
+    await run.lookAgain();
+    expect(run.parts.value[0]?.moved).toEqual([script]);
+    await run.restoreAll();
+    expect(requestFor('careRestore')).toEqual([undo[0]]);
+  });
+
+  it('ignores a late reading from before a refused Undo and retries a failed Recovery check', async () => {
+    const { run, change } = await open();
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    let done!: () => void;
+    call.mockImplementationOnce(() => new Promise((resolve) => (done = () => resolve({ batches: [], unavailable: 0 }))));
+    const earlier = run.lookAgain();
+    call.mockResolvedValueOnce(receipt(undo[0]!, 'conflict'));
+    await run.restoreAll();
+    done();
+    await earlier;
+    expect(run.parts.value[0]?.moved).toEqual([script]);
+    change({ busy: false });
+    call.mockRejectedValueOnce(new Error('interrupted')).mockRejectedValueOnce(new Error('unavailable'));
+    await run.restoreAll();
+    expect(run.parts.value[0]?.moved).toEqual([]);
+    expect(run.parts.value[0]?.failed).toEqual([script]);
+    call.mockResolvedValueOnce({ batches: [{ batch: 'receipt-cache', cache: true, when: 1, items: [script] }], unavailable: 0 });
+    await run.lookAgain();
+    expect(run.parts.value[0]?.moved).toEqual([script]);
+    expect(run.parts.value[0]?.failed).toEqual([]);
+  });
+
+  it.each(['skipped', 'unverified', 'wrong batch', 'lost reply'])(
+    'keeps Undo for a held item after %s on restore',
+    async (status) => {
+      const { run, change, view } = await open();
+      run.review();
+      run.confirmed.value = true;
+      await run.apply();
+      change({ busy: false });
+      const batch = { batch: 'receipt-cache', cache: true, when: 1, items: [script] };
+      call.mockImplementation(async (name, args) => {
+        if (name === 'careRecovery') return { batches: [batch], unavailable: 0 };
+        if (name !== 'careRestore') return answer(name, args);
+        if (status === 'lost reply') throw new Error('no reply');
+        return status === 'wrong batch'
+          ? { ...receipt({ ...args, batch: 'other' }, 'restored'), availableBefore: 1000000, availableAfter: 9000000 }
+          : receipt(args, status);
+      });
+      await run.restoreAll();
+      expect(view.find('[data-testid=sc-check-undo]').exists()).toBe(true);
+      expect(view.text()).not.toContain('more free space measured');
+      const part = run.parts.value[0]!;
+      expect([part.moved, part.failed, part.skipped, part.restored]).toEqual([[script], [], [], []]);
+      change({ busy: false });
+      call.mockResolvedValueOnce(receipt(undo[0]!, 'restored'));
+      await run.restoreAll();
+      expect([part.moved, part.restored, part.left.size]).toEqual([[], [script], 0]);
+    },
+  );
+
+  it.each([true, false])('keeps only items still held after a lost deletion reply (excluded file held: %s)', async (held) => {
+    const { run, change } = await open();
+    run.keys.value = ['script', 'archive'];
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    settings.careIgnored = [pkg.source];
+    const batch = { batch: 'receipt-cache', cache: true, when: 1, items: held ? [script, pkg] : [script] };
+    call.mockRejectedValueOnce(new Error('lost reply')).mockResolvedValueOnce({ batches: [batch], unavailable: 0 });
+    await run.finish(0, 'discard', 'CONFIRM');
+    expect(requestFor('careDiscardCache')).toEqual([{ ...undo[0], confirmation: 'CONFIRM' }]);
+    change({ busy: false });
+    await run.restoreAll();
+    expect(requestFor('careRestore')).toEqual([{ batch: batch.batch, items: held ? ['script', 'archive'] : ['script'] }]);
+  });
+
+  it('does not expand an open Trash confirmation when Recovery verifies another copy', async () => {
+    const { run, change, plan, view } = await open();
+    run.keys.value = [];
+    plan.add('copies', group('personal', copy, other), ['copy', 'other']);
+    run.confirmed.value = true;
+    const batch = { batch: 'receipt-personal', cache: false, when: 1, items: [copy, other] };
+    await run.apply();
+    change({ busy: false });
+    call
+      .mockRejectedValueOnce(new Error('lost reply'))
+      .mockResolvedValueOnce({ batches: [{ ...batch, items: [copy] }], unavailable: 1 });
+    await run.finish(0, 'trash', '');
+    change({ busy: false });
+    await nextTick();
+    await view.get('[data-testid=sc-check-trash]').trigger('click');
+    call.mockResolvedValueOnce({ batches: [batch], unavailable: 0 });
+    await run.lookAgain();
+    await view.get('[data-testid=sc-trash-confirm]').trigger('click');
+    expect(requestFor('careTrashItems')).toEqual([{ batch: batch.batch, items: ['copy', 'other'] }]);
+    expect(run.parts.value[0]?.moved).toEqual([copy, other]);
   });
 
   it('requires a new project preview when its consent expires', async () => {

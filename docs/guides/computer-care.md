@@ -19,7 +19,7 @@ Similar photos start blurred and are for visual comparison only — they are nev
 ## Cleanup, Apps, Privacy and Recovery {#cleanup-apps-and-recovery}
 
 - **Overview → Check this computer:** Expand **Not fully checked** to see what was missed. In the review, recheck an incomplete group of app caches, browser caches or build folders and installers. Choose again for that group. Other groups keep your choices.
-- **Review:** Only selected kinds of cache that apps can rebuild start ticked. Check what goes to **Recovery** and what goes to the Trash before confirming.
+- **Review:** Only selected kinds of cache that apps can rebuild start ticked. In **Individual files**, **Select shown** affects only this page. Check what goes to **Recovery** and what goes to the Trash before confirming.
 - **Results:** Compare the size held in **Recovery** with the change in free space. Moving files on the same drive frees no space. Choose **Undo move** to restore held files. To remove eligible caches from this move instead, choose **Permanently delete…**, check the list, type **DELETE** if asked and choose **Delete permanently**. You can’t undo this. Check the free space reading again.
 - **Apps & Startup:** Inspect installed apps, startup/login items and helpers. Direct removal covers eligible macOS app bundles (Move to Trash), Windows Installer products and user Flatpaks on Linux; Recovery cannot reinstall an app.
 - **Privacy & Permissions:** Control folder access on macOS, inspect PDFs/photos for hidden details before sharing, and clear or undo the recent list.

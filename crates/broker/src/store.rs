@@ -613,11 +613,11 @@ impl Broker {
     }
 
     pub(crate) fn care_ignored(&self, source: &str) -> bool {
-        self.lock()
-            .settings
-            .care_ignored
-            .iter()
-            .any(|label| label == source || (label == "Firefox" && source.starts_with("Firefox · profile ")))
+        self.lock().settings.care_ignored.iter().any(|label| {
+            label == source
+                || (label == "Firefox" && source.starts_with("Firefox · profile "))
+                || crate::system_care::cleanup::Cleanup::chromium_alias(source, label)
+        })
     }
 
     /// Never offer an open document, staging file or broker-owned location as an extra copy.

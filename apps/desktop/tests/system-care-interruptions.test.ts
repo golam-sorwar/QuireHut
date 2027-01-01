@@ -283,6 +283,11 @@ describe('What ends Computer Care work', () => {
     expect(run.keys.value).toEqual([page.id]);
     expect(sent('careCaches').filter((args) => args.browser)).toHaveLength(1);
     expect(sent('careFolders')).toHaveLength(1);
+    expect(view.text()).toContain('Rechecked this group');
+    run.confirmed.value = true;
+    await run.apply();
+    expect(view.get('[data-testid=sc-check-finished]').text()).toContain('moved to Recovery');
+    expect(view.text()).not.toContain('Rechecked this group');
   });
 
   it('never lets a late answer change a new check or keep its plan open', async () => {
