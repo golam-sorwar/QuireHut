@@ -48,6 +48,8 @@ def install(progress=lambda part: None):
             "application/pdf;text/markdown;image/jpeg;image/png;image/webp;image/tiff;"
             "image/bmp;image/gif;image/heic;image/heif;image/avif;image/svg+xml;"
             "image/vnd.microsoft.icon;image/vnd.adobe.photoshop;"
+            "image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;"
+            "image/x-sony-arw;image/x-olympus-orf;image/x-fuji-raf;image/x-panasonic-rw2;"
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document;"
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;"
             "application/vnd.openxmlformats-officedocument.presentationml.presentation;"
