@@ -104,6 +104,8 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 
 </details>
 
+**Editing a photo, lesson or recording?** Start in [Image Studio](docs/guides/images-scans.md#image-studio), [Video Studio](docs/guides/media-capture.md#video-studio) or [Audio Studio](docs/guides/media-capture.md#audio-studio). Save the edits as a project or export a copy straight away.
+
 **Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)

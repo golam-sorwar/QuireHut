@@ -15,6 +15,7 @@ mod recovery;
 mod settings;
 mod sheet;
 mod store;
+mod studio_project;
 mod system_care;
 mod unfinished;
 mod watch;

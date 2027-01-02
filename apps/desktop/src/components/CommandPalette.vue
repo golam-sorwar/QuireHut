@@ -129,7 +129,7 @@ const groups = computed(() => {
     const toolRow = (tool: Tool) => ({ key: tool.id, tool });
     if (file) add(`For ${file.name}`, related.map(toolRow));
     add('Recent files', recent);
-    const featured = featuredStudios();
+    const featured = featuredStudios().filter((t) => !related.includes(t));
     add('Studios', featured.map(toolRow));
     const home = homeTools(settings.favourites, settings.homeSet);
     const shown = new Set([...related, ...featured]);

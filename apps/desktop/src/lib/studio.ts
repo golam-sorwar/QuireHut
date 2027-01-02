@@ -1,4 +1,5 @@
 /** The image studio's settings and how they become ordered operations. Pure, so it can be tested. */
+import { layerOperations, type Placed } from './imageLayers';
 import type { Adjust } from '@/bindings/Adjust';
 import type { Anchor } from '@/bindings/Anchor';
 import type { Area } from '@/bindings/Area';
@@ -16,7 +17,7 @@ import type { ShapeKind } from '@/bindings/ShapeKind';
 
 export type Panel = 'page' | 'resize' | 'crop' | 'cutout' | 'rotate' | 'adjust' | 'mark' | 'export';
 export type SizeUnit = 'px' | '%' | 'mm' | 'cm' | 'in';
-export interface Label {
+export interface Label extends Placed {
   text: string;
   x: number;
   y: number;
@@ -28,7 +29,7 @@ export interface Label {
   bold: boolean;
 }
 /** Points are fractions of the picture; the width is a fraction of its shorter side. */
-export interface Shape {
+export interface Shape extends Placed {
   kind: ShapeKind;
   points: Point[];
   colour: string;
@@ -37,7 +38,7 @@ export interface Shape {
   opacity: number;
 }
 /** Another picture laid over this one. Centre and width are fractions of the picture. */
-export interface Logo {
+export interface Logo extends Placed {
   file: OpenedFile;
   x: number;
   y: number;
@@ -65,6 +66,7 @@ export interface Studio {
   page: number;
   cutout: Cutout | null;
   logo: Logo | null;
+  pictures: Logo[];
   turn: number;
   straighten: number;
   flipH: boolean;
@@ -135,6 +137,7 @@ export function fresh(source: string, alpha: boolean): Studio {
     page: 0,
     cutout: null,
     logo: null,
+    pictures: [],
     turn: 0,
     straighten: 0,
     flipH: false,
@@ -226,7 +229,9 @@ export function output(w: number, h: number, s: Studio): [number, number] {
 }
 /** Further files the steps need, in the order they are counted. */
 export const extras = (s: Studio): OpenedFile[] =>
-  [s.cutout?.fill === 'picture' ? s.cutout.picture : null, s.logo?.file ?? null].filter((f) => f !== null);
+  [s.cutout?.fill === 'picture' ? s.cutout.picture : null, s.logo?.file ?? null, ...s.pictures.map((p) => p.file)].filter(
+    (f) => f !== null,
+  );
 /** The upright page and its subject, before anything moves. */
 export function base(s: Studio): Operation[] {
   const c = s.cutout;
@@ -254,11 +259,6 @@ export function base(s: Studio): Operation[] {
 }
 const backdrop = (s: Studio): Operation[] =>
   s.cutout?.fill === 'picture' && s.cutout.picture ? [{ op: 'picture-overlay', input: 1, behind: true }] : [];
-const logo = (s: Studio): Operation[] => {
-  if (!s.logo) return [];
-  const { file: _, ...place } = s.logo;
-  return [{ op: 'picture-overlay', input: extras(s).length, ...place }];
-};
 /** The same line as the native one: smooth, and never beyond its points. */
 export function bent(p: Point[]): (v: number) => number {
   const rise = p.slice(1).map((q, i) => (q.y - p[i]!.y) / (q.x - p[i]!.x)),
@@ -302,10 +302,11 @@ export const adjusted = (s: Studio): Operation[] => [
 ];
 export function marks(s: Studio): Operation[] {
   const out: Operation[] = backdrop(s);
-  if (s.hide.areas.length) out.push({ op: 'obscure', areas: s.hide.areas, mode: s.hide.mode });
-  for (const p of s.shapes) out.push({ op: 'shape-overlay', ...p, fill: p.fill ?? undefined });
-  out.push(...logo(s));
-  for (const l of s.labels) if (l.text.trim()) out.push({ op: 'text-overlay', ...l });
+  const cover = { op: 'obscure', areas: s.hide.areas, mode: s.hide.mode } satisfies Operation;
+  if (s.hide.areas.length && s.hide.mode !== 'opaque') out.push(cover);
+  out.push(...layerOperations(s, out[0]?.op === 'picture-overlay' ? 2 : 1));
+  // Solid covers are never hidden by a placed photo or a re-ordered layer.
+  if (s.hide.areas.length && s.hide.mode === 'opaque') out.push(cover);
   return out;
 }
 export function resizing(s: Studio): Operation[] {
@@ -325,6 +326,8 @@ export function resizing(s: Studio): Operation[] {
 }
 export const crop = (s: Studio): Operation[] =>
   s.crop ? [{ op: 'crop', x: s.crop.x, y: s.crop.y, width: s.crop.w, height: s.crop.h }] : [];
+export const supportsLimit = (s: Studio) => !s.lossless && ['jpeg', 'webp', 'avif'].includes(s.format);
+export const limitConflict = (s: Studio) => !!s.limit && !supportsLimit(s);
 export function operations(s: Studio): Operation[] {
   return [
     ...geometry(s),
@@ -334,7 +337,7 @@ export function operations(s: Studio): Operation[] {
     ...marks(s),
     ...resizing(s),
     ...(s.ppi ? [{ op: 'density', ppi: s.ppi } satisfies Operation] : []),
-    { op: 'metadata', policy: s.policy },
+    { op: 'metadata', policy: s.hide.areas.length ? 'strip' : s.policy },
     {
       op: 'encode',
       format: s.format,

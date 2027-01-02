@@ -683,9 +683,11 @@ impl Plan<'_> {
                 "bars" => steps.push(format!(
                     "scale=trunc(iw*sar/2)*2:ih,setsar=1,{inside},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
                 )),
-                // Centre crop in display space, accounting for non-square sample pixels.
+                // Crop in display space, accounting for non-square sample pixels.
                 _ => steps.push(format!(
-                    r"crop=trunc(min(iw\,ih*({a}/{b})/sar)/2)*2:trunc(min(ih\,iw*sar/({a}/{b}))/2)*2"
+                    r"crop=trunc(min(iw\,ih*({a}/{b})/sar)/2)*2:trunc(min(ih\,iw*sar/({a}/{b}))/2)*2:(iw-ow)*{}/100:(ih-oh)*{}/100",
+                    s.crop_x.unwrap_or(50),
+                    s.crop_y.unwrap_or(50)
                 )),
             }
         }
@@ -756,7 +758,7 @@ impl Plan<'_> {
         if self.forgiving {
             steps.push("aresample=async=1000:first_pts=0".into());
         }
-        steps.extend(self.kept.audio(n));
+        steps.extend(self.kept.audio(n, &s.silences));
         if let Some(speed) = s.speed {
             // The filter keeps the pitch from 0.5 to 2. Every stage may move a sound by some milliseconds,
             // so a second one is only added beyond that.
@@ -800,7 +802,10 @@ impl Plan<'_> {
             _ => {}
         }
         if s.denoise {
-            steps.push("afftdn".into());
+            steps.push(format!("afftdn=nr={}", s.noise_reduction.unwrap_or(12.)));
+        }
+        if let Some(db) = s.gain_db.filter(|v| *v != 0.) {
+            steps.push(format!("volume={db}dB:precision=double"));
         }
         if s.fade_in > 0. {
             steps.push(format!("afade=t=in:d={}", s.fade_in));
@@ -808,6 +813,9 @@ impl Plan<'_> {
         if s.fade_out > 0. && s.preview.is_none() {
             let d = s.fade_out.min(self.seconds);
             steps.push(format!("afade=t=out:st={:.6}:d={d:.6}", self.seconds - d));
+        }
+        if s.limit_peaks {
+            steps.push("alimiter=limit=0.95:level=0:latency=1".into());
         }
         if s.normalize {
             let aim = format!("loudnorm=I={}:TP=-1.5", s.loudness.unwrap_or(-16.));
@@ -2201,6 +2209,9 @@ mod tests {
         assert!(parse(&json!({"speed":0})).is_err());
         assert!(parse(&json!({"preset":"original","rotation":"right"})).is_err());
         assert!(parse(&json!({"crop":"foo;movie=file"})).is_err());
+        assert!(parse(&json!({"crop":"portrait","cropX":101})).is_err());
+        assert!(parse(&json!({"crop":"square","fit":"bars","cropY":15})).is_err());
+        assert!(parse(&json!({"cropX":15})).is_err());
         assert!(parse(&json!({"start":-2})).is_err());
         assert!(parse(&json!({"maxBytes":200000, "bitrateKbps":100})).is_err());
         assert!(parse(&json!({"quality":25, "bitrateKbps":100})).is_err());
@@ -2478,6 +2489,8 @@ mod tests {
             assert_eq!(edited["audioTracks"], 2);
             assert!((edited["duration"].as_f64().unwrap() - 1.).abs() < 0.12);
         }
+        let portrait = convert("mp4", json!({"duration":0.5,"crop":"portrait","cropX":100}));
+        assert!(portrait["width"].as_u64().unwrap() < portrait["height"].as_u64().unwrap());
         let slow = convert("flac", json!({"duration":1,"speed":0.25}));
         assert!((slow["duration"].as_f64().unwrap() - 4.).abs() < 0.15);
         let tagged = run(

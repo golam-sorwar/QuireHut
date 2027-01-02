@@ -69,8 +69,13 @@ export function readParts(text: string): [number, number][] | null {
   }
   return out;
 }
+// Typed and snapped boundaries can fall between the hundredths shown on the clock.
+function boundary(time: number): string {
+  const ms = Math.round(time * 1000);
+  return ms % 10 ? (ms / 1000).toFixed(3) : writeTime(time);
+}
 export const writeParts = (parts: [number, number][]): string =>
-  parts.map(([a, b]) => `${writeTime(a)}-${writeTime(b)}`).join(', ');
+  parts.map(([a, b]) => `${boundary(a)}-${boundary(b)}`).join(', ');
 export function readTimes(text: string): number[] | null {
   // A comma between digits is decimal. Separate positions with spaces or semicolons.
   const all = text
@@ -91,6 +96,7 @@ const codecs: [string, string][] = [
   ['vp9', 'VP9'],
 ];
 const encoding = (v: Values) => v.preset !== 'original';
+const positioning = (v: Values) => encoding(v) && v.crop !== 'none' && v.fit === 'crop';
 const videoEdits: Field[] = [
   {
     key: 'rotation',
@@ -133,6 +139,8 @@ const videoEdits: Field[] = [
     ],
     { advanced: true, when: (v) => encoding(v) && v.crop !== 'none' },
   ),
+  { ...knob('cropX', 'Horizontal position', '%', 0, 100), when: positioning },
+  { ...knob('cropY', 'Vertical position', '%', 0, 100), when: positioning },
   pick(
     'hdr',
     'HDR video',
@@ -179,6 +187,18 @@ const audio: Field[] = [
     hint: '-14 for streaming, -16 for podcasts, -23 for broadcasting',
   } as Field,
   flag('denoise', 'Reduce noise'),
+  { ...knob('noiseReduction', 'Noise reduction', 'dB', 0.01, 97, true), when: (v) => !!v.denoise },
+  { ...knob('gainDb', 'Gain', 'dB', -48, 24, true), when: (v) => !v.normalize },
+  { ...flag('limitPeaks', 'Limit peaks'), when: (v) => !v.normalize },
+  {
+    key: 'silences',
+    label: 'Parts to silence',
+    type: 'text',
+    value: '',
+    optional: true,
+    advanced: true,
+    placeholder: '0:05-0:09, 1:20-1:31',
+  },
 ];
 const parts: Field = {
   key: 'cuts',
@@ -306,6 +326,8 @@ export function mediaTool(isVideo: boolean): Tool {
     knob('start', 'Start at', 's', 0, undefined, true),
     knob('duration', 'Clip duration', 's', 0.001, undefined, true),
     parts,
+    // These are reference points in a project. Only Split receives them as actual times.
+    { key: 'markers', label: 'Split points', type: 'text', value: '', optional: true, when: () => false },
     {
       ...knob('speed', 'Playback speed', '×', 0.25, 4, true),
       when: encoding,
@@ -323,7 +345,9 @@ export function mediaTool(isVideo: boolean): Tool {
           },
         ]),
   ];
-  for (const field of fields) {
+  // Keep the visibility rules independent for the audio and video catalogues.
+  for (const [index, original] of fields.entries()) {
+    const field = (fields[index] = { ...original });
     if (!field.advanced || ['stripMetadata', 'mute', 'title', 'artist', 'album', 'picture'].includes(field.key)) continue;
     const visible = field.when;
     field.when = (v) => {
@@ -333,13 +357,7 @@ export function mediaTool(isVideo: boolean): Tool {
       if (field.key === 'quality' && v.bitrateKbps) return false;
       if (field.key === 'audioKbps' && ((!isVideo && v.limit) || lossless.includes(String(v.format)))) return false;
       if (['codec', 'quality', 'bitrateKbps', 'hardware'].includes(field.key) && v.format === 'gif') return false;
-      if (
-        ['audioKbps', 'normalize', 'loudness', 'denoise', 'sampleRate', 'channels', 'channelMode', 'fadeIn', 'fadeOut'].includes(
-          field.key,
-        ) &&
-        (v.mute || v.format === 'gif')
-      )
-        return false;
+      if (audio.some((control) => field.key === control.key) && (v.mute || v.format === 'gif')) return false;
       return true;
     };
   }
@@ -368,11 +386,27 @@ export function mediaTool(isVideo: boolean): Tool {
             when: (v: Values) => v.picture === true && ['mp3', 'm4a', 'flac'].includes(String(v.format)),
           },
         }),
-    build: (v: Values) => ({
-      steps: [{ op: 'media', format: String(v.format), settings: gather(fields, v) }],
-      pattern: '{stem}-converted.{ext}',
-    }),
+    build: (v: Values) => {
+      if (copyConflicts(fields, v).length) throw new Error(copyProblem);
+      return {
+        steps: [{ op: 'media', format: String(v.format), settings: gather(fields, v) }],
+        pattern: '{stem}-converted.{ext}',
+      };
+    },
   };
+}
+
+export const copyProblem = 'Copying streams would skip your edits. Choose a different quality or clear those edits.';
+/** Never let a change to Original silently drop edits hidden by that preset. */
+export function copyConflicts(fields: Field[], v: Values): Field[] {
+  if (v.preset !== 'original' || !fields.some((f) => f.key === 'crop')) return [];
+  const converting = { ...v, preset: 'balanced' };
+  return fields.filter((f) => {
+    const value = v[f.key];
+    if (!f.when || f.when(v) || !f.when(converting) || value == null || value === '' || value === f.value) return false;
+    if (['start', 'fadeIn', 'fadeOut', 'gainDb'].includes(f.key) && value === 0) return false;
+    return f.key !== 'speed' || value !== 1;
+  });
 }
 
 /** Settings as the engine takes them: only what is shown and not left at its usual value. */
@@ -381,8 +415,8 @@ function gather(fields: Field[], v: Values, more: Record<string, unknown> = {}):
   for (const field of fields) {
     const x = v[field.key];
     if (field.key === 'format' || x === null || x === undefined || x === '' || (field.when && !field.when(v))) continue;
-    if (field.key === 'cuts' || field.key === 'times') {
-      const read = field.key === 'cuts' ? readParts(String(x)) : readTimes(String(x));
+    if (field.key === 'cuts' || field.key === 'silences' || field.key === 'times') {
+      const read = field.key === 'times' ? readTimes(String(x)) : readParts(String(x));
       if (read?.length) settings[field.key] = read;
     } else if (field.key === 'mailHeight' || field.key === 'chatHeight') settings.height = x;
     else if (field.key === 'bits') settings.bits = Number(x);

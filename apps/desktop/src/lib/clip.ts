@@ -11,6 +11,7 @@ import { dropJob, finished, settings } from './store';
 export const mediaUrl = (handle: string): string => (native ? convertFileSrc(handle, 'ffmedia') : `/ffmedia/${handle}`);
 
 export interface Shown {
+  handle?: string;
   url: string;
   bytes: number;
   release: () => void;
@@ -40,6 +41,7 @@ export async function brief(
     if (!made) throw new AppError(item?.error ?? ({ code: 'cancelled' } satisfies FfError));
     const { handle } = await call('useOutput', { handle: made.handle });
     return {
+      handle,
       url: mediaUrl(handle),
       bytes: made.facts.bytes,
       // The player goes first. One that is still loading would ask for a file that is gone.

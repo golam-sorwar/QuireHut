@@ -1651,6 +1651,8 @@ pub enum MediaAsk {
     Film { count: u32, start: f64, end: f64 },
     /// How loud the sound is along the file.
     Wave { points: u32 },
+    /// Peak and RMS of the first five seconds of an audio preview.
+    Levels,
 }
 
 /// How some pages are recognised, when they differ from the rest.

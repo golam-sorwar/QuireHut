@@ -1,15 +1,13 @@
 One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
-## New in 1.9.0
+## New in 1.10.0
 
-Computer Care shows what it can move, what it left alone and how much free space actually changed.
+Open a file or choose a studio on Home. Your existing shortcuts and tool names still work.
 
-- **Check** your computer. See which locations were empty, in use or only partly checked. You can recheck a group after closing an app or reviewing access.
-- **Review** the suggestions. Only recognised caches that apps can rebuild can be selected for you. From Hidden Space, open a review of just the matching files.
-- **Move to Recovery** when you are ready. Moving files on the same drive may free no space. The result shows the measurement separately from the amount held.
-- **Undo** while files are held, or confirm permanent deletion of eligible caches from this move. You see a fresh measurement afterwards.
-
-Your existing Recovery records and automatic release preference stay as they were. Automatic release starts off. If Computer Care cannot verify a browser cache, use the browser’s own controls to clear cached files.
+- **Image Studio** keeps pictures, text and shapes on editable layers. Adjust light with **Auto enhance**, compare the result, and move or group items together. Cropping and turning a marked picture keep privacy covers in place or stop the edit.
+- **Video Studio** lets you zoom into a clip, mark split points and position a subject inside a square, portrait or landscape frame. The **Original** quality choice warns you if copying the streams would leave out edits.
+- **Audio Studio** lets you listen to a range on repeat, review quiet parts, reduce steady noise and adjust voice levels. Silence a range to keep later words in time, or remove it to shorten the recording.
+- With one saved source open, use **Project → Save project** to keep your edits separately. Open the unchanged original and choose **Project → Open project** to continue. Keep placed pictures too. A project can contain private text. Share the finished copy instead.
 
 ## Download
 
@@ -17,10 +15,10 @@ One file for each system. Check it against the checksum on this page before you 
 
 | Your computer | Download | Then |
 | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-windows-x64-setup.exe) | Open the file. Everything is included, and set-up needs no internet |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-macos-apple-silicon.dmg) | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-macos-intel.dmg) | Drag the application to *Applications* |
-| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-linux-x64.AppImage) | Allow the file to run under *Properties*, then open it |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.10.0/QuireHut-windows-x64-setup.exe) | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.10.0/QuireHut-macos-apple-silicon.dmg) | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.10.0/QuireHut-macos-intel.dmg) | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.10.0/QuireHut-linux-x64.AppImage) | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
@@ -28,7 +26,7 @@ The other files in the list below are for updates and for checking. You don't ne
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.10.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)

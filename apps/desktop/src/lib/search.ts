@@ -1,4 +1,5 @@
 /** What a search box finds: tools by name or need, places, and plain requests typed as words. */
+import { creative, noiseChoice } from './creative';
 import { understand, type Command } from './commands';
 import { directAction } from './navigate';
 import { findTools, pdfActions, tools, toolById, type Tool } from './tools';
@@ -17,7 +18,9 @@ export interface SearchResult {
 
 /** Start with the same workspaces on Home and in the empty palette. */
 export const featuredStudios = () =>
-  ['pdf-studio', 'document-studio', 'data-studio', 'developer-tools', 'notes'].flatMap((id) => toolById(id) ?? []);
+  ['pdf-studio', 'document-studio', 'data-studio', 'developer-tools', 'notes', ...creative.keys()].flatMap(
+    (id) => toolById(id) ?? [],
+  );
 
 /** The words that carry the meaning, so “sign a contract” and “how do I sign my contract” read the same. */
 function plain(query: string): string {
@@ -168,6 +171,7 @@ const studioTasks = [
 function lead(query: string): string[] {
   const direct = directAction(query);
   const q = plain(query);
+  if (noiseChoice(q)) return ['convert-audio', 'adjust-image'];
   const task = studioTasks.find(({ ask }) => ask.test(q));
   return [
     ...(direct ? [direct.tool] : []),
@@ -447,6 +451,7 @@ function closest(query: string): Tool[] {
   return matches.slice(0, 3).map((r) => r.tool);
 }
 export function needsChoice(query: string) {
+  if (noiseChoice(plain(query))) return true;
   return /^(?:(?:e-?)?sign(?:ing)? (?:pdf|document|form|contract)|scan pdf|extract (?:images|pictures)|add watermark)$/.test(
     plain(query),
   );
@@ -458,6 +463,12 @@ export function visualRequest(query: string) {
 }
 
 export function searchLabel(query: string, tool: Tool) {
+  const title = creative.get(tool.id);
+  if (title && (!query.trim() || plain(query) === title.toLowerCase())) return title;
+  if (noiseChoice(plain(query))) {
+    if (tool.id === 'convert-audio') return 'Audio noise';
+    if (tool.id === 'adjust-image') return 'Photo grain';
+  }
   return tool.id === 'add-content' && visualRequest(query) ? 'Draw or type a visible signature' : tool.name;
 }
 

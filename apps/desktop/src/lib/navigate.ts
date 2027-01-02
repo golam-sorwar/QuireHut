@@ -1,5 +1,6 @@
 /** Where a tool opens. Pure decisions so Home, search and the palette share one route. */
 
+import { creativeAction } from './creative';
 import { pageList, requestText, takeSize } from './requestValues';
 import { sections, type Section } from './system-care/contract';
 
@@ -192,6 +193,8 @@ export function directAction(query: string): { tool: string; values: RouteValues
     const size = takeSize(compress[1]!);
     if (size?.limit && !size.rest) return { tool: 'compress-pdf', values: { preset: 'target', limit: size.limit } };
   }
+  const studio = creativeAction(q);
+  if (studio) return studio;
   const hits = DIRECT.filter(
     (d) =>
       q === d.phrase ||

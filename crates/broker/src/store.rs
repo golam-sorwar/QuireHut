@@ -3069,7 +3069,7 @@ impl Broker {
             }
             Command::LookAtMedia { handle, ask } => {
                 // Listening to a long file takes a while, so pictures and plans don't wait behind it.
-                let helper = if matches!(ask, MediaAsk::Wave { .. }) {
+                let helper = if matches!(ask, MediaAsk::Wave { .. } | MediaAsk::Levels) {
                     &self.reader
                 } else {
                     &self.thumbs
@@ -3980,6 +3980,13 @@ impl Broker {
                 self.shell.emit(Event::SettingsChanged(settings));
                 done()
             }
+            Command::SaveStudio {
+                studio,
+                source,
+                extras,
+                data,
+            } => to_json(self.save_studio(studio, source, extras, data)?),
+            Command::LoadStudio { studio, source } => to_json(self.load_studio(&studio, &source)?),
             Command::Recipes => {
                 let (recipes, damaged) = settings::recipes(self.config());
                 to_json(RecipeList { recipes, damaged })

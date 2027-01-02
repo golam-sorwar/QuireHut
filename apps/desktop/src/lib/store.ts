@@ -41,6 +41,7 @@ import { forget } from './tiles';
 import { moving, refreshTransfers, transfers } from './transfers';
 import { rememberOrigin } from './sendTo/route';
 import { runningRequest, visualRequest } from './search';
+import { noiseChoice, creative } from './creative';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
 import type { Studio } from './studio';
@@ -521,10 +522,11 @@ function openCare(section: string) {
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });
+  if (toolId === 'convert-audio' && noiseChoice(query.trim().toLowerCase())) return openTool(toolId, [], { $focus: 'denoise' });
   const direct = directAction(query);
   // Another row that was chosen on purpose wins over what the words name.
   if (direct && (!toolId || toolId === direct.tool)) {
-    openTool(direct.tool, [], { ...direct.values, routeSerial: ++routeSerial });
+    openTool(direct.tool, [], creative.has(direct.tool) ? direct.values : { ...direct.values, routeSerial: ++routeSerial });
     return;
   }
   if (toolId) openTool(toolId);

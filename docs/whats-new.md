@@ -2,6 +2,28 @@
 
 <ReleaseSummary />
 
+## New in 1.10.0 {#new-in-1-10-0}
+
+<AvailabilityNotice min="1.10.0" />
+
+- [Image Studio](guides/images-scans.md#image-studio) lets you compare adjustments and arrange photos, text and shapes on layers. Turning a picture keeps privacy covers in place or stops the change.
+- [Video Studio](guides/media-capture.md#video-studio) adds split points, zoom and positioning for portrait and square crops. You can edit sound on a single track and return to the same clip.
+- [Audio Studio](guides/media-capture.md#audio-studio) lets you listen to a range on repeat, compare voice settings and review quiet parts before removing them.
+
+Choose **Project → Save project** to keep edits separately from one saved source. Keep the original unchanged to reopen the project.
+
+## New in 1.9.0 {#new-in-1-9-0}
+
+<AvailabilityNotice min="1.9.0" />
+
+Computer Care shows which folders it checked and what it skipped. Review suggested caches, see what Recovery holds and compare free space before and after the move. You can undo a move or choose which eligible caches to delete permanently.
+
+## New in 1.8.0 {#new-in-1-8-0}
+
+<AvailabilityNotice min="1.8.0" />
+
+[PDF Studio](guides/pdfs.md) brings Compress, Merge, Split and Convert together above the open page. Markdown Studio keeps spacing in diagrams and aligned text.
+
 ## New in 1.7.0 {#new-in-1-7-0}
 
 <AvailabilityNotice min="1.7.0" />

@@ -9,6 +9,7 @@ import type { Point } from '@/bindings/Point';
 import type { ResizeMode } from '@/bindings/ResizeMode';
 import type { ScanLook } from '@/bindings/ScanLook';
 import type { ShapeKind } from '@/bindings/ShapeKind';
+import ImageLayers from '@/components/ImageLayers.vue';
 import AnchorPicker from '@/components/AnchorPicker.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AreaBox from '@/components/AreaBox.vue';
@@ -30,6 +31,7 @@ import { useCandidate } from '@/lib/candidate';
 import { bytes, change, explain, note } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import {
+  HISTORY_BYTES,
   commitHistory,
   createHistory,
   jumpHistory,
@@ -40,7 +42,12 @@ import {
   type HistoryState,
   type HistoryStepView,
 } from '@/lib/imageHistory';
-import { packPicture } from '@/lib/imageDraft';
+import { hasMarks, recrop, transform } from '@/lib/imageGeometry';
+import { arrange, layers, layout, translate, type Layout, type Item } from '@/lib/imageLayers';
+import { histogram, suggestion } from '@/lib/imageTone';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import StudioProject from '@/components/StudioProject.vue';
+import { packPicture, unpackPicture } from '@/lib/imageDraft';
 import { unkeptSays, useRecovery } from '@/lib/recovery';
 import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
 import {
@@ -92,6 +99,12 @@ const snapshot = computed(() => JSON.stringify(s));
 const changed = computed(() => snapshot.value !== first);
 // Resetting a recovered scan restores its pixels, not a saved file.
 const needsCopy = props.tab.session.dirty;
+let keptProject: string | undefined;
+function markKept() {
+  keptProject = snapshot.value;
+  props.tab.session.dirty = false;
+  keepSoon();
+}
 const past = computed(() => history.value.past);
 const future = computed(() => history.value.future);
 const historySteps = computed(() => listHistory(history.value));
@@ -123,13 +136,23 @@ const {
   touch: keepSoon,
   cameFrom,
 } = useRecovery(() => {
-  if (!changed.value || snapshot.value === savedCopy?.settings) return { session, work: null };
+  if (!changed.value || snapshot.value === keptProject || snapshot.value === savedCopy?.settings) return { session, work: null };
   const work = () => {
     const kept = packPicture(toRaw(s));
     return kept && { kind: 'picture' as const, ...kept };
   };
   return { session, work };
 });
+function openEdits(data: string, extras: OpenedFile[]) {
+  const restored = unpackPicture(data, extras, info, 'project');
+  if (!restored) return false;
+  if (2 * (snapshot.value.length + JSON.stringify(restored).length) > HISTORY_BYTES) return 'tooLarge';
+  commit();
+  picked.value = -1;
+  Object.assign(s, restored);
+  commit();
+  return true;
+}
 function commit() {
   clearTimeout(settle);
   const res = commitHistory(history.value, plain());
@@ -236,23 +259,69 @@ const dims = computed(() => {
 const steps = computed(() => studio.operations(s));
 /** Corners are being placed, so the whole photo is shown. */
 const placing = ref(!s.sheet),
-  aiming = computed(() => panel.value === 'page' && !!s.sheet && placing.value);
+  aiming = computed(() => panel.value === 'page' && !!s.sheet && placing.value && !hasMarks(s));
 /** The finished file is shown beside the picture before it was packed. */
 const comparing = ref(false);
 const visible = useVisible(),
   picked = ref(-1),
   marking = ref<'hide' | 'shape' | 'text' | 'picture'>('hide');
-const { output, error, working, saving, touch, save, ready } = useCandidate(
-  () => ({ file: props.tab.file, steps: plainSteps(), pattern: studio.pattern(s), extras: studio.extras(s) }),
+const conflict = computed(() => studio.limitConflict(s));
+const {
+  output,
+  error,
+  working,
+  saving,
+  touch,
+  save,
+  ready: rendered,
+} = useCandidate(
+  () =>
+    conflict.value ? null : { file: props.tab.file, steps: plainSteps(), pattern: studio.pattern(s), extras: studio.extras(s) },
   600,
 );
-const plainSteps = () => JSON.parse(JSON.stringify(steps.value)) as typeof steps.value;
+watch(conflict, (invalid) => {
+  if (invalid) comparing.value = false;
+});
+const tooLarge = computed(() => !!s.limit && !!output.value && !working.value && output.value.facts.bytes > s.limit);
+const ready = computed(() => rendered.value && !conflict.value && !tooLarge.value);
+const encodedSteps = computed(() => JSON.stringify(steps.value));
+const plainSteps = () => JSON.parse(encodedSteps.value) as typeof steps.value;
+const extraKeys = computed(() => JSON.stringify(studio.extras(s).map((f) => [f.handle, f.revision])));
 
 // Live preview: one request at a time, always finishing with the newest settings.
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas'),
   stage = useTemplateRef<InstanceType<typeof ZoomStage>>('stage');
 const zoom = ref(1),
   shown = shallowRef<[number, number]>([info.width, info.height]);
+const bins = shallowRef<number[]>([]);
+const peak = computed(() => Math.max(1, ...bins.value));
+const histHeight = (n: number) => 46 * Math.sqrt(n / peak.value);
+const enhanced = shallowRef<ReturnType<typeof suggestion>>(null);
+const strength = ref(75);
+const split = ref(false),
+  divider = ref(50);
+const before = useTemplateRef<HTMLCanvasElement>('before');
+function enhance(amount: number) {
+  if (waitingForFrame.value) return;
+  if (!enhanced.value) {
+    commit();
+    enhanced.value = suggestion(bins.value, s.adjust);
+  }
+  if (!enhanced.value) return;
+  strength.value = amount;
+  Object.assign(s.adjust, enhanced.value(amount));
+}
+watch(
+  () => [s.adjust.exposure, s.adjust.contrast, s.adjust.vibrance],
+  () => {
+    const current = enhanced.value?.(strength.value);
+    if (
+      current &&
+      (current.exposure !== s.adjust.exposure || current.vibrance !== s.adjust.vibrance || current.contrast !== s.adjust.contrast)
+    )
+      enhanced.value = null;
+  },
+);
 const wantedSteps = () => {
   // The brush works on the untouched picture, where its strokes stay in place.
   if (panel.value === 'cutout') return studio.base(s);
@@ -280,8 +349,28 @@ const detail = computed(() => {
 let drawing = false,
   again = false,
   alive = true,
-  previewFault = ref('');
+  generation = 0,
+  soon = 0;
+const previewFault = ref('');
+let baseline = '',
+  shownKey = '';
+const guideKey = computed(() =>
+  JSON.stringify([
+    s.page,
+    s.turn,
+    s.straighten,
+    s.flipH,
+    s.flipV,
+    aiming.value ? null : s.sheet,
+    panel.value === 'crop' || panel.value === 'page' ? null : s.crop,
+    panel.value,
+  ]),
+);
+const renderedGuide = ref('');
+const waitingForFrame = computed(() => renderedGuide.value !== guideKey.value);
+
 async function preview() {
+  if (!alive || !visible.value || comparing.value) return;
   if (drawing) {
     again = true;
     return;
@@ -289,55 +378,89 @@ async function preview() {
   drawing = true;
   do {
     again = false;
-    const size = wantedSize();
+    const size = wantedSize(),
+      revision = generation;
+    const current = () => alive && visible.value && !comparing.value && revision === generation;
+    const drawSteps = (steps: string) =>
+      draw('preview', {
+        session,
+        steps: JSON.parse(steps),
+        max: detail.value,
+        extras: studio.extras(s).map((f) => f.handle),
+      });
     try {
-      const p = await draw('preview', {
-          session,
-          steps: JSON.parse(JSON.stringify(wantedSteps())),
-          max: detail.value,
-          extras: studio.extras(s).map((f) => f.handle),
-        }),
-        c = canvas.value;
-      if (c && alive) {
+      const steps = wantedSteps(),
+        serialized = JSON.stringify(steps);
+      const key = detail.value + ':' + extraKeys.value + ':' + serialized;
+      if (shownKey !== key) {
+        const p = await drawSteps(serialized);
+        const c = canvas.value;
+        if (!current() || !c) continue;
         c.width = p.width;
         c.height = p.height;
         c.getContext('2d')?.putImageData(new ImageData(p.data, p.width, p.height), 0, 0);
-        shown.value = size;
-        previewFault.value = '';
+        bins.value = histogram(p.data);
+        shownKey = key;
+      }
+      if (!current()) continue;
+      shown.value = size;
+      renderedGuide.value = guideKey.value;
+      previewFault.value = '';
+      // A split only needs a new baseline when the geometry, source or overlays change.
+      if (split.value && before.value) {
+        const original = steps.filter((o) => o.op !== 'adjust' && o.op !== 'clean-page');
+        const key = JSON.stringify([original, detail.value, studio.extras(s).map((f) => [f.handle, f.revision])]);
+        if (baseline !== key) {
+          const left = await drawSteps(JSON.stringify(original));
+          if (!current() || !before.value) continue;
+          before.value.width = left.width;
+          before.value.height = left.height;
+          before.value.getContext('2d')?.putImageData(new ImageData(left.data, left.width, left.height), 0, 0);
+          baseline = key;
+        }
       }
     } catch (e) {
-      previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
+      if (current())
+        previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
     }
-  } while (again && alive);
+  } while (again && alive && visible.value && !comparing.value);
   drawing = false;
 }
-let soon = 0;
 const later = () => {
-  clearTimeout(soon);
-  soon = window.setTimeout(() => void preview(), 110);
+  generation++;
+  if (soon) return;
+  soon = window.setTimeout(() => {
+    soon = 0;
+    void preview();
+  }, 48);
 };
+watch(snapshot, () => {
+  if (quiet) quiet = false;
+  else {
+    clearTimeout(settle);
+    settle = window.setTimeout(commit, 450);
+  }
+  props.tab.session.dirty =
+    (needsCopy || changed.value) && snapshot.value !== savedCopy?.settings && snapshot.value !== keptProject;
+  later();
+  keepSoon();
+});
+// Layer locking and grouping change project data without changing exported pixels.
+watch([encodedSteps, extraKeys, conflict], touch);
+watch([panel, detail, visible, aiming, split, comparing], later);
+watch(split, () => {
+  baseline = '';
+});
 watch(
-  s,
+  panel,
   () => {
-    if (quiet) quiet = false;
-    else {
-      clearTimeout(settle);
-      settle = window.setTimeout(commit, 450);
-    }
-    props.tab.session.dirty = needsCopy ? snapshot.value !== savedCopy?.settings : changed.value;
-    later();
-    touch();
-    keepSoon();
+    picked.value = -1;
+    split.value = false;
+    enhanced.value = null;
+    comparing.value = false;
   },
-  { deep: true },
+  { flush: 'sync' },
 );
-watch([panel, detail, visible, aiming], () => {
-  if (visible.value) later();
-});
-watch(panel, () => {
-  picked.value = -1;
-  comparing.value = false;
-});
 void preview();
 touch();
 onUnmounted(() => {
@@ -416,11 +539,9 @@ function setFormat(format: ImageFormat) {
   if (s.format === format) return;
   s.format = format;
   s.lossless = false;
-  s.limit = null;
 }
 function setLossless(on: boolean) {
   s.lossless = on;
-  if (on) s.limit = null;
 }
 const fits: { value: ResizeMode; label: string; text: string }[] = [
   { value: 'cover', label: 'Fill and crop', text: 'Trims what doesn’t fit' },
@@ -451,10 +572,12 @@ const ratio = ref('free'),
     return r < 0 ? dims.value.g[0] / dims.value.g[1] : r;
   });
 const box = computed<Area>(() => s.crop ?? { x: 0, y: 0, w: dims.value.g[0], h: dims.value.g[1] });
+const cropBlocked = ref(false);
 const setCrop = (a: Area) => {
   const [W, H] = dims.value.g,
     c = studio.clamp(a, W, H);
-  s.crop = c.w === W && c.h === H ? null : c;
+  cropBlocked.value = !recrop(s, W, H, c.w === W && c.h === H ? null : c);
+  if (cropBlocked.value) ratio.value = 'free';
 };
 watch(ratio, () => {
   const k = held.value;
@@ -482,7 +605,7 @@ const naming = ref<string | null>(null),
 async function keepSize() {
   const name = naming.value?.trim(),
     [w, h] = s.size ? [s.size.w, s.size.h] : dims.value.o;
-  if (!name) return;
+  if (!name || (everything.value && conflict.value)) return;
   await saveSettings({
     sizes: [
       ...settings.sizes.filter((x) => x.name !== name),
@@ -536,12 +659,13 @@ const head = ref<keyof typeof heads>('none');
 // Page
 const page = computed({
   get: () => s.page,
-  set: (n: number) =>
+  set: (n: number) => {
+    if (s.cutout?.strokes.length) return;
     placed(() => {
       s.page = n;
       s.size = null;
-      if (s.cutout) s.cutout.strokes = [];
-    }),
+    });
+  },
 });
 
 // Background
@@ -568,25 +692,43 @@ async function chooseBackdrop() {
   const f = await choosePicture().catch(report);
   if (f && s.cutout) Object.assign(s.cutout, { fill: 'picture', picture: f });
 }
-async function chooseLogo() {
+const picture = computed(() => (marking.value === 'picture' && picked.value > 0 ? s.pictures[picked.value - 1] : s.logo));
+function addPicture(photo: studio.Logo) {
+  if (!s.logo) {
+    s.logo = photo;
+    picked.value = 0;
+  } else if (s.pictures.length < 6) picked.value = s.pictures.push(photo);
+  else return notify('Seven pictures are already placed', 'Remove a picture to add another.');
+  arrange(s);
+}
+async function chooseLogo(add = false) {
+  const prior = add ? null : picture.value;
   const f = await choosePicture().catch(report);
-  if (f) s.logo = { ...(s.logo ?? { x: 0.85, y: 0.88, width: 0.2, opacity: 1, angle: 0, tile: false }), file: f };
+  if (!f) return;
+  if (prior && !prior.layer?.locked) prior.file = f;
+  else if (!prior) addPicture({ x: 0.5, y: 0.5, width: 0.35, opacity: 1, angle: 0, tile: false, file: f });
 }
 function stroke(e: PointerEvent) {
-  if (!s.cutout || e.button !== 0) return;
+  if (!s.cutout || e.button !== 0 || e.isPrimary === false) return;
+  commit();
+  const cutout = s.cutout;
   const el = e.currentTarget as HTMLElement,
     r = el.getBoundingClientRect(),
     at = (m: PointerEvent): Point => ({ x: (m.clientX - r.left) / r.width, y: (m.clientY - r.top) / r.height });
   trace.value = [at(e)];
   el.setPointerCapture(e.pointerId);
   const move = (m: PointerEvent) => {
-    trace.value = [...trace.value, at(m)];
+    if (m.pointerId === e.pointerId) trace.value.push(at(m));
   };
-  const up = () => {
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== e.pointerId) return;
     el.removeEventListener('pointermove', move);
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', up);
-    s.cutout?.strokes.push({ ...brush, points: trace.value });
+    if (event.type === 'pointerup' && s.cutout === cutout && trace.value.length) {
+      cutout.strokes.push({ ...brush, points: trace.value });
+      commit();
+    }
     trace.value = [];
   };
   el.addEventListener('pointermove', move);
@@ -624,7 +766,7 @@ function look(e: PointerEvent) {
 /** The chosen colour goes where colours are set now, and to the clipboard. */
 function take() {
   const c = seen.value?.hex;
-  if (!c?.startsWith('#')) return;
+  if (!c?.startsWith('#') || locked.value) return;
   picking.value = false;
   if (panel.value === 'mark' && label.value) label.value.colour = c;
   else if (panel.value === 'mark') restyle({ colour: c });
@@ -646,43 +788,38 @@ const tones = {
 } as const;
 const tone = ref<keyof typeof tones>('curve');
 
-// Rotate: earlier crops and marks would point at the wrong place, so they follow or reset.
+// Page replacement and perspective correction do not have a safe rectangular mapping.
 function placed(change: () => void, sheet: Point[] | null = null) {
-  const had =
-    (!!s.crop && !s.straighten) || (!!s.sheet && !sheet) || s.hide.areas.length > 0 || s.labels.length > 0 || s.shapes.length > 0;
+  if (hasMarks(s)) {
+    notify(
+      'Keep the marks in place',
+      'Change the page or straighten before adding layers and covers. You can still rotate and flip.',
+    );
+    return false;
+  }
+  const had = (!!s.crop && !s.straighten) || (!!s.sheet && !sheet);
   change();
   s.sheet = sheet;
   s.crop = sheet ? null : studio.inscribed(whole.value[0]!, whole.value[1]!, s);
-  if (had) {
-    s.hide.areas = [];
-    s.labels = [];
-    s.shapes = [];
-    notify('Crop and marks were cleared', 'Their positions no longer matched. Undo brings them back.');
-  }
+  if (had) notify('The crop was reset', 'The page boundary changed. Undo restores the previous crop.');
   if (s.size && s.locked) {
     const [cw, ch] = dims.value.c;
     s.size.h = Math.max(1, Math.round((s.size.w * ch) / cw));
   }
+  return true;
 }
-/** Turns and mirrors act on what is shown, whatever was done before. */
-function quarter(right: boolean) {
-  const by = right !== (s.flipH !== s.flipV) ? 90 : 270;
-  placed(
-    () => {
-      s.turn = (s.turn + by) % 360;
-    },
-    s.sheet && studio.moved[right ? 'right' : 'left'](s.sheet),
-  );
+function turn(direction: keyof typeof studio.moved) {
+  commit();
+  if (!transform(s, whole.value[0]!, whole.value[1]!, direction)) {
+    notify('Could not move all layers safely', 'Your crop and marks are unchanged.');
+    return;
+  }
+  ratio.value = 'free';
+  cropBlocked.value = false;
+  commit();
 }
-function mirror(axis: 'h' | 'v') {
-  placed(
-    () => {
-      if (axis === 'h') s.flipH = !s.flipH;
-      else s.flipV = !s.flipV;
-    },
-    s.sheet && studio.moved[axis](s.sheet),
-  );
-}
+const quarter = (right: boolean) => turn(right ? 'right' : 'left');
+const mirror = (axis: 'h' | 'v') => turn(axis);
 const straighten = computed({
   get: () => s.straighten,
   set: (v: number) =>
@@ -710,10 +847,12 @@ async function findPage() {
     for (let n = s.turn; n; n -= 90) c = studio.moved.right(c);
     if (s.flipH) c = studio.moved.h(c);
     if (s.flipV) c = studio.moved.v(c);
-    placed(() => {
-      s.straighten = 0;
-    }, c);
-    placing.value = true;
+    if (
+      placed(() => {
+        s.straighten = 0;
+      }, c)
+    )
+      placing.value = true;
   } catch (e) {
     report(e);
   } finally {
@@ -722,6 +861,7 @@ async function findPage() {
 }
 /** Moving a corner changes the straightened size, so a crop made earlier no longer fits. */
 const corner = (q: Point[]) => {
+  if (hasMarks(s)) return;
   s.sheet = q;
   s.crop = null;
 };
@@ -761,22 +901,31 @@ const filled = computed({
 const canFill = computed(() => ['rectangle', 'ellipse'].includes((shape.value ?? pencil).kind));
 const shapeBox = (p: studio.Shape): Area => {
   const [W, H] = shown.value,
-    xs = p.points.map((q) => q.x * W),
-    ys = p.points.map((q) => q.y * H),
-    m = (p.width * Math.min(W, H)) / 2,
-    x = Math.min(...xs) - m,
-    y = Math.min(...ys) - m;
-  return { x, y, w: Math.max(...xs) + m - x, h: Math.max(...ys) + m - y };
+    m = (p.width * Math.min(W, H)) / 2;
+  let x = Infinity,
+    y = Infinity,
+    r = -Infinity,
+    b = -Infinity;
+  for (const q of p.points) {
+    x = Math.min(x, q.x * W);
+    y = Math.min(y, q.y * H);
+    r = Math.max(r, q.x * W);
+    b = Math.max(b, q.y * H);
+  }
+  return { x: x - m, y: y - m, w: r - x + 2 * m, h: b - y + 2 * m };
 };
 function moveShape(p: studio.Shape, a: Area) {
   const o = shapeBox(p),
     [W, H] = shown.value;
-  p.points = p.points.map((q) => ({ x: q.x + (a.x - o.x) / W, y: q.y + (a.y - o.y) / H }));
+  const dx = snapped((a.x + a.w / 2) / W) - (o.x + o.w / 2) / W;
+  const dy = snapped((a.y + a.h / 2) / H) - (o.y + o.h / 2) / H;
+  translate(rows.value, p, dx, dy);
 }
 const tracePath = computed(() =>
   trace.value.map((p, i) => `${i ? 'L' : 'M'}${p.x * shown.value[0] * zoom.value} ${p.y * shown.value[1] * zoom.value}`).join(''),
 );
 function sketch(e: PointerEvent) {
+  commit();
   const el = e.currentTarget as HTMLElement,
     r = el.getBoundingClientRect(),
     at = (m: PointerEvent): Point => ({
@@ -786,18 +935,27 @@ function sketch(e: PointerEvent) {
   trace.value = [at(e)];
   el.setPointerCapture(e.pointerId);
   const move = (m: PointerEvent) => {
-    trace.value = pencil.kind === 'polyline' ? [...trace.value, at(m)] : [trace.value[0]!, at(m)];
+    if (m.pointerId !== e.pointerId) return;
+    if (pencil.kind === 'polyline') trace.value.push(at(m));
+    else trace.value = [trace.value[0]!, at(m)];
   };
-  const up = () => {
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== e.pointerId) return;
     el.removeEventListener('pointermove', move);
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', up);
     const p = trace.value,
       [a, b] = [p[0]!, p.at(-1)!];
     trace.value = [];
+    if (event.type !== 'pointerup') return;
     picked.value = -1;
     if (p.length < 2 || (pencil.kind !== 'polyline' && Math.hypot((a.x - b.x) * r.width, (a.y - b.y) * r.height) < 5)) return;
+    if (p.length > 20000) {
+      notify('This line is too long', 'Draw it in shorter strokes.');
+      return;
+    }
     addShape(p);
+    commit();
   };
   el.addEventListener('pointermove', move);
   el.addEventListener('pointerup', up);
@@ -806,6 +964,7 @@ function sketch(e: PointerEvent) {
 function addShape(points: Point[]) {
   const { kind, colour, width, opacity } = pencil;
   s.shapes.push({ kind, points, colour, width, opacity, fill: pencil.filled && canFill.value ? colour : null });
+  arrange(s);
   picked.value = s.shapes.length - 1;
 }
 /** The same shape without a pointer: placed in the middle, then moved with the arrow keys. */
@@ -817,8 +976,10 @@ const placeShape = () => {
   ]);
 };
 function mark(e: PointerEvent) {
+  if (locked.value || e.isPrimary === false) return;
   if (marking.value === 'shape' && e.button === 0 && e.target === e.currentTarget) sketch(e);
   if (marking.value !== 'hide' || e.button !== 0 || e.target !== e.currentTarget) return;
+  commit();
   const el = e.currentTarget as HTMLElement,
     r = el.getBoundingClientRect(),
     at = (m: PointerEvent) => [(m.clientX - r.left) / zoom.value, (m.clientY - r.top) / zoom.value] as const,
@@ -827,24 +988,30 @@ function mark(e: PointerEvent) {
   const draft = ref<Area | null>(null);
   el.setPointerCapture(e.pointerId);
   const move = (m: PointerEvent) => {
+    if (m.pointerId !== e.pointerId) return;
     const [x, y] = at(m),
       l = Math.max(0, Math.min(x, x0)),
       t = Math.max(0, Math.min(y, y0));
     draft.value = { x: l, y: t, w: Math.min(W, Math.max(x, x0)) - l, h: Math.min(H, Math.max(y, y0)) - t };
     ghost.value = draft.value;
   };
-  const up = () => {
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== e.pointerId) return;
     el.removeEventListener('pointermove', move);
     el.removeEventListener('pointerup', up);
+    el.removeEventListener('pointercancel', up);
     ghost.value = null;
+    if (event.type !== 'pointerup') return;
     const d = draft.value;
     if (d && d.w > 3 && d.h > 3) {
       s.hide.areas.push(studio.clamp(d, W, H));
       picked.value = s.hide.areas.length - 1;
+      commit();
     } else picked.value = -1;
   };
   el.addEventListener('pointermove', move);
   el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
 }
 const ghost = ref<Area | null>(null);
 function addArea() {
@@ -864,6 +1031,7 @@ function addText(tile = false) {
     tile,
     bold: !tile,
   });
+  arrange(s);
   picked.value = s.labels.length - 1;
 }
 // Text is stored as fractions of the picture, centred on its point, so it fits any size in a batch.
@@ -878,11 +1046,10 @@ const labelBox = (l: studio.Label): Area => {
   return { x: l.x * W - w / 2, y: l.y * H - h / 2, w, h };
 };
 const moveLabel = (l: studio.Label, a: Area) => {
-  l.x = (a.x + a.w / 2) / shown.value[0];
-  l.y = (a.y + a.h / 2) / shown.value[1];
+  translate(rows.value, l, snapped((a.x + a.w / 2) / shown.value[0]) - l.x, snapped((a.y + a.h / 2) / shown.value[1]) - l.y);
 };
 const logoBox = computed<Area>(() => {
-  const l = s.logo,
+  const l = picture.value,
     [W, H] = shown.value,
     i = l?.file.info;
   if (!l) return { x: 0, y: 0, w: 1, h: 1 };
@@ -891,7 +1058,14 @@ const logoBox = computed<Area>(() => {
   return { x: l.x * W - w / 2, y: l.y * H - h / 2, w, h };
 });
 const moveLogo = (a: Area) => {
-  if (s.logo) Object.assign(s.logo, { x: (a.x + a.w / 2) / shown.value[0], y: (a.y + a.h / 2) / shown.value[1] });
+  const photo = picture.value;
+  if (photo)
+    translate(
+      rows.value,
+      photo,
+      snapped((a.x + a.w / 2) / shown.value[0]) - photo.x,
+      snapped((a.y + a.h / 2) / shown.value[1]) - photo.y,
+    );
 };
 /** The area the face guides belong to, in hundredths of what is shown. */
 const headBox = computed(() => {
@@ -901,9 +1075,85 @@ const headBox = computed(() => {
   return { x: (b.x / W) * 100, y: (b.y / H) * 100, w: (b.w / W) * 100, h: (b.h / H) * 100 };
 });
 const label = computed(() => (marking.value === 'text' ? s.labels[picked.value] : undefined));
+const openLayers = ref(true),
+  guides = ref(false),
+  snap = ref(false);
+const inspector = useTemplateRef<HTMLElement>('inspector');
+const rail = panels.filter((p) => ['adjust', 'mark', 'page'].includes(p.id));
+const topTools = panels.filter((p) => !rail.includes(p));
+const tools = [
+  { value: 'text', label: 'Text', icon: 'text' },
+  { value: 'shape', label: 'Shapes', icon: 'rect' },
+  { value: 'picture', label: 'Picture', icon: 'image' },
+  { value: 'hide', label: 'Hide', icon: 'shield' },
+] as const;
+const rows = computed(() => layers(s).reverse());
+const selected = computed(() =>
+  panel.value === 'mark'
+    ? rows.value.find(
+        (r) => r.kind === marking.value && r.index === (r.kind === 'picture' ? Math.max(0, picked.value) : picked.value),
+      )
+    : undefined,
+);
+const locked = computed(() => !!selected.value?.item.layer?.locked);
+function markTool(kind: typeof marking.value, index = -1) {
+  comparing.value = false;
+  panel.value = 'mark';
+  marking.value = kind;
+  picked.value = index;
+  if (inspector.value) inspector.value.scrollTop = 0;
+}
+function layerEdit(row: Item, op: 'hidden' | 'locked' | 'up' | 'down' | 'duplicate') {
+  commit();
+  arrange(s, row, op === 'up' ? 1 : op === 'down' ? -1 : 0);
+  if (op === 'hidden' || op === 'locked') {
+    const layer = row.item.layer!;
+    layer[op] = !layer[op];
+  } else if (op === 'duplicate') {
+    markTool(row.kind);
+    const copy = <T extends studio.Shape | studio.Label | studio.Logo>(item: T): T => {
+      const next = JSON.parse(JSON.stringify(item)) as T;
+      delete next.layer;
+      return next;
+    };
+    if (row.kind === 'text') picked.value = s.labels.push(copy(row.item)) - 1;
+    else if (row.kind === 'shape') picked.value = s.shapes.push(copy(row.item)) - 1;
+    else addPicture(copy(row.item));
+    arrange(s);
+  }
+  commit();
+}
+function organise(selection: Item[], operation: Layout) {
+  commit();
+  if (!layout(s, selection, operation))
+    notify('Could not arrange the selection', 'Choose unlocked layers inside the picture. Ungroup grouped layers first.');
+  commit();
+}
+const position = computed(() => {
+  const row = selected.value;
+  if (!row || row.kind === 'shape' || row.item.tile || row.item.layer?.hidden) return null;
+  return row.item;
+});
+function locate(axis: 'x' | 'y', value: number | null) {
+  if (!position.value || value === null || locked.value) return;
+  const delta = value / dims.value.c[axis === 'x' ? 0 : 1] - position.value[axis];
+  translate(rows.value, position.value, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0);
+}
+const snapped = (n: number) => (snap.value && Math.abs(n - 0.5) < 0.018 ? 0.5 : n);
 function removeMark() {
-  if (panel.value !== 'mark' || picked.value < 0) return;
-  (marking.value === 'hide' ? s.hide.areas : marking.value === 'shape' ? s.shapes : s.labels).splice(picked.value, 1);
+  if (panel.value !== 'mark' || locked.value) return;
+  if (marking.value === 'picture') {
+    if (picked.value <= 0) s.logo = s.pictures.shift() ?? null;
+    else s.pictures.splice(picked.value - 1, 1);
+  } else if (picked.value >= 0) {
+    (marking.value === 'hide' ? s.hide.areas : marking.value === 'shape' ? s.shapes : s.labels).splice(picked.value, 1);
+  }
+  const groups = new Map<number, studio.Shape | studio.Label | studio.Logo | null>();
+  for (const { item } of rows.value) {
+    const group = item.layer?.group;
+    if (group) groups.set(group, groups.has(group) ? null : item);
+  }
+  for (const item of groups.values()) if (item?.layer) item.layer.group = 0;
   picked.value = -1;
 }
 
@@ -918,8 +1168,7 @@ const formats: [ImageFormat, string][] = [
   ['gif', 'GIF'],
   ['ico', 'ICO'],
 ];
-const lossy = computed(() => ['jpeg', 'webp', 'avif'].includes(s.format)),
-  limitable = computed(() => ['jpeg', 'webp', 'avif'].includes(s.format));
+const lossy = computed(() => studio.supportsLimit(s));
 const opaque = computed(() => s.format === 'jpeg' || s.format === 'bmp');
 
 async function keep() {
@@ -935,17 +1184,18 @@ async function keep() {
 }
 const reviewBatch = ref(false);
 function many() {
-  if (s.hide.areas.length) reviewBatch.value = true;
+  if (conflict.value) panel.value = 'export';
+  else if (s.hide.areas.length) reviewBatch.value = true;
   else openBatch();
 }
 function openBatch() {
-  reviewBatch.value = false;
+  if (s.hide.areas.length || conflict.value) return;
   handoff.value = {
     steps: [
       ...studio.geometry(s),
       ...(s.sheet ? [{ op: 'straighten-page' } satisfies Operation] : []),
       ...studio.adjusted(s),
-      ...studio.marks({ ...s, hide: { ...s.hide, areas: [] } }),
+      ...studio.marks(s),
       ...studio.resizing(s),
       ...plainSteps().filter((o) => ['density', 'metadata', 'encode'].includes(o.op)),
     ],
@@ -971,11 +1221,11 @@ useShortcuts({
 </script>
 <template>
   <div class="studio">
-    <h1 class="sr">Image studio · {{ tab.title }}</h1>
-    <div class="strip fit-1120" role="toolbar" aria-label="Image tools">
+    <div class="strip" role="toolbar" aria-label="Image tools">
+      <h1 class="studio-name" :title="tab.title"><AppIcon name="image" :size="19" /><span>Image Studio</span></h1>
       <div class="seg" role="tablist" aria-label="Tools">
         <button
-          v-for="p in panels"
+          v-for="p in topTools"
           :key="p.id"
           type="button"
           role="tab"
@@ -984,13 +1234,28 @@ useShortcuts({
           :aria-selected="panel === p.id"
           @click="panel = p.id"
         >
-          <AppIcon :name="p.icon" :size="18" /><span class="bar-word">{{ p.label }}</span>
+          <AppIcon :name="p.icon" :size="18" /><span class="bar-word">{{
+            p.id === 'export' ? 'Compress & export' : p.id === 'rotate' ? 'Rotate & flip' : p.label
+          }}</span>
         </button>
       </div>
       <span class="grow" />
+      <StudioProject
+        v-if="!needsCopy"
+        studio="image"
+        :file="tab.file"
+        :pack="() => packPicture(toRaw(s))"
+        :restore="openEdits"
+        @kept="markKept"
+      />
       <label v-if="info.pageSizes.length > 1" class="row pages"
         >Page
-        <select v-model="page" class="select">
+        <select
+          v-model="page"
+          class="select"
+          :disabled="hasMarks(s) || !!s.cutout?.strokes.length"
+          :title="hasMarks(s) || s.cutout?.strokes.length ? 'Undo marks and brush strokes to change pages' : undefined"
+        >
           <option v-for="(_, i) in info.pageSizes" :key="i" :value="i">{{ i + 1 }} of {{ info.pageSizes.length }}</option>
         </select></label
       >
@@ -1063,6 +1328,59 @@ useShortcuts({
         <AppIcon name="retry" :size="18" /><span class="bar-word">Reset</span>
       </button>
     </div>
+    <nav class="tool-rail scroll" aria-label="Image workspace">
+      <div role="tablist" aria-label="Editing tools" aria-orientation="vertical">
+        <button
+          type="button"
+          v-for="p in rail"
+          :key="p.id"
+          role="tab"
+          :title="p.label"
+          :aria-label="p.label"
+          :aria-selected="panel === p.id"
+          @click="
+            panel = p.id;
+            comparing = false;
+          "
+        >
+          <AppIcon :name="p.icon" :size="17" /><span>{{ p.label }}</span>
+        </button>
+      </div>
+      <div role="radiogroup" aria-label="Markup type">
+        <button
+          type="button"
+          v-for="tool in tools"
+          :key="tool.value"
+          role="radio"
+          :title="tool.label"
+          :aria-label="tool.label"
+          :aria-checked="panel === 'mark' && marking === tool.value"
+          @click="markTool(tool.value)"
+        >
+          <AppIcon :name="tool.icon" :size="17" /><span>{{ tool.label }}</span>
+        </button>
+      </div>
+      <div>
+        <button
+          type="button"
+          :aria-pressed="guides"
+          title="Safe margins and centre guides"
+          aria-label="Safe margins and centre guides"
+          @click="guides = !guides"
+        >
+          <AppIcon name="ruler" :size="17" /><span>Guides</span>
+        </button>
+        <button
+          type="button"
+          :aria-pressed="snap"
+          title="Snap layers to centre"
+          aria-label="Snap layers to centre"
+          @click="snap = !snap"
+        >
+          <AppIcon name="edge-centre" :size="17" /><span>Snap</span>
+        </button>
+      </div>
+    </nav>
     <StudioCompare
       v-if="comparing"
       :file="tab.file"
@@ -1082,8 +1400,13 @@ useShortcuts({
       <template #default>
         <div class="sheet" :class="{ clipped: panel === 'crop' }">
           <canvas ref="canvas" class="checks" :class="{ exact: zoom >= 4 }" role="img" :aria-label="`${tab.title}, preview`" />
+          <div v-if="split" class="before" :style="{ clipPath: 'inset(0 ' + (100 - divider) + '% 0 0)' }">
+            <canvas ref="before" class="checks" role="img" aria-label="Before adjustments" />
+          </div>
+          <div v-if="split" class="divider" :style="{ left: divider + '%' }" />
+          <div v-if="guides" class="guides" aria-hidden="true" />
           <AreaBox
-            v-if="panel === 'crop'"
+            v-if="panel === 'crop' && !waitingForFrame"
             :area="box"
             :zoom="zoom"
             :max-w="shown[0]"
@@ -1094,7 +1417,7 @@ useShortcuts({
             @change="setCrop"
             @done="commit"
           />
-          <CornerBox v-if="aiming && s.sheet" :corners="s.sheet" @change="corner" @done="commit" />
+          <CornerBox v-if="aiming && s.sheet && !waitingForFrame" :corners="s.sheet" @change="corner" @done="commit" />
           <div v-if="zoom >= 8" class="pixels" aria-hidden="true" :style="{ backgroundSize: `${zoom}px ${zoom}px` }" />
           <div v-if="head !== 'none' && (panel === 'crop' || panel === 'resize')" class="head" aria-hidden="true">
             <i
@@ -1109,7 +1432,7 @@ useShortcuts({
               >{{ i ? 'Chin' : 'Top of the head' }}</i
             >
           </div>
-          <div v-if="panel === 'cutout' && s.cutout" class="marks cross" @pointerdown="stroke">
+          <div v-if="panel === 'cutout' && s.cutout && !waitingForFrame" class="marks cross" @pointerdown="stroke">
             <svg v-if="trace.length" class="trace round" aria-hidden="true">
               <path
                 :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
@@ -1120,7 +1443,12 @@ useShortcuts({
             </svg>
           </div>
           <div v-if="picking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
-          <div v-if="panel === 'mark'" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
+          <div
+            v-if="panel === 'mark' && !waitingForFrame"
+            class="marks"
+            :class="{ cross: marking !== 'text' }"
+            @pointerdown="mark"
+          >
             <template v-if="marking === 'hide'"
               ><AreaBox
                 v-for="(a, i) in s.hide.areas"
@@ -1147,6 +1475,7 @@ useShortcuts({
             <template v-else-if="marking === 'shape'"
               ><AreaBox
                 v-for="(p, i) in s.shapes"
+                v-show="!p.layer?.hidden && !p.layer?.locked"
                 :key="i"
                 fixed
                 :class="{ soft: picked !== i, faint: picked !== i }"
@@ -1177,7 +1506,7 @@ useShortcuts({
                 <path v-else :d="tracePath" :stroke="pencil.colour" /></svg
             ></template>
             <AreaBox
-              v-else-if="marking === 'picture' && s.logo && !s.logo.tile"
+              v-else-if="marking === 'picture' && picture && !picture.tile && !picture.layer?.hidden && !picture.layer?.locked"
               :area="logoBox"
               :zoom="zoom"
               :max-w="shown[0]"
@@ -1190,7 +1519,7 @@ useShortcuts({
             <template v-else-if="marking === 'text'"
               ><template v-for="(l, i) in s.labels" :key="i"
                 ><AreaBox
-                  v-if="!l.tile"
+                  v-if="!l.tile && !l.layer?.hidden && !l.layer?.locked"
                   fixed
                   :class="{ soft: picked !== i }"
                   :area="labelBox(l)"
@@ -1215,7 +1544,11 @@ useShortcuts({
       >
     </ZoomStage>
     <aside class="panel">
-      <div class="settings scroll stack">
+      <div ref="inspector" class="settings scroll stack">
+        <p v-if="s.hide.areas.length && ['crop', 'cutout', 'page'].includes(panel)" role="status" class="warned">
+          This view shows the source without privacy covers. Check the finished copy before sharing.
+        </p>
+        <p v-if="info.format === 'psd'" class="hint">This is the composite preview. Individual PSD layers aren’t editable.</p>
         <template v-if="panel === 'resize'">
           <h2>Resize</h2>
           <div class="wh">
@@ -1270,7 +1603,7 @@ useShortcuts({
                 aria-label="Name for this size"
                 placeholder="Name"
                 maxlength="80"
-              /><button class="btn" :disabled="!naming.trim()">Save</button>
+              /><button class="btn" :disabled="!naming.trim() || (everything && conflict)">Save</button>
             </form>
             <ToggleSwitch
               v-if="naming !== null"
@@ -1385,6 +1718,9 @@ useShortcuts({
               ><NumberInput :model-value="box.h" unit="px" :min="1" @update:model-value="side('h', $event)"
             /></label>
           </div>
+          <p v-if="cropBlocked" class="warned" role="status">
+            Keep every cover and layer anchor inside the crop. Move a layer first to crop closer.
+          </p>
           <p class="muted">Drag the frame or its handles. Arrow keys move it one pixel at a time, or ten with Shift.</p>
           <button
             v-if="s.crop"
@@ -1392,7 +1728,7 @@ useShortcuts({
             class="link start"
             @click="
               ratio = 'free';
-              s.crop = null;
+              setCrop({ x: 0, y: 0, w: dims.g[0], h: dims.g[1] });
             "
           >
             Use the whole picture
@@ -1510,7 +1846,10 @@ useShortcuts({
         <template v-else-if="panel === 'page'">
           <h2>Scan clean-up</h2>
           <p class="muted">For a photo of a page, receipt or whiteboard: flatten it and remove the shadows.</p>
-          <template v-if="!s.sheet"
+          <p v-if="hasMarks(s)" class="warned">
+            Change the page or its corners before adding marks. Straightening could displace a layer or reveal hidden details.
+          </p>
+          <template v-else-if="!s.sheet"
             ><button type="button" class="btn" :disabled="finding" @click="findPage">
               <AppIcon name="crop" :size="18" />{{ finding ? 'Looking for the page…' : 'Straighten the page' }}
             </button></template
@@ -1541,14 +1880,43 @@ useShortcuts({
               <AppIcon name="flip-v" />Flip
             </button>
           </div>
-          <SliderField v-model="straighten" label="Straighten" :min="-15" :max="15" :step="0.1" unit="°" :rest="0" />
-          <p class="muted">Straightening trims the empty corners. Double-click the slider to return to zero.</p>
+          <p v-if="hasMarks(s)" class="hint">
+            Rotate and flip move the layers and covers. Text stays readable when mirrored. Straighten before placing marks.
+          </p>
+          <SliderField v-else v-model="straighten" label="Straighten" :min="-15" :max="15" :step="0.1" unit="°" :rest="0" />
+          <p v-if="!hasMarks(s)" class="muted">
+            Straightening trims the empty corners. Double-click the slider to return to zero.
+          </p>
         </template>
         <template v-else-if="panel === 'adjust'">
           <div class="row">
             <h2 class="grow">Light and colour</h2>
             <button type="button" class="link" @click="s.adjust = { ...studio.neutral }">Reset</button>
           </div>
+          <svg
+            class="histogram"
+            viewBox="0 0 256 48"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label="Preview brightness distribution, dark to light"
+          >
+            <rect v-for="(n, i) in bins" :key="i" :x="i * 4" :y="48 - histHeight(n)" width="3.5" :height="histHeight(n)" />
+          </svg>
+          <div class="row">
+            <button type="button" class="btn grow" :disabled="waitingForFrame || !bins.some(Boolean)" @click="enhance(75)">
+              <AppIcon name="star" :size="15" />Auto enhance
+            </button>
+            <button type="button" class="btn" :aria-pressed="split" @click="split = !split">Before / after</button>
+          </div>
+          <SliderField
+            v-if="enhanced"
+            :model-value="strength"
+            label="Enhance amount"
+            unit="%"
+            :rest="0"
+            @update:model-value="enhance"
+          />
+          <SliderField v-if="split" v-model="divider" label="Before adjustments" unit="%" :rest="50" />
           <SliderField v-model="s.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" /><SliderField
             v-model="s.adjust.brightness"
             label="Brightness"
@@ -1590,19 +1958,48 @@ useShortcuts({
           /><SliderField v-model="s.adjust.blur" label="Blur" :rest="0" />
         </template>
         <template v-else-if="panel === 'mark'">
-          <h2>Mark up</h2>
-          <SegmentedControl
-            v-model="marking"
-            label="Markup type"
-            :options="[
-              { value: 'hide', label: 'Hide' },
-              { value: 'shape', label: 'Shapes' },
-              { value: 'text', label: 'Text' },
-              { value: 'picture', label: 'Picture' },
-            ]"
-            @update:model-value="picked = -1"
-          />
-          <template v-if="marking === 'hide'">
+          <h2>{{ tools.find((t) => t.value === marking)?.label }}</h2>
+          <div v-if="selected?.item.layer?.group" class="row">
+            <span class="hint grow"
+              >Group {{ selected.item.layer.group }} moves together. Unlock and show all members to move.</span
+            >
+            <button type="button" class="link" @click="organise([selected], 'ungroup')">Ungroup</button>
+          </div>
+          <div v-if="locked && selected" class="row">
+            <span class="muted grow">This layer is locked.</span>
+            <button type="button" class="btn" @click="layerEdit(selected, 'locked')">Unlock</button>
+          </div>
+          <div v-else-if="position" class="row">
+            <label class="field grow"
+              ><span class="label">Centre X</span
+              ><NumberInput
+                :model-value="position.x * dims.c[0]"
+                :min="0"
+                :max="dims.c[0]"
+                unit="px"
+                @update:model-value="locate('x', $event)"
+            /></label>
+            <label class="field grow"
+              ><span class="label">Centre Y</span
+              ><NumberInput
+                :model-value="position.y * dims.c[1]"
+                :min="0"
+                :max="dims.c[1]"
+                unit="px"
+                @update:model-value="locate('y', $event)"
+            /></label>
+            <button
+              type="button"
+              class="icon-btn"
+              title="Centre layer"
+              aria-label="Centre layer"
+              @click="translate(rows, position, 0.5 - position.x, 0.5 - position.y)"
+            >
+              <AppIcon name="edge-centre" />
+            </button>
+          </div>
+          <template v-if="locked"><p class="hint">Select another layer or choose a tool to start a new one.</p></template>
+          <template v-else-if="marking === 'hide'">
             <p class="muted">Drag over anything you want to hide, such as a face, name or address.</p>
             <SegmentedControl
               v-model="s.hide.mode"
@@ -1667,27 +2064,31 @@ useShortcuts({
           </template>
           <template v-else-if="marking === 'picture'">
             <p class="muted">Add a logo or another picture. PNG keeps its transparent parts.</p>
-            <button type="button" class="btn" @click="chooseLogo">
-              <AppIcon name="image" :size="16" /><span class="clip">{{ s.logo?.file.name ?? 'Choose a picture' }}</span>
+            <button type="button" class="btn" @click="chooseLogo()">
+              <AppIcon name="image" :size="16" /><span class="clip">{{ picture?.file.name ?? 'Choose a picture' }}</span>
             </button>
-            <template v-if="s.logo"
+            <button type="button" v-if="picture && s.pictures.length < 6" class="link start" @click="chooseLogo(true)">
+              Add another picture
+            </button>
+            <template v-if="picture"
               ><SliderField
-                :model-value="Math.round(s.logo.width * 100)"
+                :model-value="Math.round(picture.width * 100)"
                 label="Size"
                 :min="1"
                 unit="%"
-                @update:model-value="s.logo.width = $event / 100"
+                @update:model-value="picture.width = $event / 100"
               /><SliderField
-                :model-value="Math.round(s.logo.opacity * 100)"
+                :model-value="Math.round(picture.opacity * 100)"
                 label="Strength"
                 :min="5"
                 unit="%"
-                @update:model-value="s.logo.opacity = $event / 100"
-              /><SliderField v-model="s.logo.angle" label="Angle" :min="-90" :max="90" unit="°" :rest="0" /><ToggleSwitch
-                v-model="s.logo.tile"
+                @update:model-value="picture.opacity = $event / 100"
+              /><SliderField v-model="picture.angle" label="Angle" :min="-180" :max="180" unit="°" :rest="0" /><ToggleSwitch
+                v-if="!picture.layer?.group"
+                v-model="picture.tile"
                 label="Repeat across the picture"
               />
-              <button type="button" class="btn" @click="s.logo = null">
+              <button type="button" class="btn" @click="removeMark">
                 <AppIcon name="trash" :size="16" />Remove picture
               </button></template
             >
@@ -1696,18 +2097,6 @@ useShortcuts({
             <div class="two">
               <button type="button" class="btn" @click="addText()">Add text</button
               ><button type="button" class="btn" @click="addText(true)">Add watermark</button>
-            </div>
-            <div v-if="s.labels.length" class="chips">
-              <button
-                v-for="(l, i) in s.labels"
-                :key="i"
-                type="button"
-                :aria-pressed="picked === i"
-                class="clip"
-                @click="picked = i"
-              >
-                {{ l.text || 'Empty text' }}
-              </button>
             </div>
             <template v-if="label"
               ><label class="field"><span class="label">Text</span><textarea v-model="label.text" class="input" rows="2" /></label
@@ -1725,9 +2114,10 @@ useShortcuts({
                 :min="5"
                 unit="%"
                 @update:model-value="label.opacity = $event / 100"
-              /><SliderField v-model="label.angle" label="Angle" :min="-90" :max="90" unit="°" :rest="0" />
+              /><SliderField v-model="label.angle" label="Angle" :min="-180" :max="180" unit="°" :rest="0" />
               <div class="field"><span class="label">Colour</span><ColourField v-model="label.colour" label="Text colour" /></div>
               <ToggleSwitch v-model="label.bold" label="Bold" /><ToggleSwitch
+                v-if="!label.layer?.group"
                 v-model="label.tile"
                 label="Repeat across the picture"
               /><button type="button" class="btn" @click="removeMark">
@@ -1767,10 +2157,11 @@ useShortcuts({
                 : 'AVIF encoding takes a moment longer than JPG or WebP.'
             }}
           </p>
-          <p v-if="s.limit" class="hint">Changing format clears the size limit.</p>
-          <SliderField v-if="lossy && !s.lossless && !s.limit" v-model="s.quality" label="Quality" :min="1" :rest="90" unit="%" />
-          <div v-if="limitable && !s.lossless" class="field">
-            <span class="label">Size limit</span><SizeLimit v-model="s.limit" label="Size limit" /><span class="hint"
+
+          <SliderField v-if="lossy && !s.limit" v-model="s.quality" label="Quality" :min="1" :rest="90" unit="%" />
+          <div v-if="lossy || s.limit" class="field">
+            <span class="label">Size limit</span><SizeLimit :invalid="conflict" v-model="s.limit" label="Size limit" /><span
+              class="hint"
               >Optional. Finds the best quality that fits.</span
             >
           </div>
@@ -1780,11 +2171,12 @@ useShortcuts({
           </div>
           <label class="field"
             ><span class="label">Photo details</span
-            ><select v-model="s.policy" class="select">
+            ><span v-if="s.hide.areas.length" class="hint">Photo details are removed when areas are hidden.</span
+            ><select v-else v-model="s.policy" class="select">
               <option value="remove-personal">Remove personal details</option>
               <option value="preserve">Keep everything</option>
               <option value="strip">Remove everything</option></select
-            ><span v-if="info.hasGps" class="hint">{{
+            ><span v-if="info.hasGps && !s.hide.areas.length" class="hint">{{
               s.policy === 'preserve'
                 ? 'The location where this was taken will be included.'
                 : 'The location stored in this picture will be removed.'
@@ -1792,8 +2184,40 @@ useShortcuts({
           >
         </template>
       </div>
+      <ImageLayers
+        v-if="panel === 'mark' || panel === 'adjust' || rows.length || s.hide.areas.length"
+        :rows="rows"
+        :active="selected"
+        :name="tab.title"
+        :covered="s.hide.areas.length"
+        :expanded="openLayers"
+        @toggle="openLayers = !openLayers"
+        @covers="markTool('hide')"
+        @select="markTool($event.kind, $event.index)"
+        @edit="layerEdit"
+        @layout="organise"
+      />
       <footer class="stack">
-        <div class="total" aria-live="polite">
+        <div v-if="conflict" class="stack tight" role="alert">
+          <span class="warned">This format can’t guarantee the {{ s.limit?.toLocaleString() }} byte limit.</span>
+          <div class="row">
+            <button
+              type="button"
+              class="btn"
+              @click="
+                setFormat('webp');
+                setLossless(false);
+              "
+            >
+              Use lossy WebP
+            </button>
+            <button type="button" class="link" @click="s.limit = null">Remove limit</button>
+          </div>
+        </div>
+        <div v-else-if="tooLarge" class="bad" role="alert">
+          This copy exceeds the requested size. Lower the dimensions or raise the limit.
+        </div>
+        <div v-else class="total" aria-live="polite">
           <div class="big num">{{ dims.o[0] }} × {{ dims.o[1] }}<span class="muted"> px</span></div>
           <div class="muted num">
             {{
@@ -1805,7 +2229,9 @@ useShortcuts({
             }}
           </div>
         </div>
-        <div v-if="error && !working" class="bad" role="alert">{{ explain(error).title }}. {{ explain(error).next }}</div>
+        <div v-if="error && !working && !conflict" class="bad" role="alert">
+          {{ explain(error).title }}. {{ explain(error).next }}
+        </div>
         <div v-for="w in working ? [] : (output?.facts.warnings ?? [])" :key="w.code" class="hint">{{ note(w) }}.</div>
         <div v-if="unkept" class="hint warned" role="status">{{ unkeptSays(unkept) }}</div>
         <button type="button" class="btn primary big wide" :disabled="!ready" :title="hint('save')" @click="keep">
@@ -1816,14 +2242,15 @@ useShortcuts({
             type="button"
             class="btn grow"
             :aria-pressed="comparing"
+            :disabled="conflict"
             title="Compare the finished file with the picture before saving"
             @click="comparing = !comparing"
           >
             <AppIcon :name="comparing ? 'pen' : 'compare'" :size="16" />{{ comparing ? 'Edit' : 'Compare' }}
           </button>
-          <CopyResult v-if="output" small :handle="output.handle" :disabled="!ready" />
+          <CopyResult v-if="output && !conflict" small :handle="output.handle" :disabled="!ready" />
         </div>
-        <NextSteps v-if="output" source="picture" :outputs="[output]" :disabled="!ready" />
+        <NextSteps v-if="output && !conflict" source="picture" :outputs="[output]" :disabled="!ready" />
         <button type="button" class="link centre" @click="many">Use these settings on many images</button>
       </footer>
     </aside>
@@ -1831,16 +2258,29 @@ useShortcuts({
       <span>Original {{ info.width }} × {{ info.height }}, {{ info.format.toUpperCase() }}, {{ bytes(tab.file.bytes) }}</span
       ><span v-if="info.profile" class="clip">{{ info.profile }}</span
       ><span v-if="info.extensionMismatch" class="warned">The file’s extension doesn’t match its contents</span
-      ><span class="grow" /><span>{{ tab.session.dirty ? 'Unsaved changes' : 'No changes' }}</span>
+      ><span class="grow" /><span
+        >{{ s.format.toUpperCase() }} {{ s.ppi ? '· ' + s.ppi + ' PPI' : ''
+        }}{{ s.limit ? ' · ≤ ' + s.limit.toLocaleString() + ' B' : '' }}</span
+      >
+      <span>{{ tab.session.dirty ? 'Unsaved changes' : 'No changes' }}</span>
     </div>
-    <ModalDialog v-if="reviewBatch" title="Hidden areas will be visible" @close="reviewBatch = false">
+    <ModalDialog v-if="reviewBatch" title="Save this picture separately" @close="reviewBatch = false">
       <p>
-        Batch starts with the original pictures. It leaves out every area you covered, blurred or pixelated, including on this
-        picture. Save each picture separately to keep those changes.
+        Covered areas belong to this picture. Batch cannot place them safely on other images. Review the finished copy before
+        sharing it.
       </p>
       <div class="actions">
         <button type="button" class="btn" autofocus @click="reviewBatch = false">Cancel</button>
-        <button type="button" class="btn" @click="openBatch">Continue without hidden areas</button>
+        <button
+          type="button"
+          class="btn primary"
+          @click="
+            reviewBatch = false;
+            panel = 'export';
+          "
+        >
+          Review export
+        </button>
       </div>
     </ModalDialog>
   </div>
@@ -1849,7 +2289,7 @@ useShortcuts({
 .studio {
   height: 100%;
   display: grid;
-  grid-template: 48px minmax(0, 1fr) 28px / minmax(0, 1fr) 312px;
+  grid-template: 52px minmax(0, 1fr) 28px / 132px minmax(0, 1fr) 320px;
 }
 .strip {
   grid-column: 1 / -1;
@@ -1988,11 +2428,11 @@ useShortcuts({
 }
 .settings {
   flex: 1;
-  padding: 20px;
-  gap: 16px;
+  padding: 16px;
+  gap: 12px;
 }
 footer {
-  padding: 14px 20px 18px;
+  padding: 12px 16px;
   border-top: 1px solid var(--line);
   gap: 10px;
 }
@@ -2005,6 +2445,7 @@ footer {
   font-weight: 450;
 }
 .status {
+  overflow: hidden;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -2246,9 +2687,108 @@ footer {
 .centre {
   justify-self: center;
 }
+.studio-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  margin: 0 12px 0 0;
+  white-space: nowrap;
+}
+.studio-name svg {
+  color: var(--action);
+}
+.tool-rail {
+  padding: 10px 8px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.tool-rail > div + div {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.tool-rail button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.tool-rail button:hover {
+  background: var(--sunken);
+}
+.tool-rail button:is([aria-selected='true'], [aria-pressed='true'], [aria-checked='true']) {
+  color: var(--action);
+  background: var(--tint);
+  font-weight: 600;
+}
+.histogram {
+  width: 100%;
+  height: 48px;
+  background: var(--sunken);
+  border-radius: 6px;
+  fill: var(--action);
+  flex: none;
+}
+.before,
+.divider,
+.guides {
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+}
+.divider {
+  width: 2px;
+  box-shadow: 0 0 3px #000b;
+  background: white;
+}
+.guides {
+  inset: 5%;
+  border: 1px dashed white;
+  filter: drop-shadow(0 0 1px black);
+  background:
+    linear-gradient(to right, transparent calc(50% - 0.5px), white 50%, transparent calc(50% + 0.5px)),
+    linear-gradient(transparent calc(50% - 0.5px), white 50%, transparent calc(50% + 0.5px));
+}
+.strip {
+  container: imagebar / inline-size;
+}
+@container imagebar (max-width: 1080px) {
+  .studio-name span,
+  .strip .btn .bar-word {
+    display: none;
+  }
+}
+@container imagebar (max-width: 905px) {
+  .strip .bar-word {
+    display: none;
+  }
+}
+@media (max-height: 720px) {
+  .panel {
+    overflow-y: auto;
+  }
+  .settings {
+    min-height: 185px;
+  }
+  footer {
+    gap: 6px;
+    padding-block: 8px;
+  }
+}
 @media (max-width: 1100px) {
+  .tool-rail button span {
+    display: none;
+  }
+  .tool-rail button {
+    justify-content: center;
+  }
   .studio {
-    grid-template-columns: minmax(0, 1fr) 284px;
+    grid-template-columns: 56px minmax(0, 1fr) 298px;
   }
 }
 /* The tools go on in a second row, and the history opens from the edge of the window instead of its button. */

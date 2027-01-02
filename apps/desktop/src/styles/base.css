@@ -825,6 +825,7 @@ input::-webkit-inner-spin-button {
   --light: #e6edff;
   --accent: #2350bd;
 }
+[data-studio='video'],
 [data-studio='api'] {
   --start: #9270f4;
   --end: #5d3bc4;

@@ -166,10 +166,16 @@ it('offers a matte and keeps the transformation after saving a clear cutout of a
     expect(imageEdits.get('img')?.changed()).toBe(true);
     w.getComponent({ name: 'SizeLimit' }).vm.$emit('update:modelValue', 199999);
     await flushPromises();
-    expect(w.text()).toContain('Changing format clears the size limit');
+    expect(w.getComponent({ name: 'SizeLimit' }).props('modelValue')).toBe(199999);
     await button('PNG').trigger('click');
     expect(w.text()).not.toContain('fills transparent areas');
-    expect(w.text()).not.toContain('Changing format clears the size limit');
+    expect(w.text()).toContain('This format can’t guarantee');
+    expect(w.get('button.primary').attributes('disabled')).toBeDefined();
+    expect(w.getComponent({ name: 'SizeLimit' }).props('modelValue')).toBe(199999);
+    await button('Use lossy WebP').trigger('click');
+    expect(w.text()).not.toContain('This format can’t guarantee');
+    expect(w.getComponent({ name: 'SizeLimit' }).props('modelValue')).toBe(199999);
+    expect(w.get('button.primary').attributes('disabled')).toBeUndefined();
     await button('Reset').trigger('click');
     expect(imageEdits.get('img')?.changed()).toBe(false);
   } finally {
@@ -398,6 +404,59 @@ it('tells in words what is over the margin when the pages cannot be shown', asyn
     // No page is on the screen, so there is no link to one. The words say it instead.
     expect(w.find('[aria-label="Over the margin"]').exists()).toBe(false);
     expect(w.get('.note').text()).toContain('Something reaches over the margin of a page');
+  } finally {
+    w.unmount();
+  }
+});
+
+it('keeps privacy covers through rotation and blocks protected Batch handoff', async () => {
+  let wish!: () => { steps: Operation[] };
+  mocks.candidate.mockImplementation((build: typeof wish) => {
+    wish = build;
+    return draft();
+  });
+  const tab = { id: 'covered', title: file.name, kind: 'document' as const, session: session('covered'), file, mode: 'mark' };
+  const w = shallowMount(ImageStudio, { props: { tab } });
+  try {
+    const click = (name: string) =>
+      w
+        .findAll('button')
+        .find((b) => b.text().trim() === name)!
+        .trigger('click');
+    await click('Add an area');
+    await w.get('button[aria-label="Rotate"]').trigger('click');
+    await click('Right');
+    expect(wish().steps).toContainEqual({ op: 'obscure', mode: 'opaque', areas: [{ x: 20, y: 21, w: 10, h: 18 }] });
+    expect(wish().steps).toContainEqual({ op: 'metadata', policy: 'strip' });
+    await click('Use these settings on many images');
+    expect(w.getComponent({ name: 'ModalDialog' }).props('title')).toBe('Save this picture separately');
+    expect(wish().steps.some((o) => o.op === 'obscure')).toBe(true);
+  } finally {
+    w.unmount();
+  }
+});
+
+it('keeps the settled output while locking a layer and recomputes when hiding it', async () => {
+  const d = draft();
+  mocks.candidate.mockReturnValue(d);
+  const tab = { id: 'layers', title: file.name, kind: 'document' as const, session: session('layers'), file, mode: 'mark' };
+  const w = shallowMount(ImageStudio, { props: { tab } });
+  try {
+    await w.get('button[aria-label="Text"]').trigger('click');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Add text')!
+      .trigger('click');
+    const stack = w.getComponent({ name: 'ImageLayers' });
+    d.touch.mockClear();
+    stack.vm.$emit('edit', stack.props('active'), 'locked');
+    await flushPromises();
+    expect(d.touch).not.toHaveBeenCalled();
+    stack.vm.$emit('edit', stack.props('active'), 'hidden');
+    await flushPromises();
+    expect(d.touch).toHaveBeenCalledTimes(1);
+    await w.get('button[aria-label="Undo"]').trigger('click');
+    expect(stack.props('rows')[0].item.layer.hidden).toBe(false);
   } finally {
     w.unmount();
   }

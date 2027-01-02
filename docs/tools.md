@@ -39,6 +39,7 @@ Edit multi-sheet Excel workbooks with formulas, charts, slicers and saved views,
 
 ### Pictures and scans {#pictures-and-scans}
 
+#### [Image Studio](guides/images-scans.md#image-studio)
 #### [Make a scan searchable (OCR)](guides/images-scans.md#make-a-scan-searchable) {#make-a-scan-searchable}
 #### [Resize an image](guides/images-scans.md#resize-an-image) {#resize-an-image}
 #### [Prepare an application photo (600 × 600 px under 200 KB)](guides/images-scans.md#resize-an-image) {#prepare-an-application-photo}
@@ -54,6 +55,8 @@ Also in this guide: [Scan from a connected scanner](guides/images-scans.md#scan-
 ### Capture, video and audio {#capture-and-media}
 
 #### [Capture screenshots and record your screen](guides/media-capture.md#capture-screenshots-and-record-your-screen) {#capture-screenshots-and-record-your-screen}
+#### [Video Studio](guides/media-capture.md#video-studio)
+#### [Audio Studio](guides/media-capture.md#audio-studio)
 #### [Convert video or extract audio](guides/media-capture.md#convert-video-or-extract-audio) {#convert-video-or-extract-audio}
 
 Check [Windows, macOS and Linux recording differences](guides/media-capture.md#platform-recording-differences) before recording computer sound or screen regions.
