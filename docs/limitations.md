@@ -174,6 +174,8 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 Browser opens websites on Linux and on a Mac with macOS 14 or later. It is a Preview. It starts off, and a later version can turn it off again if a problem needs it. **On Windows, and on a Mac with macOS 12 or 13, Browser cannot open websites.** It keeps your bookmarks there and opens websites in your default browser.
 
+On Linux, the Orca screen reader may not announce the selected result when you search for a tab or a command.
+
 **Not possible in Browser yet:**
 
 - Video calls, and everything else that needs a camera or a microphone.

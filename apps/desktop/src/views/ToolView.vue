@@ -630,6 +630,7 @@ onUnmounted(() => {
           :key="current.handle"
           :file="current"
           :output="taken ? undefined : clipResult"
+          :saving="saving"
           :video="tool.group === 'Video Tools'"
           :locked="!!job || starting"
           :batch="usable.length > 1"

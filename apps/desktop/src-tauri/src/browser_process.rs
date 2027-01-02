@@ -163,7 +163,8 @@ fn parse_file(line: &str, downloads: &Path) -> Option<(PathBuf, Identity)> {
     let (path, saved): (PathBuf, Identity) = serde_json::from_str(json).ok()?;
     let folder = path.parent().filter(|_| path.is_absolute())?;
     let file = folder.join(path.file_name()?);
-    let ours = downloads.canonicalize().ok()? == folder;
+    // A Windows verbatim name can gain separators when joined back onto its folder.
+    let ours = file.as_os_str() == path.as_os_str() && downloads.canonicalize().ok()? == folder;
     (ours && opens(&file) && unchanged(&file, &saved)).then_some((file, saved))
 }
 
@@ -1350,7 +1351,11 @@ mod tests {
             "../Downloads/ফাইল 1.PDF",
             "..",
         ] {
-            assert_eq!(take(&folder.join(bad)), None, "{bad}");
+            // Joining onto a canonical Windows path would remove the very `..` we want to send.
+            let mut path = folder.as_os_str().to_owned();
+            path.push(std::path::MAIN_SEPARATOR_STR);
+            path.push(bad.replace('/', std::path::MAIN_SEPARATOR_STR));
+            assert_eq!(take(Path::new(&path)), None, "{bad}");
         }
         assert_eq!(take(Path::new("Downloads/file.pdf")), None);
         // Files that the Browser did not save there, beside the folder and below it.
@@ -1359,6 +1364,10 @@ mod tests {
             std::fs::write(folder.join(elsewhere), "x").unwrap();
             let path = folder.join(elsewhere).canonicalize().unwrap();
             assert_eq!(take(&path), None, "{elsewhere}");
+            // A forward slash in a verbatim Windows filename must not change the destination.
+            let mixed = format!("{}{}{elsewhere}", folder.display(), std::path::MAIN_SEPARATOR);
+            let line = encode_file(Path::new(&mixed), &Identity::of(&path).unwrap()).unwrap();
+            assert_eq!(parse_file(&line, &folder), None, "{mixed}");
         }
         #[cfg(unix)]
         {

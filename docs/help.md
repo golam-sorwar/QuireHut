@@ -115,6 +115,7 @@ Open **All tools → Video Tools → Convert and compress video** or **All tools
 - **See what happens first.** Below the settings, every track is listed as copied, converted or left out. **Try 5 seconds** makes a short sample and estimates the size.
 - **Cut.** Drag **Start** and **End**, or type a time such as `1:05.5`. **Remove this range** takes the marked range out, and you can mark the next one.
 - **If the player stays empty**, choose **Prepare a preview**. It makes a small copy for looking only. The result always comes from the original.
+- **While you save**, the preview of the result closes. You can play it again after you save or cancel.
 - **Email and messaging** are choices under **Quality**. Change their size and height to what your service allows; the values are kept.
 
 More tools are under **All tools → Video Tools** and **Audio Tools**:

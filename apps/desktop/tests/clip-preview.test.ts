@@ -72,6 +72,25 @@ it('lets go of a result in the player before the engine forgets it', async () =>
   expect(calls.stillShown).toEqual([]);
 });
 
+it('stops reading the draft during a save and can play it again after cancellation', async () => {
+  const view = open({ output, saving: false });
+  await flushPromises();
+  const preview = () => view.find('[aria-label="Converted media"]');
+  const draft = preview().element;
+  const originalUrl = draft.getAttribute('src');
+  expect(originalUrl).toBeTruthy();
+  await view.setProps({ saving: true });
+  await flushPromises();
+  expect(draft.hasAttribute('src')).toBe(false);
+  expect(preview().exists()).toBe(false);
+  expect(view.find('[aria-label="Original media"]').attributes('src')).toContain('original');
+  await view.setProps({ saving: false });
+  await flushPromises();
+  expect(preview().attributes('src')).toBeTruthy();
+  expect(preview().attributes('src')).not.toBe(originalUrl);
+  view.unmount();
+});
+
 it('lets go of a sample in the player before the engine forgets it', async () => {
   const view = open({ request: { step: step(500), extras: [] } });
   await flushPromises();
