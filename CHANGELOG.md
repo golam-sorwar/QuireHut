@@ -5,12 +5,20 @@
 ## 1.10.0 · More room for pages in Browser
 
 - On a Mac and on Linux, put tabs at the side, as a list or a narrow strip. Collect tabs in groups with a name and a colour. Close a group and bring it back from the new tab page.
-- Press ⌘⇧K or Ctrl+Shift+K to find open tabs, groups, bookmarks, recorded visits and commands in one field. Search stays on your computer and uses the current profile.
+- Press ⌘⇧K or Ctrl+Shift+K to find open tabs, groups, bookmarks, recorded visits and commands in one field. Search stays on your computer. Profiles share bookmarks. Tabs, groups and recorded visits come from the current profile.
 - Press ⌘⇧D or Ctrl+Shift+D for a compact view. The name of the site stays in view. Drag the line between two pages in the split view, or open a link beside the page.
 - Save a page as a PDF or a picture of the visible area or the whole page. Open a finished download in QuireHut from the list of downloads.
 - When you wake a tab, Browser tries to return to the same place. Save your work before putting a tab to sleep. Tabs do not go to sleep on a timer.
 - Erasing all site data for all time in a profile also removes its recently closed tabs and kept groups.
 - On Linux, downloads used less processor time and Browser started faster with a long history in our tests.
+
+## 1.9.0 · Review a cleanup and see what changed
+
+- Computer Care suggests only recognised caches that apps can rebuild. Check what will move and why, or leave everything in place.
+- See which locations were empty, locked, inaccessible or only partly checked. Recheck one group without losing your choices in other groups.
+- Open a matching review from Hidden Space. The folder total and the size of the files available to review are shown separately.
+- See what Recovery holds alongside the measured change in free space. Undo the move or confirm permanent deletion of eligible items from that move. Computer Care measures again after deletion.
+- A restarted tool needs a fresh check. Computer Care leaves unfamiliar or mixed browser caches alone.
 
 ## 1.8.0 · PDF Studio
 

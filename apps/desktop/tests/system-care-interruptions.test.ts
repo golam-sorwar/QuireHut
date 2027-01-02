@@ -22,8 +22,25 @@ const script: CareItem = {
   bytes: 10,
   keeper: null,
   modified: 1,
+  decision: {
+    eligible: true,
+    suggested: true,
+    destination: 'recovery',
+    reversible: true,
+    reason: 'Rebuilds.',
+    group: 'cache',
+    discardable: true,
+    typed: false,
+  },
 };
-const page: CareItem = { ...script, id: 'page', name: 'Page', source: 'Firefox · profile 1', bytes: 30 };
+const page: CareItem = {
+  ...script,
+  id: 'page',
+  name: 'Page',
+  source: 'Firefox · profile 1',
+  bytes: 30,
+  decision: { ...script.decision!, suggested: false, group: 'browser' },
+};
 const group = (plan: string, item: CareItem): CarePlan => ({
   plan,
   items: [item],
@@ -153,13 +170,25 @@ describe('Another tab during Computer Care', () => {
     expect(run.parts.value.map((part) => part.moved.length)).toEqual([1, 1]);
   });
 
+  it('does not substitute an intermediate measurement for a missing final reading', async () => {
+    const late = holdBack((name) => name === 'careApply');
+    const { run, view } = open();
+    await choose(run);
+    const move = run.apply();
+    late[0]!.give({ ...moved(late[0]!.args), availableBefore: 100, availableAfter: 120 });
+    await flushPromises();
+    late[1]!.give({ ...moved(late[1]!.args), availableBefore: 120 });
+    await move;
+    expect(view.text()).toContain('Free-space change could not be measured.');
+  });
+
   it('keeps a question about an open program until it is answered', async () => {
     let asked = true;
     call.mockImplementation(async (name: string, args: Args) => {
       if (name !== 'careApply' || !asked) return answer(name, args);
       asked = false;
       const result = moved(args, 'ask');
-      return { batch: '', outcomes: result.outcomes.map((row) => ({ ...row, open: ['Node'] })) };
+      return { batch: '', question: 'node', outcomes: result.outcomes.map((row) => ({ ...row, open: ['Node'] })) };
     });
     const { view, run, show } = open();
     await choose(run);
@@ -214,7 +243,11 @@ describe('What ends Computer Care work', () => {
     const held = call.getMockImplementation()!;
     call.mockImplementation((name: string, args: Args) =>
       name === 'careApply'
-        ? Promise.resolve({ batch: '', outcomes: moved(args, 'ask').outcomes.map((row) => ({ ...row, open: ['Node'] })) })
+        ? Promise.resolve({
+            batch: '',
+            question: 'node',
+            outcomes: moved(args, 'ask').outcomes.map((row) => ({ ...row, open: ['Node'] })),
+          })
         : held(name, args),
     );
     const { run } = open();
@@ -240,6 +273,21 @@ describe('What ends Computer Care work', () => {
     expect(run.data.value.cleanup).toBeNull();
     expect(run.data.value.privacy?.items).toEqual([page]);
     expect(view.get('[data-testid=sc-check-privacy]').text()).toContain('1 browser checked');
+    run.keys.value = [page.id];
+    run.review();
+    await nextTick();
+    await view.get('[data-testid=sc-retry-cleanup]').trigger('click');
+    late[1]!.give();
+    await flushPromises();
+    expect(run.data.value.cleanup?.items).toEqual([script]);
+    expect(run.keys.value).toEqual([page.id]);
+    expect(sent('careCaches').filter((args) => args.browser)).toHaveLength(1);
+    expect(sent('careFolders')).toHaveLength(1);
+    expect(view.text()).toContain('Rechecked this group');
+    run.confirmed.value = true;
+    await run.apply();
+    expect(view.get('[data-testid=sc-check-finished]').text()).toContain('moved to Recovery');
+    expect(view.text()).not.toContain('Rechecked this group');
   });
 
   it('never lets a late answer change a new check or keep its plan open', async () => {

@@ -73,7 +73,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
     <td width="50%" valign="top">
       <strong><a href="docs/help.md#quirehut-computer-care">See where your space went</a></strong><br>
       <img src="docs/screenshots/computer-care.png" alt="Computer Care groups downloads by type and shows how much space each group uses"><br>
-      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Recovery.
+      Review old caches in Computer Care. See what Recovery holds, what you can undo and how much free space actually changed.
     </td>
   </tr>
   <tr>

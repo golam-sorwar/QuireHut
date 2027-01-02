@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { behindCount } from '@/lib/system-care/apps/behind';
 import { hiddenHeadline } from '@/lib/system-care/storage/hidden';
-import { computed, ref, watch, nextTick } from 'vue';
+import { computed, ref, shallowRef, watch, watchEffect, nextTick } from 'vue';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
 import { keyFor, protectedSource, total, type Card, type PlanKind } from '@/lib/system-care/check';
@@ -15,13 +15,14 @@ import RoomScene from './RoomScene.vue';
 import CareIcon from './CareIcon.vue';
 import { call } from '@/lib/bridge';
 import { acceptMonitor, background } from '@/lib/system-care/maintenance/background';
-import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
+import { browserCheck, coverageGaps, incomplete, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
 import IdleQuestion from './cleanup/IdleQuestion.vue';
+import QuitApp from './performance/QuitApp.vue';
 import { openNotes } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
-import { beforeMoving, consequence, everyName, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
+import { beforeMoving, everyName, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
 import PlanGroup from './PlanGroup.vue';
 import CarePreferences from './CarePreferences.vue';
@@ -35,7 +36,7 @@ const run =
     (e) => emit('request', e),
   );
 const localPlan = provided ?? shareCarePlan(run, () => (run.stage.value = 'review'));
-const { groups, detailed } = localPlan;
+const { detailed } = localPlan;
 const {
   aged,
   stage,
@@ -47,7 +48,10 @@ const {
   confirmed,
   cards,
   summary,
-  rows,
+  reviewed: rows,
+  reviewScope,
+  retrying,
+  releasable,
   selection,
   toClose,
   needsClosed,
@@ -68,6 +72,15 @@ const {
   finish,
   lookAgain,
 } = run;
+const groups = computed(() => {
+  if (!reviewScope.value) return localPlan.groups.value;
+  const ids = new Set(reviewScope.value);
+  return localPlan.groups.value.filter((g) => g.ids.every((id) => ids.has(id)));
+});
+function clearShown() {
+  const shown = new Set(rows.value.map((r) => r.item.id));
+  keys.value = keys.value.filter((id) => !shown.has(id));
+}
 // Held files can change in Recovery, which is another room of this page, or in another tab.
 watch(
   () => props.context.visible,
@@ -79,11 +92,10 @@ const title = ref<HTMLElement>();
 const mode = ref<PlanKind>('cleanup');
 const prefs = ref<'history' | 'ignore'>();
 const word = ref('');
-const discard = ref<number>();
-const trashIndex = ref<number>();
-const batch = computed(() => (discard.value === undefined ? undefined : parts.value[discard.value]));
-const batchNeedsDelete = computed(() => !batch.value || needsTypedDelete(batch.value.moved));
-const trashBatch = computed(() => (trashIndex.value === undefined ? undefined : parts.value[trashIndex.value]));
+const choice = ref<{ action: 'discard' | 'trash'; index: number; batch: string; items: CareItem[] }>();
+const discard = computed(() => (choice.value?.action === 'discard' ? choice.value : undefined));
+const trash = computed(() => (choice.value?.action === 'trash' ? choice.value : undefined));
+const batchNeedsDelete = computed(() => !discard.value || needsTypedDelete(discard.value.items));
 const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
 const itemsOf = (key: 'moved' | 'restored' | 'discarded' | 'trashed' | 'gone' | 'skipped' | 'failed') =>
@@ -136,6 +148,7 @@ function counts(part: (typeof parts.value)[number]) {
     .map(([n, word]) => n + ' ' + word)
     .join(' · ');
 }
+const notes = computed(() => openNotes(rows.value.map((row) => row.item)));
 const facts = computed(() => beforeMoving(selection.value, settings.careAutoReleaseDays, binName.value));
 const found = computed(
   () =>
@@ -146,25 +159,39 @@ const undoUntil = computed(() => {
   const dates = parts.value.filter((p) => p.moved.length && p.expires).map((p) => p.expires!);
   return dates.length
     ? `You can undo this. Automatic release can delete what rebuilds itself from ${new Date(Math.min(...dates)).toLocaleDateString(undefined, { dateStyle: 'medium' })}.`
-    : 'You can undo this until you free the space.';
+    : 'You can undo a move while the files are held here.';
 });
-const itemsIn = computed(() => {
+// A lazy computed would keep the previous files until the next grouped review.
+const itemsIn = shallowRef(new Map<string, CareItem[]>());
+watchEffect(() => {
   const map = new Map<string, CareItem[]>();
-  for (const { kind, item } of rows.value) {
+  const grouped = stage.value === 'review' && !detailed.value;
+  for (const { kind, item, allowed } of grouped ? rows.value : []) {
+    if (!allowed) continue;
     const key = kind + '-' + item.source;
     const list = map.get(key);
     if (list) list.push(item);
     else map.set(key, [item]);
   }
-  return map;
+  itemsIn.value = map;
 });
 
 const when = computed(() => new Date(checked.value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
 const working = computed(() => stage.value === 'checking');
-watch(stage, async (next) => {
+const moving = computed(() => parts.value.flatMap(({ kind, items }) => items.map((item) => ({ kind, item }))));
+const reviewKey = ref(0);
+watch(reviewScope, (ids) => {
+  reviewKey.value++;
+  if (ids && rows.value[0]) mode.value = rows.value[0].kind;
+});
+watch(stage, (next) => {
+  if (next !== 'review' && next !== 'checking') reviewScope.value = null;
+  if (next !== 'finished') close();
   emit('active', next !== 'welcome');
+});
+watch([stage, reviewScope], async ([next]) => {
   await nextTick();
-  if (!props.context.visible || next === 'checking' || next === 'moving') return;
+  if (!props.context.visible || next !== stage.value) return;
   title.value?.focus({ preventScroll: true });
   const panel = title.value?.closest('[role=tabpanel]');
   if (panel) panel.scrollTop = 0;
@@ -185,9 +212,12 @@ function gap(id: Card['id']) {
   }
   const plan = d[id];
   if (!plan) return 'No cache reading is available.';
-  if (plan.limited) return 'Only part of these folders was checked.';
-  const first = plan.sources.find((s) => !['Missing', 'Checked'].includes(s.status));
-  return first ? first.name + ' · ' + first.status : 'Recent list setting unavailable.';
+  const first = coverageGaps(plan, id === 'cleanup' ? d.folders : undefined)[0]?.rows[0];
+  return first
+    ? first.name + ' · ' + first.words
+    : id === 'cleanup'
+      ? 'Build folder check unavailable.'
+      : 'Recent list setting unavailable.';
 }
 const toReview = computed(() => behindCount(data.value.apps));
 function open(card: Card) {
@@ -213,19 +243,26 @@ function open(card: Card) {
 }
 function close() {
   word.value = '';
-  discard.value = undefined;
-  trashIndex.value = undefined;
+  choice.value = undefined;
 }
 function remove() {
-  if (discard.value === undefined) return;
-  const token = batchNeedsDelete.value ? word.value : 'CONFIRM';
-  if (batchNeedsDelete.value && token !== 'DELETE') return;
-  void finish(discard.value, 'discard', token);
-  close();
-}
-function moveToTrash() {
-  if (trashIndex.value === undefined) return;
-  void finish(trashIndex.value, 'trash', '');
+  if (!choice.value) return;
+  const { action, index, batch, items } = choice.value;
+  const part = parts.value[index];
+  const current = part && (action === 'discard' ? releasable(part) : part.moved);
+  if (
+    !current ||
+    part?.batch !== batch ||
+    current.length !== items.length ||
+    items.some((item, i) => item.id !== current[i]?.id)
+  ) {
+    close();
+    message.value = 'The files changed. Review what is still held before trying again.';
+    return;
+  }
+  const token = action === 'trash' ? '' : batchNeedsDelete.value ? word.value : 'CONFIRM';
+  if (action === 'discard' && batchNeedsDelete.value && token !== 'DELETE') return;
+  void finish(index, action, token);
   close();
 }
 async function openTrash() {
@@ -261,6 +298,11 @@ const homeLevel = computed(() => spaceLevel(props.context.drive?.free, props.con
 const lowHome = computed(() => ['urgent', 'low', 'full'].includes(homeLevel.value));
 const cachePartial = computed(() => cards.value.some((c) => (c.id === 'cleanup' || c.id === 'privacy') && c.partial));
 const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy, data.value.folders));
+const retryGroups = computed(() => (['cleanup', 'privacy', 'folders'] as const).filter((kind) => incomplete(data.value[kind])));
+const activeApps = computed(() => (data.value.performance?.entries ?? []).filter((entry) => entry.quitToken));
+const inUse = computed(() =>
+  coverageGaps(...retryGroups.value.map((kind) => data.value[kind])).some((g) => g.state === 'in-use'),
+);
 const answering = ref(false);
 const warningError = ref(false);
 const offer = computed(() => {
@@ -360,14 +402,6 @@ function note(card: Card) {
   if (card.id === 'performance') return card.detail.replace(/\b[\w.-]*virtualization[\w.-]*/i, 'A virtual machine');
   return card.detail;
 }
-function explain(kind: string, name: string) {
-  if (kind === 'project') return 'Close the editor and stop builds first. Your next build may take longer.';
-  if (kind === 'copies') return 'Only extra copies move. The copy you chose stays.';
-  if (name.endsWith(' · compiled scripts')) return 'The editor rebuilds this code as you use it.';
-  const plans = [data.value.cleanup, data.value.privacy, data.value.folders];
-  const known = plans.flatMap((plan) => plan?.sources ?? []).find((source) => source.name === name)?.returns;
-  return known ?? consequence(name, kind === 'privacy', kind === 'leftovers');
-}
 const icons: Record<PlanKind, string> = {
   privacy: 'privacy',
   copies: 'document',
@@ -423,23 +457,25 @@ async function undoAll() {
       </svg>
       <CareIcon :key="current.id" :name="rooms[current.id][1]" />
     </div>
-    <h2 role="status">{{ onHold ? 'Waiting for your export or recording' : steps[current.id] }}</h2>
+    <h2 ref="title" tabindex="-1" role="status">
+      {{ onHold ? 'Waiting for your export or recording' : retrying ? 'Checking ' + labels[retrying] : steps[current.id] }}
+    </h2>
     <p v-if="onHold">The check goes on by itself afterwards. {{ finished.length }} of 6 checks are done and stay.</p>
     <p v-else>{{ inLine ? 'One part waits until another reading has finished.' : fact }}</p>
-    <ol>
+    <ol v-if="!retrying">
       <li v-for="card in cards" :key="card.id" :class="{ now: card.id === current.id, done: finished.includes(card.id) }">
         <CareIcon :name="rooms[card.id][1]" /><span class="sr">{{ rooms[card.id][0] }}</span
         >{{ finished.includes(card.id) ? 'Done' : card.id === current.id ? 'Now' : 'Next' }}
       </li>
     </ol>
-    <button type="button" class="btn" data-testid="sc-stop-check" @click="leave('stopped')">Stop</button>
+    <button type="button" class="btn" data-testid="sc-stop-check" @click="run.stopCheck">Stop</button>
   </div>
   <div v-else-if="stage === 'results'" class="report" data-testid="sc-results">
     <div class="care-actions">
       <div class="grow">
         <h2 tabindex="-1" ref="title">{{ primary }}</h2>
         <details v-if="summary.partial" class="partial">
-          <summary>{{ summary.importantGap ? 'Not fully checked' : 'Detailed' }} · {{ when }}</summary>
+          <summary>Not fully checked · {{ when }}</summary>
           <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">{{ rooms[card.id][0] }} · {{ gap(card.id) }}</p>
         </details>
         <p v-else-if="!aged">Checked {{ when }} · Your own files stay.</p>
@@ -449,7 +485,7 @@ async function undoAll() {
         </p>
       </div>
       <button class="scene-cta" data-testid="sc-review-groups" @click="stage = 'review'">
-        {{ amount ? 'Review ' + bytes(amount) : available ? 'Review files' : 'See details' }}
+        {{ amount ? 'Review ' + bytes(amount) : available ? 'Review files' : retryGroups.length ? 'Review gaps' : 'See details' }}
       </button>
     </div>
     <div class="tiles">
@@ -488,20 +524,24 @@ async function undoAll() {
   <div v-if="stage === 'review'" class="care-panel plan">
     <div class="care-actions head">
       <button type="button" class="btn" @click="stage = 'results'">‹ Results</button>
-      <h2 class="grow" tabindex="-1" ref="title">Choose what to move</h2>
+      <h2 class="grow" tabindex="-1" ref="title">{{ reviewScope ? 'Review Hidden Space' : 'Choose what to move' }}</h2>
       <button type="button" class="btn" @click="detailed = !detailed">{{ detailed ? 'Show groups' : 'Individual files' }}</button>
     </div>
     <div class="choices">
+      <div v-if="reviewScope" class="care-note">
+        Only matching groups are shown. Nothing else will move.
+        <button type="button" class="btn" @click="reviewScope = null">Show all groups</button>
+      </div>
       <p v-if="aged" class="care-note" role="status">
         This reading from {{ when }} is out of date. Files are checked again before they move.
       </p>
       <p v-if="!groups.length" class="care-note">
-        No files to move were found in the places checked. You do not have to do anything.
+        No eligible files in the places checked. {{ retryGroups.length ? 'Review the gaps below.' : 'Nothing needs to move.' }}
       </p>
       <p v-else-if="unsuggested && !selection.length" class="care-note" data-testid="sc-unsuggested">
         Nothing is selected for you. {{ found }} Tick what you no longer need. Keeping everything is fine too.
       </p>
-      <p v-for="n in openNotes(rows.map((r) => r.item))" :key="n.program" class="care-note" data-testid="sc-open-program">
+      <p v-for="n in notes" :key="n.program" class="care-note" data-testid="sc-open-program">
         {{ n.words }} {{ n.builds ? 'Its caches and build folders are not selected.' : 'Its caches are not selected.' }}
       </p>
       <template v-if="!detailed">
@@ -513,7 +553,7 @@ async function undoAll() {
           :items="itemsIn.get(g.key) ?? []"
           :icon="icons[g.kind]"
           :label="labels[g.kind]"
-          :words="explain(g.kind, g.name)"
+          :words="itemsIn.get(g.key)?.[0]?.decision?.reason ?? ''"
           @toggle="localPlan.toggle(g.key)"
           @ignore="ignore(g.name)"
         />
@@ -522,7 +562,7 @@ async function undoAll() {
         <div class="care-actions">
           <button
             v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project', 'folders'] as const"
-            v-show="data[kind]"
+            v-show="data[kind] && (!reviewScope || groups.some((g) => g.kind === kind))"
             :key="kind"
             type="button"
             class="btn"
@@ -532,23 +572,67 @@ async function undoAll() {
             {{ labels[kind] }}
           </button>
         </div>
-        <CheckReview :key="mode" :mode="mode" :rows="rows" :plan="data[mode] ?? null" v-model="keys" @ignore="ignore" />
+        <CheckReview
+          :key="mode + reviewKey"
+          :mode="mode"
+          :rows="rows"
+          :plan="data[mode] ?? null"
+          v-model="keys"
+          @ignore="ignore"
+        />
       </template>
-      <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
+      <CacheCoverage v-if="!reviewScope" :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
+      <div v-if="!reviewScope && retryGroups.length" class="care-card">
+        <h3>Check again</h3>
+        <p v-if="inUse">Save your work and close the app. Recheck before moving files. Reopen the app yourself afterwards.</p>
+        <details v-if="inUse && activeApps.length">
+          <summary>Ask a running app to close</summary>
+          <p>Choose the app yourself. Answer any prompts in its window.</p>
+          <div class="care-actions" v-for="app in activeApps" :key="app.quitToken">
+            <bdi>{{ app.name }}</bdi>
+            <QuitApp :token="app.quitToken!" :name="app.name" :disabled="changing" />
+          </div>
+        </details>
+        <p class="hint">Choose files again in the group you recheck. Other groups keep your choices.</p>
+        <div class="care-actions">
+          <button
+            v-for="kind in retryGroups"
+            :key="kind"
+            type="button"
+            class="btn"
+            :disabled="changing"
+            :data-testid="'sc-retry-' + kind"
+            @click="
+              mode = kind;
+              start(undefined, kind);
+            "
+          >
+            Recheck {{ labels[kind] }}
+          </button>
+        </div>
+      </div>
       <details v-if="summary.partial" class="care-card">
         <summary>What could not be checked?</summary>
         <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">{{ card.title }} · {{ gap(card.id) }}</p>
       </details>
     </div>
     <section class="care-card confirm" aria-label="Before you confirm">
-      <h3>{{ selection.length ? plural(selection.length, 'item') + ' · ' + bytes(amount) : 'Nothing selected' }}</h3>
+      <h3 role="status">
+        {{ selection.length ? plural(selection.length, 'item') + ' · ' + bytes(amount) : 'Nothing selected' }}
+      </h3>
       <dl v-if="selection.length" class="facts" tabindex="0" data-testid="sc-plan-facts">
         <template v-for="f in facts" :key="f.id">
           <dt>{{ f.title }}</dt>
           <dd>{{ f.words }}</dd>
         </template>
       </dl>
-      <p v-else class="facts hint">Tick a group to see what would happen. Nothing changes before you confirm.</p>
+      <p v-else class="facts hint">
+        {{
+          groups.length
+            ? 'Tick a group to see what would happen. Nothing changes before you confirm.'
+            : 'You can return to results without changing anything.'
+        }}
+      </p>
       <label v-if="needsClosed" class="row"
         ><input type="checkbox" v-model="confirmed" data-testid="sc-check-closed" />
         <span>I’ve closed {{ everyName(toClose) }}.</span></label
@@ -563,21 +647,23 @@ async function undoAll() {
         >
           {{ selection.length ? 'Move ' + bytes(amount) + ' to Recovery' : 'Move to Recovery' }}
         </button>
-        <button type="button" class="btn quiet" :disabled="!selection.length" @click="keys = []">Clear</button>
+        <button type="button" class="btn quiet" :disabled="!selection.length" @click="clearShown">Clear selection</button>
       </div>
     </section>
   </div>
   <div v-if="stage === 'moving'" class="care-card">
     <h2 ref="title" tabindex="-1">Moving to Recovery…</h2>
-    <p>{{ plural(selection.length, 'item') }} · {{ bytes(amount) }}. You can use another tab meanwhile.</p>
+    <p>
+      {{ plural(moving.length, 'item') }} · {{ bytes(total(moving.map((row) => row.item))) }}. You can use another tab meanwhile.
+    </p>
     <IdleQuestion v-if="idle.question.value" :question="idle.question.value" @answer="idle.answer" />
     <div class="care-actions">
-      <progress class="grow" :value="progress.size" :max="selection.length" aria-label="Completed items" />
+      <progress class="grow" :value="progress.size" :max="moving.length" aria-label="Completed items" />
       <button type="button" class="btn" data-testid="sc-moving-stop" @click="stopMoves()">Stop</button>
     </div>
     <ul class="care-list scroll chosen" aria-label="Files in this plan" tabindex="0">
       <li
-        v-for="row in selection.slice(page * 80, page * 80 + 80)"
+        v-for="row in moving.slice(page * 80, page * 80 + 80)"
         :key="row.item.id"
         :class="{ completed: progress.get(row.item.id) === 'moved' }"
       >
@@ -586,10 +672,10 @@ async function undoAll() {
         {{ status[progress.get(row.item.id) ?? ''] ?? 'Waiting' }}
       </li>
     </ul>
-    <div v-if="selection.length > 80" class="care-actions">
+    <div v-if="moving.length > 80" class="care-actions">
       <button type="button" class="btn" :disabled="!page" @click="page--">Previous</button> Page {{ page + 1 }} of
-      {{ Math.ceil(selection.length / 80) }}
-      <button type="button" class="btn" :disabled="(page + 1) * 80 >= selection.length" @click="page++">Next</button>
+      {{ Math.ceil(moving.length / 80) }}
+      <button type="button" class="btn" :disabled="(page + 1) * 80 >= moving.length" @click="page++">Next</button>
     </div>
   </div>
   <div v-if="stage === 'stopped'" class="care-card state" role="status">
@@ -607,6 +693,7 @@ async function undoAll() {
         <CareIcon name="overview" class="settle" />
         <div class="grow">
           <h2 tabindex="-1" ref="title" data-testid="sc-check-finished">{{ headline }}</h2>
+          <p v-if="space" role="status">{{ spaceWords(space, binName).summary }}</p>
           <p v-if="itemsOf('moved').length">{{ undoUntil }}</p>
         </div>
         <button
@@ -685,12 +772,12 @@ async function undoAll() {
         <button
           type="button"
           class="btn"
-          :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
-          v-if="part.kind === 'cleanup' || part.kind === 'privacy'"
+          :disabled="changing"
+          v-if="(part.kind === 'cleanup' || part.kind === 'privacy') && releasable(part).length"
           data-testid="sc-check-delete"
-          @click="discard = i"
+          @click="choice = { action: 'discard', index: i, batch: part.batch, items: releasable(part) }"
         >
-          Free space now
+          Permanently delete {{ plural(releasable(part).length, 'held cache item') }}…
         </button>
         <button
           type="button"
@@ -698,7 +785,7 @@ async function undoAll() {
           :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
           v-if="part.kind !== 'cleanup' && part.kind !== 'privacy'"
           data-testid="sc-check-trash"
-          @click="trashIndex = i"
+          @click="choice = { action: 'trash', index: i, batch: part.batch, items: part.moved }"
         >
           <AppIcon name="trash" :size="16" />Move to {{ binName }} · {{ bytes(total(part.moved)) }}
         </button>
@@ -707,17 +794,18 @@ async function undoAll() {
   </template>
   <IdleQuestion v-if="stage !== 'moving' && idle.question.value" :question="idle.question.value" @answer="idle.answer" />
   <p v-if="message" role="alert" class="care-note">{{ message }}</p>
-  <ModalDialog v-if="batch && context.visible" title="Free space now?" @close="close">
+  <ModalDialog v-if="discard && context.visible" title="Permanently delete held caches?" @close="close">
     <p>
-      {{ plural(batch.moved.length, 'item') }} · {{ exact(total(batch.moved)) }}. You cannot undo this.
+      {{ plural(discard.items.length, 'item') }} · {{ exact(total(discard.items)) }}. You cannot undo this. The increase in free
+      space may differ.
       {{
         batchNeedsDelete
-          ? 'Apps may need to download these again, and an older version may no longer be available.'
+          ? 'Some files cannot be recreated. You may lose unsaved work, diagnostic records or downloads needed offline.'
           : 'These files rebuild themselves when the app or browser runs again.'
       }}
     </p>
     <ul class="care-list scroll chosen" tabindex="0">
-      <li v-for="item in batch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
+      <li v-for="item in discard.items" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
     </ul>
     <label v-if="batchNeedsDelete"
       >Type DELETE to confirm <input v-model="word" class="input" autocomplete="off" data-testid="sc-check-delete-word"
@@ -731,26 +819,26 @@ async function undoAll() {
         :disabled="(batchNeedsDelete && word !== 'DELETE') || changing"
         @click="remove"
       >
-        Free space now
+        Delete permanently
       </button>
     </div>
   </ModalDialog>
-  <ModalDialog v-if="trashBatch && context.visible" :title="'Move to ' + binName + '?'" @close="close">
+  <ModalDialog v-if="trash && context.visible" :title="'Move to ' + binName + '?'" @close="close">
     <p>
-      {{ plural(trashBatch.moved.length, 'item') }} · {{ exact(total(trashBatch.moved)) }}.
+      {{ plural(trash.items.length, 'item') }} · {{ exact(total(trash.items)) }}.
       {{
-        trashBatch.kind === 'copies'
+        parts[trash.index]?.kind === 'copies'
           ? 'Your verified kept original stays in place. You can still restore moved copies from ' + binName + '.'
           : 'You can restore these files from ' + binName + '.'
       }}
       Space comes back only when you empty {{ binName }}. QuireHut never empties it.
     </p>
     <ul class="care-list scroll chosen" tabindex="0">
-      <li v-for="item in trashBatch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
+      <li v-for="item in trash.items" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
     </ul>
     <div class="care-actions">
       <button type="button" class="btn" @click="close">Cancel</button
-      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="moveToTrash">
+      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="remove">
         Move to {{ binName }}
       </button>
     </div>

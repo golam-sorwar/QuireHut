@@ -643,11 +643,27 @@ impl Broker {
     }
 
     pub(crate) fn care_ignored(&self, source: &str) -> bool {
-        self.lock()
-            .settings
-            .care_ignored
-            .iter()
-            .any(|label| label == source || (label == "Firefox" && source.starts_with("Firefox · profile ")))
+        self.lock().settings.care_ignored.iter().any(|label| {
+            label == source
+                || (label == "Firefox" && source.starts_with("Firefox · profile "))
+                || crate::system_care::cleanup::Cleanup::chromium_alias(source, label)
+        })
+    }
+
+    /// Resolve private roots once for a read-only review. Busy and open files can change
+    /// during a scan. A move always checks the roots again with care_available.
+    pub(crate) fn care_preview(&self) -> impl Fn(&Path) -> bool + '_ {
+        let mut roots = self.scratches();
+        roots.push(self.config().to_owned());
+        roots.push(self.cache_dir().to_owned());
+        for i in 0..roots.len() {
+            if let Ok(real) = roots[i].canonicalize() {
+                if real != roots[i] {
+                    roots.push(real);
+                }
+            }
+        }
+        move |path| self.busy() == 0 && !roots.iter().any(|root| path.starts_with(root)) && self.care_unopened(path)
     }
 
     /// Never offer an open document, staging file or broker-owned location as an extra copy.
@@ -660,6 +676,10 @@ impl Broker {
         {
             return false;
         }
+        self.care_unopened(path)
+    }
+
+    fn care_unopened(&self, path: &Path) -> bool {
         let state = self.lock();
         let same = |p: &Path| p == path || p.canonicalize().is_ok_and(|d| d == path);
         !state.files.values().any(|f| same(&f.path)) && !state.sessions.values().any(|s| same(&s.file.path))
@@ -4337,10 +4357,9 @@ impl Broker {
             Command::CareLeftovers { id, plan } => {
                 self.care_app_data()?;
                 let label = self.removals.removed_label(&plan)?;
-                to_json(
-                    self.care
-                        .task(&id, None, |_, stop| self.cleanup.leftovers(self, &label, stop))?,
-                )
+                to_json(self.care.plan_task(&id, None, &self.cleanup, |_, stop| {
+                    self.cleanup.leftovers(self, &label, stop)
+                })?)
             }
             Command::CareDevice => to_json(crate::system_care::device::details()),
             Command::CareAppFacts { tokens } => self
@@ -4392,9 +4411,11 @@ impl Broker {
                 self.cleanup.tidy_dismiss(&plan);
                 done()
             }
-            Command::CareProjectCaches { id, grant } => to_json(self.care.task(&id, Some(&grant), |scope, stop| {
-                self.cleanup.project_caches(self, scope, stop)
-            })?),
+            Command::CareProjectCaches { id, grant } => {
+                to_json(self.care.plan_task(&id, Some(&grant), &self.cleanup, |scope, stop| {
+                    self.cleanup.project_caches(self, scope, stop)
+                })?)
+            }
             Command::CareSpace {
                 id,
                 personal,
@@ -4491,28 +4512,31 @@ impl Broker {
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
-                    .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
+                    .plan_task(&id, None, &self.cleanup, |_, stop| {
+                        self.cleanup.caches(self, browser, stop)
+                    })?
+                    .compact(),
             ),
-            Command::CareFolders { id } => {
-                to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)
-            }
+            Command::CareFolders { id } => to_json(
+                self.care
+                    .plan_task(&id, None, &self.cleanup, |_, stop| self.cleanup.folders(self, stop))?,
+            ),
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
                 if chosen.is_empty() {
                     return done();
                 }
-                to_json(
-                    self.care
-                        .task(&id, None, |_, stop| self.cleanup.copies(self, chosen, stop))?,
-                )
+                to_json(self.care.plan_task(&id, None, &self.cleanup, |_, stop| {
+                    self.cleanup.copies(self, chosen, stop)
+                })?)
             }
             Command::CareApply { plan, items } => to_json(self.cleanup.apply(self, &plan, items)?),
             Command::CareDismiss { plan } => {
                 self.cleanup.dismiss(&plan);
                 done()
             }
-            Command::CareNothingInstalling { programs } => {
-                self.cleanup.nothing_installing(&programs)?;
+            Command::CareNothingInstalling { question } => {
+                self.cleanup.nothing_installing(&question)?;
                 done()
             }
             Command::CareRecovery => to_json(self.cleanup.review(self)?),

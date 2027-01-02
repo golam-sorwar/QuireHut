@@ -3700,18 +3700,17 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
         .unwrap();
     assert_eq!(p["items"][0]["open"], serde_json::json!(["Node"]));
     let apply = json!({"do":"careApply","plan":p["plan"],"items":[p["items"][0]["id"]]});
-    let answer = json!({"do":"careNothingInstalling","programs":["Node"]});
     let asked = || {
         let result = a.call(apply.clone()).unwrap();
         assert_eq!(result["batch"], "");
         assert_eq!(result["outcomes"][0]["status"], "ask");
         assert_eq!(std::fs::read(&original).unwrap(), b"old cache");
+        json!({"do":"careNothingInstalling","question":result["question"]})
     };
-    asked();
-    a.call(answer.clone()).unwrap();
+    let first = asked();
     pretend_programs(&["node", "node"]);
-    asked();
-    a.call(answer).unwrap();
+    a.call(first).unwrap();
+    a.call(asked()).unwrap();
     let moved = a.call(apply.clone()).unwrap();
     assert_eq!(moved["outcomes"][0]["status"], "moved");
     // Going back needs no answer.

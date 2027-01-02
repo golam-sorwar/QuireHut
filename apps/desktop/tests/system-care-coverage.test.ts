@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { spaceLevel, browserCheck, places, waitingCaches } from '@/lib/system-care/coverage';
+import { spaceLevel, browserCheck, incomplete, places, waitingCaches } from '@/lib/system-care/coverage';
+import { findings, verdict } from '@/lib/system-care/check';
 import { beforeMoving, busyTools } from '@/lib/system-care/cleanup/impact';
 import { appCount, appLabel, hero } from '@/lib/system-care/scenes';
 import type { CarePlan } from '@/bindings/CarePlan';
@@ -31,6 +32,43 @@ describe('Computer Care coverage', () => {
     expect(waitingCaches(plan).join(' ')).toContain('400 B locked');
     expect(waitingCaches(plan).join(' ')).toContain('15 B too recent');
     expect(browserCheck(null)).toBe('Not checked');
+  });
+  it('keeps checked locations apart from absent, denied and unknown browser caches', () => {
+    const plan: CarePlan = {
+      plan: 'test',
+      items: [],
+      limited: false,
+      skipped: 0,
+      sources: [
+        { name: 'Browser · Default', status: 'Checked', count: 0 },
+        { name: 'Browser · Profile 1', status: 'Missing', count: 0 },
+      ],
+    };
+    expect(incomplete(plan)).toBe(false);
+    expect(places(plan).map((g) => g.state)).toEqual(['missing', 'empty']);
+    plan.sources.push(
+      { name: 'Browser · Profile 2', status: 'Not allowed', count: 0 },
+      { name: 'Browser · Profile 3', status: 'Unverified cache layout', count: 0 },
+      { name: 'Browser · Profile 4', status: 'New status', count: 0 },
+    );
+    expect(incomplete(plan)).toBe(true);
+    const byName = new Map(places(plan).flatMap((g) => g.rows.map((r) => [r.name, r] as const)));
+    expect(byName.get('Browser · Profile 2')?.words).toContain('denied access');
+    expect(byName.get('Browser · Profile 3')?.words).toContain('clear only cached files');
+    expect(byName.get('Browser · Profile 4')?.state).toBe('unknown');
+    const privacy = findings({ privacy: plan }, [], false).filter((c) => c.id === 'privacy');
+    expect(verdict(privacy).title).toBe('Not fully checked');
+  });
+  it('reports a blocked build folder even if the cache check finished and the folder source returned files', () => {
+    const cleanup = { plan: 'cache', items: [], limited: false, skipped: 0, sources: [] };
+    const folders: CarePlan = {
+      ...cleanup,
+      sources: [{ name: 'Project builds', status: 'Checked', count: 1, excluded: [{ name: 'demo / target', reason: 'denied' }] }],
+    };
+    const cards = findings({ cleanup, folders, recovery: { batches: [], unavailable: 0, released: 0 } }, [], false);
+    const card = cards.find((c) => c.id === 'cleanup')!;
+    expect(card.detail).toContain('demo / target');
+    expect(verdict([card]).title).toBe('Not fully checked');
   });
   it('counts each app once, separates built-ins and reports incomplete locations', () => {
     const app = { name: 'Photo', version: null, modified: null, token: 'one', identity: 'group' };
@@ -104,12 +142,43 @@ it('keeps empty, unavailable, in-use, protected and partly checked places apart'
 });
 
 it('says before a move what frees itself, what needs the Trash and what does not come back', () => {
-  const item = (source: string, releases?: boolean) =>
-    ({ id: source, name: 'x', source, bytes: 1e6, keeper: null, modified: 1, releases }) as never;
+  const item = { name: 'x', bytes: 1e6, keeper: null, modified: 1 };
+  const decision = { eligible: true, reversible: true, typed: false };
   const rows = [
-    { kind: 'cleanup' as const, item: item('Go build cache', true) },
-    { kind: 'folders' as const, item: item('Old installers') },
-  ];
+    {
+      kind: 'cleanup',
+      item: {
+        ...item,
+        id: 'go',
+        source: 'Go build cache',
+        releases: true,
+        decision: {
+          ...decision,
+          suggested: true,
+          destination: 'recovery',
+          group: 'packages',
+          discardable: true,
+          reason: 'A build will recreate these files.',
+        },
+      },
+    },
+    {
+      kind: 'folders',
+      item: {
+        ...item,
+        id: 'installer',
+        source: 'Old installers',
+        decision: {
+          ...decision,
+          suggested: false,
+          destination: 'trash',
+          group: 'other',
+          discardable: false,
+          reason: 'Keep installers you need.',
+        },
+      },
+    },
+  ] as const;
   const words = (days?: number) => Object.fromEntries(beforeMoving(rows, days, 'Trash').map((f) => [f.id, f.words]));
   expect(words().space).not.toContain('for good');
   expect(words(7).space).toContain('QuireHut deletes 1 MB for good after 7 days');

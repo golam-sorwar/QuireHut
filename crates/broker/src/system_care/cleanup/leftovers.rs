@@ -2,7 +2,7 @@
 //! The application label comes from the broker's before-and-after inventory.
 use super::{
     catalog::{self, Kind, Scan, Source},
-    CareSource, Target,
+    CareSource,
 };
 use ff_core::{FfError, Result};
 use std::{
@@ -130,7 +130,7 @@ fn isolated_profile(home: &Path, id: &str) -> Option<std::path::PathBuf> {
     .into_iter()
     .filter(|profile| {
         let dir = profile.join("Cache/Cache_Data");
-        catalog::local(&dir) && indexed(&dir)
+        catalog::indexed(&dir)
     });
     let profile = candidates.next()?;
     candidates.next().is_none().then_some(profile)
@@ -189,14 +189,6 @@ fn cache_source(home: &Path, label: &str, root: &Path) -> Source {
     }
 }
 
-/// Require both pieces of the split index in addition to the individual record names.
-/// Only check file metadata. Do not parse the index or expose its contents.
-pub(super) fn indexed(dir: &Path) -> bool {
-    ["index", "index-dir/the-real-index"]
-        .iter()
-        .all(|name| Target::new(&dir.join(name)).is_ok_and(|t| t.identity.len > 0))
-}
-
 pub(super) fn review(home: &Path, label: &str, stop: &AtomicBool) -> Result<Scan> {
     if stop.load(Relaxed) {
         return Err(FfError::Cancelled);
@@ -239,11 +231,9 @@ mod tests {
 
     fn fixture(home: &Path) -> PathBuf {
         let dir = source(home, label()).unwrap().dir;
-        fs::create_dir_all(dir.join("index-dir")).unwrap();
-        fs::write(dir.join("index"), b"index").unwrap();
-        fs::write(dir.join("index-dir/the-real-index"), b"fixture").unwrap();
+        catalog::split_index(&dir);
         let file = dir.join("0011223344556677_0");
-        fs::write(&file, b"old item").unwrap();
+        fs::write(&file, catalog::record(b"old item")).unwrap();
         fs::File::options()
             .write(true)
             .open(file)
@@ -305,9 +295,9 @@ mod tests {
         fs::write(dir.join("index"), b"index").unwrap();
         fs::write(profile.join("Preferences"), b"private").unwrap();
         assert!(source(&home, id).is_none());
-        fs::write(dir.join("index-dir/the-real-index"), b"check").unwrap();
+        catalog::split_index(&dir);
         let file = dir.join("0011223344556677_0");
-        fs::write(&file, b"old").unwrap();
+        fs::write(&file, catalog::record(b"old")).unwrap();
         fs::File::options()
             .write(true)
             .open(&file)
@@ -330,9 +320,7 @@ mod tests {
         assert!(scan().picks.is_empty());
         assert!(!catalog::eligible_at(&home, &result.picks[0]));
         let second = base.join("cache/Cache/Cache_Data");
-        fs::create_dir_all(second.join("index-dir")).unwrap();
-        fs::write(second.join("index"), b"index").unwrap();
-        fs::write(second.join("index-dir/the-real-index"), b"check").unwrap();
+        catalog::split_index(&second);
         assert!(source(&home, id).is_none());
         assert_eq!(fs::read(profile.join("Preferences")).unwrap(), b"private");
     }
@@ -342,6 +330,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().canonicalize().unwrap();
         let dir = fixture(&home);
+        let source = source(&home, label()).unwrap();
+        let inspect = || review(&home, label(), &AtomicBool::new(false)).unwrap();
+        fs::write(dir.join("1122334455667788_0"), catalog::record(b"fresh")).unwrap();
+        let report = inspect();
+        assert_eq!(report.picks.len(), 1);
+        let item = &report.picks[0];
+        assert_eq!(item.target.leaf, "0011223344556677_0");
+        assert!(catalog::eligible_at(&home, item));
         for name in [
             "Cookies",
             "Session Storage",
@@ -350,18 +346,17 @@ mod tests {
             "0011223344556677_1",
         ] {
             fs::write(dir.join(name), b"keep").unwrap();
+            assert!(inspect().picks.is_empty(), "{name}");
+            assert!(!catalog::eligible_at(&home, item));
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep");
+            fs::remove_file(dir.join(name)).unwrap();
         }
-        let source = source(&home, label()).unwrap();
-        let inspect = || review(&home, label(), &AtomicBool::new(false)).unwrap();
-        let report = inspect();
-        assert_eq!(report.picks.len(), 1);
-        let item = &report.picks[0];
-        assert_eq!(item.target.leaf, "0011223344556677_0");
         assert!(catalog::eligible_at(&home, item));
         fs::write(&source.locks[0], b"busy").unwrap();
         assert!(inspect().picks.is_empty());
         assert!(!catalog::eligible_at(&home, item));
-        fs::rename(&source.locks[0], dir.join("inactive")).unwrap();
+        fs::remove_file(&source.locks[0]).unwrap();
+        assert!(catalog::eligible_at(&home, item));
         fs::rename(dir.join("index"), dir.join("noindex")).unwrap();
         assert!(inspect().picks.is_empty());
         assert!(!catalog::eligible_at(&home, item));
@@ -387,9 +382,11 @@ mod tests {
         assert_eq!(batch.leftover, Some(true));
         assert!(!batch.cache);
         assert!(move_file::discard(&held).is_err());
-        assert!(catalog::eligible_at(&home, p));
+        assert!(!catalog::eligible_at(&home, p));
+        assert!(catalog::rules_at(&home, p).restorable(p, &held));
         move_file::move_one(&held, &p.target).unwrap();
-        assert_eq!(fs::read(p.target.path()).unwrap(), b"old item");
+        assert_eq!(fs::read(p.target.path()).unwrap(), catalog::record(b"old item"));
+        assert!(catalog::eligible_at(&home, p));
     }
 
     #[cfg(unix)]
