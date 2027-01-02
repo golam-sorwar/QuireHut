@@ -1,9 +1,9 @@
 //! One website view, and the object that WebKit tells everything about it.
 use super::{
-    address, content::Dark, downloads::Download, later, leave::Leave, profiles::Store, questions::site,
+    address, content::Dark, downloads::Download, export::Made, later, leave::Leave, profiles::Store, questions::site,
     questions::Challenged, questions::Pending, questions::Reply, rules, view::watched, view::SiteView, words, Shared,
 };
-use crate::{Bounds, Event, Events, Failure, PageState, Question, ViewId};
+use crate::{Bounds, DownloadState, Event, Events, Failure, PageState, Place, Question, ViewId};
 use block2::DynBlock;
 use objc2::{
     define_class, msg_send,
@@ -11,7 +11,9 @@ use objc2::{
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
     sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSMenu, NSMenuItem, NSOpenPanel, NSView, NSWindowOrderingMode};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSMenu, NSMenuItem, NSOpenPanel, NSPrintOperation, NSView, NSWindowOrderingMode,
+};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURLAuthenticationChallenge,
@@ -20,7 +22,7 @@ use objc2_foundation::{
 use objc2_web_kit::*;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     rc::Rc,
     time::Instant,
@@ -51,6 +53,18 @@ pub(super) struct Ivars {
     pub ready: Cell<bool>,
     /// Waits for the rule list.
     pub held: RefCell<Option<Url>>,
+    /// Where the page was before it went to sleep. It goes there as soon as the rule list is in place.
+    pub place: RefCell<Option<Place>>,
+    /// The address of that place, until the page is there.
+    pub returns: RefCell<Option<Url>>,
+    /// The next document may bring back what a person typed, or came from a form that must not be sent again.
+    pub carried: Cell<bool>,
+    /// Somebody had worked in the page before it went to sleep.
+    pub worked: Cell<bool>,
+    /// A form went out from this view. Its history could send it again.
+    pub sent: Cell<bool>,
+    /// Counts the documents, so that a file never gets another one than it is named after.
+    pub document: Cell<u64>,
     /// Where the page wants to go, until it is there.
     pub aim: RefCell<Option<Url>>,
     /// It did not get there, so Reload means the aim and not the document before it.
@@ -62,10 +76,19 @@ pub(super) struct Ivars {
     pub muted: Cell<bool>,
     pub search: RefCell<String>,
     pub questions: RefCell<HashMap<u64, Pending>>,
+    /// Requests made here that WebKit has not handed back as downloads yet.
+    pub starting: RefCell<HashSet<u64>>,
     pub downloads: RefCell<Vec<Download>>,
+    pub exports: RefCell<HashMap<u64, Made>>,
     changed: Cell<bool>,
     settling: Cell<bool>,
     settled: Cell<Option<Instant>>,
+}
+
+/// What a page needs to come back to its place.
+pub(super) struct Slept {
+    pub state: Retained<AnyObject>,
+    pub worked: bool,
 }
 
 /// Where a view belongs.
@@ -97,6 +120,19 @@ define_class!(
                 }
             }
             done.call((menu,));
+        }
+
+        #[unsafe(method(paper:worked:context:))]
+        fn paper_ended(&self, _job: &NSPrintOperation, worked: bool, context: *mut c_void) {
+            // SAFETY: Only `paper` names this method, with a context of its own each time.
+            unsafe { Self::paper_done(worked, context) }
+        }
+
+        #[unsafe(method(openBeside:))]
+        fn open_link_beside(&self, item: &NSMenuItem) {
+            if !self.closed() {
+                self.beside(item);
+            }
         }
 
         #[unsafe(method(saveBrowserFile:))]
@@ -222,12 +258,12 @@ define_class!(
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_downloads(&self, _view: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
-            self.take_download(download, false);
+            self.take_download(download, None);
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_downloads(&self, _view: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
-            self.take_download(download, false);
+            self.take_download(download, None);
         }
     }
 
@@ -387,6 +423,12 @@ impl Page {
             bounds: Cell::new(seat.bounds),
             ready: Cell::new(false),
             held: RefCell::default(),
+            place: RefCell::default(),
+            returns: RefCell::default(),
+            carried: Cell::new(false),
+            worked: Cell::new(false),
+            sent: Cell::new(false),
+            document: Cell::new(0),
             aim: RefCell::default(),
             missed: Cell::new(false),
             fresh: Cell::new(seat.opened_by_page),
@@ -394,7 +436,9 @@ impl Page {
             muted: Cell::new(false),
             search: RefCell::default(),
             questions: RefCell::default(),
+            starting: RefCell::default(),
             downloads: RefCell::default(),
+            exports: RefCell::default(),
             changed: Cell::new(false),
             settling: Cell::new(false),
             settled: Cell::new(None),
@@ -436,6 +480,17 @@ impl Page {
 
     /// Only the outbox and the clock below call this, so the application is never in the middle of something.
     pub fn tell(&self, event: Event) {
+        // A cancellation or failure can overtake the announcement or the request for a destination.
+        if let Event::Download {
+            id,
+            state: DownloadState::Preparing | DownloadState::Named { .. } | DownloadState::Saving { .. },
+            ..
+        } = &event
+        {
+            if !self.pending_downloads().contains(id) {
+                return;
+            }
+        }
         if !self.closed() {
             (self.ivars().events)(event);
         }
@@ -465,8 +520,59 @@ impl Page {
             this.view.setHidden(!this.shown.get());
         }
         if let Some(url) = held {
-            self.go(&url);
+            self.start(&url);
         }
+    }
+
+    /// Goes back to the place of a page that was asleep, or opens the address when there is none.
+    fn start(&self, url: &Url) {
+        let this = self.ivars();
+        let place = this.place.take();
+        let Some(slept) = place.as_deref().and_then(|place| place.downcast_ref::<Slept>()) else {
+            return self.go(url);
+        };
+        this.worked.set(slept.worked);
+        this.returns.replace(Some(url.clone()));
+        this.aim.replace(Some(url.clone()));
+        // SAFETY: A public method of WKWebView, with an object that `interactionState` of another view gave.
+        let () = unsafe { msg_send![&*this.view, setInteractionState: &*slept.state] };
+        // SAFETY: A plain value of a view that is alive. A state that WebKit does not take loads nothing.
+        if !unsafe { this.view.isLoading() } {
+            this.returns.take();
+            self.go(url);
+        }
+    }
+
+    /// Nothing that a person did is in this page, as far as anyone can tell.
+    pub fn untouched(&self) -> bool {
+        self.ivars().view.untouched()
+    }
+
+    /// Ending the page now would cut something off.
+    pub fn occupied(&self) -> bool {
+        let this = self.ivars();
+        // SAFETY: Plain values of a view that is alive.
+        let (loading, whole_screen) = unsafe {
+            (
+                this.view.isLoading(),
+                this.view.fullscreenState() != WKFullscreenState::NotInFullscreen,
+            )
+        };
+        this.opened_by_page
+            || loading
+            || whole_screen
+            || this.held.borrow().is_some()
+            || this.missed.get()
+            || this.leave.get() != Leave::Idle
+            || !this.questions.borrow().is_empty()
+            || !this.starting.borrow().is_empty()
+            || !this.downloads.borrow().is_empty()
+            || this.exports.borrow().values().any(|made| made.wanted)
+            || this.panel.borrow().load().is_some()
+            || this
+                .view
+                .window()
+                .is_some_and(|window| window.attachedSheet().is_some())
     }
 
     pub fn load(&self, url: &Url) {
@@ -476,8 +582,9 @@ impl Page {
         }
         this.upgrades.set(0);
         this.missed.set(false);
+        this.returns.take();
         if this.ready.get() {
-            self.go(url);
+            self.start(url);
         } else {
             this.held.replace(Some(url.clone()));
             self.touch();
@@ -557,6 +664,11 @@ impl Page {
         this.missed.set(false);
         this.upgrades.set(0);
         this.aim.take();
+        this.returns.take();
+        this.document.set(this.document.get() + 1);
+        let hands = this.view.ivars();
+        // WebKit tells of the document a moment after the person can already write in it.
+        hands.touched.set(this.carried.take() | hands.since.take());
         self.drop_questions();
         self.touch();
     }

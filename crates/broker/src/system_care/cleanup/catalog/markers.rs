@@ -15,7 +15,7 @@ pub(super) enum Marker {
 /// Look at one marker. Only those of a `browser` can count as left behind.
 pub(super) fn read(path: &Path, browser: bool) -> Result<Marker, &'static str> {
     match fs::symlink_metadata(path) {
-        Ok(_) if browser && left_behind(path) => Ok(Marker::Left),
+        Ok(_) if browser && left_behind(path)? => Ok(Marker::Left),
         Ok(_) => Ok(Marker::Held),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Marker::Free),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => Err("Not allowed"),
@@ -24,46 +24,47 @@ pub(super) fn read(path: &Path, browser: bool) -> Result<Marker, &'static str> {
 }
 
 #[cfg(unix)]
-fn left_behind(path: &Path) -> bool {
+fn left_behind(path: &Path) -> Result<bool, &'static str> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
-        return false;
+        return Ok(false);
     };
     // Another computer can use a profile on a shared drive, and its processes are not listed here.
     if !super::super::super::insight::local_mount(dir) {
-        return false;
+        return Ok(false);
     }
-    match name {
-        ".parentlock" | "parent.lock" => unlocked(path),
-        "lock" => firefox_process(path).is_some_and(gone) && unlocked(&dir.join(".parentlock")),
+    Ok(match name {
+        ".parentlock" | "parent.lock" => unlocked(path)?,
+        "lock" => firefox_process(path).is_some_and(gone) && unlocked(&dir.join(".parentlock"))?,
         "SingletonLock" => chromium_process(path).is_some_and(gone),
         // These two say nothing about the process, so they follow the lock that was made with them.
         "SingletonSocket" | "SingletonCookie" => {
             own_link(path).is_some() && chromium_process(&dir.join("SingletonLock")).is_some_and(gone)
         }
         _ => false,
-    }
+    })
 }
 
 /// Ask whether another process holds the lock of Firefox. The question neither takes nor changes it.
 #[cfg(unix)]
-fn unlocked(path: &Path) -> bool {
-    use std::os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    };
-    let Ok(file) = fs::File::options()
+fn unlocked(path: &Path) -> Result<bool, &'static str> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && super::ordinary(&m)) {
+        return Ok(false);
+    }
+    let file = match fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-    else {
-        return false;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err("Not allowed"),
+        Err(_) => return Ok(false),
     };
-    // SAFETY: geteuid has no arguments or preconditions.
     if !file
         .metadata()
-        .is_ok_and(|m| m.is_file() && m.uid() == unsafe { libc::geteuid() })
+        .is_ok_and(|m| m.is_file() && super::super::move_file::owned_single(&file, &m))
     {
-        return false;
+        return Ok(false);
     }
     // SAFETY: flock is a C structure of integers. Zero means the whole file from its start.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
@@ -72,7 +73,7 @@ fn unlocked(path: &Path) -> bool {
     // SAFETY: the file stays open and the structure is writable during the call.
     let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) };
     let free: libc::c_short = libc::F_UNLCK as _;
-    asked != -1 && lock.l_type == free
+    Ok(asked != -1 && lock.l_type == free)
 }
 
 /// The target of a link that this account made.
@@ -81,7 +82,7 @@ fn own_link(path: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(path).ok()?;
     // SAFETY: geteuid has no arguments or preconditions.
-    (meta.is_symlink() && meta.uid() == unsafe { libc::geteuid() })
+    (meta.is_symlink() && meta.nlink() == 1 && meta.uid() == unsafe { libc::geteuid() })
         .then(|| fs::read_link(path).ok())
         .flatten()?
         .into_os_string()
@@ -129,36 +130,39 @@ fn this_host() -> Option<String> {
     name.to_str().ok().map(str::to_owned)
 }
 
-/// Whether the process of this account that made a marker has ended. A process of another account
-/// under the same number is a different one. That is also the usual case for a Flatpak, which counts
-/// its processes by itself and starts at low numbers.
+/// Refusal to inspect a PID is not evidence of exit, even on a system with PID namespaces.
 #[cfg(unix)]
 fn gone(process: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process is there.
     let asked = unsafe { libc::kill(process, 0) };
-    asked != 0
-        && matches!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH | libc::EPERM)
-        )
+    asked != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Firefox opens its file without sharing, and Chromium opens its file for writing. Neither allows
 /// a reader that shares only with other readers.
 #[cfg(windows)]
-fn left_behind(path: &Path) -> bool {
+fn left_behind(path: &Path) -> Result<bool, &'static str> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
-    matches!(
+    if !matches!(
         path.file_name().and_then(|n| n.to_str()),
         Some("parent.lock" | "lockfile")
-    ) && fs::File::options()
+    ) || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && super::ordinary(&m))
+    {
+        return Ok(false);
+    }
+    match fs::File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .and_then(|file| file.metadata())
-        .is_ok_and(|meta| meta.is_file() && super::ordinary(&meta))
+    {
+        Ok(file) => Ok(file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && super::ordinary(&m) && super::super::move_file::owned_single(&file, &m))),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Err("Not allowed"),
+        Err(_) => Ok(false),
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -199,15 +203,19 @@ mod tests {
         ] {
             assert_eq!(sign(&unclear), Ok(Marker::Held), "{unclear}");
         }
-        // The system usually owns the first process. In a container our account may own it.
-        // SAFETY: signal zero checks permission without sending a signal.
-        let expected = if unsafe { libc::kill(1, 0) } == 0 {
-            Marker::Held
-        } else {
-            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
-            Marker::Left
-        };
-        assert_eq!(sign("127.0.0.1:+1"), Ok(expected));
+        // Even if permission to query the first process is denied, it is not known to be gone.
+        assert_eq!(sign("127.0.0.1:+1"), Ok(Marker::Held));
+        let alias = dir.join("alias");
+        fs::hard_link(&file, &alias).unwrap();
+        assert_eq!(read(&file, true), Ok(Marker::Held));
+        fs::remove_file(alias).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&file).is_err() {
+            assert_eq!(read(&file, true), Err("Not allowed"));
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read(&file, true), Ok(Marker::Left));
         // A link in the place of the file, a folder and another name prove nothing.
         fs::rename(&file, dir.join("LOCK")).unwrap();
         assert_eq!(read(&dir.join("LOCK"), true), Ok(Marker::Held));

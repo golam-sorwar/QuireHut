@@ -3,93 +3,33 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { draw } from '@/lib/bridge';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Values } from '@/lib/tools';
-import { papers } from '@/lib/papers';
+import { photoPlaces, position, sheetLayout, type Placement } from '@/lib/contactSheet';
 import AppIcon from './AppIcon.vue';
 
-type Placement = { zoom: number; x: number; y: number };
 const props = defineProps<{ files: OpenedFile[]; values: Values }>();
 const emit = defineEmits<{ 'update:placements': [Record<string, Placement>] }>();
 
-const SHAPES: Record<string, [number, number]> = { ...papers, '4:5': [480, 600], '9:16': [540, 960], '16:9': [960, 540] };
-const PRESETS: Record<string, [number, number]> = {
-  grid: [0, 0],
-  '2-side': [2, 1],
-  '2-stack': [1, 2],
-  '3-row': [3, 1],
-  '3-stack': [1, 3],
-  '4-grid': [2, 2],
-  '5-grid': [3, 2],
-  '6-grid': [3, 2],
-  '7-grid': [4, 2],
-  '8-grid': [4, 2],
-  '9-grid': [3, 3],
-};
-
-const shape = computed<[number, number]>(() => {
-  const name = String(props.values.paper ?? 'a4');
-  const [aw, ah] = SHAPES[name] ?? papers.a4 ?? [595.28, 841.89];
-  const land = props.values.landscape === 'landscape';
-  return land && aw !== ah ? [ah, aw] : [aw, ah];
-});
-const grid = computed<[number, number]>(() => {
-  const key = String(props.values.arrangement ?? 'grid');
-  if (key === 'grid') return [Math.max(1, Number(props.values.columns ?? 3)), Math.max(1, Number(props.values.rows ?? 4))];
-  return PRESETS[key] ?? [3, 4];
-});
-const gap = computed(() => Math.max(0, Number(props.values.gap ?? 12)));
+const layout = computed(() => sheetLayout(props.values));
+const sheet = ref<HTMLElement>();
+const page = ref(0);
+const pages = computed(() => (layout.value.count ? Math.ceil(props.files.length / layout.value.count) : 0));
+const first = computed(() => page.value * layout.value.count);
+watch(pages, (n) => (page.value = Math.max(0, Math.min(n - 1, page.value))));
 const radius = computed(() => Math.max(0, Number(props.values.radius ?? 0)));
 const bg = computed(() => String(props.values.background ?? '#ffffff'));
 
-type PlaceMap = Record<string, Placement>;
-function readPlacements(): PlaceMap {
-  try {
-    const raw = JSON.parse(String(props.values.placements || '{}'));
-    if (Array.isArray(raw)) {
-      const out: PlaceMap = {};
-      raw.forEach((p, i) => {
-        const h = props.files[i]?.handle;
-        if (h) out[h] = { zoom: Number(p?.zoom) || 1, x: Number(p?.x) || 0, y: Number(p?.y) || 0 };
-      });
-      return out;
-    }
-    if (raw && typeof raw === 'object') {
-      const out: PlaceMap = {};
-      for (const [k, p] of Object.entries(raw as Record<string, any>))
-        out[k] = { zoom: Number((p as any)?.zoom) || 1, x: Number((p as any)?.x) || 0, y: Number((p as any)?.y) || 0 };
-      return out;
-    }
-  } catch {}
-  return {};
-}
-const places = ref<PlaceMap>(readPlacements());
-watch(
-  () => props.values.placements,
-  () => {
-    places.value = readPlacements();
-  },
-);
-
+const places = computed(() => photoPlaces(props.values, props.files));
 function place(i: number): Placement {
   const h = props.files[i]?.handle;
-  return (h ? places.value[h] : undefined) ?? { zoom: 1, x: 0, y: 0 };
+  return (h ? places.value[h] : undefined) ?? position(null);
 }
 function setPlace(i: number, next: Placement) {
   const h = props.files[i]?.handle;
-  if (!h) return;
-  const map = {
-    ...readPlacements(),
-    ...places.value,
-    [h]: {
-      zoom: Math.min(8, Math.max(0.5, next.zoom)),
-      x: Math.min(1, Math.max(-1, next.x)),
-      y: Math.min(1, Math.max(-1, next.y)),
-    },
-  };
-  places.value = map;
-  emit('update:placements', map);
+  if (h) emit('update:placements', { ...places.value, [h]: position(next) });
 }
 
 const selected = ref(0);
+watch([first, () => layout.value.count], ([i]) => (selected.value = i));
 watch(
   () => props.files.length,
   (n) => {
@@ -97,7 +37,7 @@ watch(
   },
 );
 
-const thumbs = ref<Record<string, string>>({});
+const thumbs = ref<Record<string, { url: string; aspect: number }>>({});
 const loading = new Set<string>();
 async function load(handle: string) {
   if (thumbs.value[handle] || loading.has(handle)) return;
@@ -108,41 +48,36 @@ async function load(handle: string) {
     c.width = p.width;
     c.height = p.height;
     c.getContext('2d')?.putImageData(new ImageData(p.data, p.width, p.height), 0, 0);
-    thumbs.value = { ...thumbs.value, [handle]: c.toDataURL('image/jpeg', 0.82) };
+    thumbs.value = { ...thumbs.value, [handle]: { url: c.toDataURL('image/png'), aspect: p.width / p.height } };
   } catch {
     /* keep empty */
   } finally {
     loading.delete(handle);
   }
 }
+const cells = computed(() => {
+  const { count, cell } = layout.value;
+  return Array.from({ length: Math.min(count, Math.max(0, props.files.length - first.value)) }, (_, i) => ({
+    i: i + first.value,
+    ...cell(i),
+  }));
+});
 watch(
-  () => props.files.map((f) => f.handle).join('|'),
-  () => {
-    for (const f of props.files) void load(f.handle);
+  () => cells.value.map(({ i }) => props.files[i]!.handle),
+  (handles) => {
+    for (const id of handles) void load(id);
   },
   { immediate: true },
 );
 
-const box = computed(() => {
-  const [w, h] = shape.value;
-  const maxW = 520;
-  const scale = maxW / w;
-  return { w, h, scale, W: w * scale, H: h * scale };
-});
-const cells = computed(() => {
-  const [c, r] = grid.value;
-  const [w, h] = shape.value;
-  const g = gap.value;
-  const cw = Math.max(10, (w - g * (c + 1)) / c);
-  const ch = Math.max(10, (h - g * (r + 1)) / r);
-  const out: { i: number; x: number; y: number; w: number; h: number }[] = [];
-  for (let i = 0; i < c * r; i++) {
-    const col = i % c;
-    const row = Math.floor(i / c);
-    out.push({ i, x: g + col * (cw + g), y: g + row * (ch + g), w: cw, h: ch });
-  }
-  return out;
-});
+function slack(i: number) {
+  const { w, h } = layout.value.cell(0);
+  const ratio = thumbs.value[props.files[i]!.handle]?.aspect ?? w / h;
+  const scale = place(i).zoom;
+  const x = Math.abs(1 - Math.min(1, (h * ratio) / w) * scale) / 2;
+  const y = Math.abs(1 - Math.min(1, w / ratio / h) * scale) / 2;
+  return { x, y };
+}
 
 const dragging = ref<{ i: number; x: number; y: number; px: number; py: number } | null>(null);
 function down(e: PointerEvent, i: number) {
@@ -155,15 +90,12 @@ function down(e: PointerEvent, i: number) {
 function move(e: PointerEvent) {
   const d = dragging.value;
   if (!d) return;
-  const s = box.value.scale;
-  const cell = cells.value[d.i];
-  if (!cell) return;
-  const dx = (e.clientX - d.x) / s;
-  const dy = (e.clientY - d.y) / s;
-  // move image: dragging right should reveal left side => decrease x? natural: drag moves image
-  const slack = Math.max(cell.w, cell.h) / 2;
-  const nx = d.px + dx / Math.max(1, slack / 2);
-  const ny = d.py - dy / Math.max(1, slack / 2);
+  if (!sheet.value || !props.files[d.i]) return;
+  const cell = layout.value.cell(0);
+  const s = sheet.value.clientWidth / layout.value.width;
+  const { x, y } = slack(d.i);
+  const nx = x ? d.px + (e.clientX - d.x) / (s * cell.w * x) : d.px;
+  const ny = y ? d.py - (e.clientY - d.y) / (s * cell.h * y) : d.py;
   setPlace(d.i, { ...place(d.i), x: nx, y: ny });
 }
 function up() {
@@ -177,6 +109,19 @@ function wheel(e: WheelEvent, i: number) {
   const factor = e.deltaY < 0 ? 1.08 : 0.92;
   setPlace(i, { ...p, zoom: p.zoom * factor });
 }
+function adjust(e: KeyboardEvent, i: number) {
+  const next = place(i);
+  const p = { ...next };
+  if (e.key === 'ArrowRight') p.x += 0.1;
+  else if (e.key === 'ArrowLeft') p.x -= 0.1;
+  else if (e.key === 'ArrowUp') p.y += 0.1;
+  else if (e.key === 'ArrowDown') p.y -= 0.1;
+  else if (e.key === '+' || e.key === '=') p.zoom *= 1.08;
+  else if (e.key === '-') p.zoom *= 0.92;
+  else return;
+  e.preventDefault();
+  setPlace(i, p);
+}
 function reset(i: number) {
   setPlace(i, { zoom: 1, x: 0, y: 0 });
 }
@@ -187,9 +132,9 @@ onBeforeUnmount(() => {
 
 function styleFor(i: number) {
   const p = place(i);
-  // Pan in percent of the element. When zoom==1 and x==0 y==0 => centered.
-  const tx = p.x * 25;
-  const ty = -p.y * 25;
+  const { x, y } = slack(i);
+  const tx = p.x * x * 100;
+  const ty = -p.y * y * 100;
   return {
     transform: `translate(${tx}%, ${ty}%) scale(${p.zoom})`,
     transformOrigin: 'center center',
@@ -199,13 +144,21 @@ function styleFor(i: number) {
 
 <template>
   <section v-if="files.length" class="sheet-preview" aria-label="Contact sheet preview">
+    <p v-if="!layout.count" class="hint">Use at least two places and leave room for each photo.</p>
+    <div v-if="pages > 1" class="row">
+      <button type="button" class="btn quiet" :disabled="page === 0" @click="page--">Previous sheet</button>
+      <span>{{ page + 1 }} / {{ pages }}</span>
+      <button type="button" class="btn quiet" :disabled="page + 1 >= pages" @click="page++">Next sheet</button>
+    </div>
     <div class="head">
-      <p class="muted">Drag a photo to move it. Use the mouse wheel to zoom.</p>
+      <p class="muted">Drag or use the arrow keys to move a photo. Zoom with the wheel or + and −.</p>
       <button v-if="files[selected]" type="button" class="btn quiet small" @click="reset(selected)">Reset photo</button>
     </div>
     <div
+      v-if="layout.count"
+      ref="sheet"
       class="sheet"
-      :style="{ width: box.W + 'px', height: box.H + 'px', background: bg }"
+      :style="{ width: 'min(100%, 520px)', aspectRatio: layout.width + '/' + layout.height, background: bg }"
       @pointermove="move"
       @pointerup="up"
       @pointerleave="up"
@@ -216,19 +169,28 @@ function styleFor(i: number) {
         class="cell"
         :class="{ picked: selected === cell.i, empty: cell.i >= files.length }"
         :style="{
-          left: cell.x * box.scale + 'px',
-          top: cell.y * box.scale + 'px',
-          width: cell.w * box.scale + 'px',
-          height: cell.h * box.scale + 'px',
-          borderRadius: Math.min(radius, cell.w / 2, cell.h / 2) * box.scale + 'px',
+          left: (cell.x / layout.width) * 100 + '%',
+          top: (cell.y / layout.height) * 100 + '%',
+          width: (cell.w / layout.width) * 100 + '%',
+          height: (cell.h / layout.height) * 100 + '%',
+          borderRadius:
+            (Math.min(radius, cell.w / 2, cell.h / 2) / cell.w) * 100 +
+            '% / ' +
+            (Math.min(radius, cell.w / 2, cell.h / 2) / cell.h) * 100 +
+            '%',
         }"
+        tabindex="0"
+        role="group"
+        :aria-label="files[cell.i]!.name"
+        @focus="selected = cell.i"
+        @keydown="adjust($event, cell.i)"
         @pointerdown="down($event, cell.i)"
         @wheel.prevent="wheel($event, cell.i)"
       >
         <template v-if="files[cell.i]">
           <img
             v-if="thumbs[files[cell.i]!.handle]"
-            :src="thumbs[files[cell.i]!.handle]!"
+            :src="thumbs[files[cell.i]!.handle]!.url"
             :alt="files[cell.i]!.name"
             class="photo"
             :style="styleFor(cell.i)"
@@ -277,7 +239,7 @@ function styleFor(i: number) {
 .cell {
   position: absolute;
   overflow: hidden;
-  background: color-mix(in srgb, var(--sunken) 70%, transparent);
+  background: transparent;
   border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   cursor: grab;
   display: grid;
@@ -297,7 +259,7 @@ function styleFor(i: number) {
 .photo {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   pointer-events: none;
 }

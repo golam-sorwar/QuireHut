@@ -27,20 +27,42 @@ use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{ipc, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 type App<'a> = State<'a, Arc<Broker>>;
-/// Files handed over by the system before the interface was listening; `None` once it is.
-struct Waiting(Mutex<Option<Vec<PathBuf>>>);
+/// Files handed over before the interface was listening; `None` once it is.
+struct Waiting(Mutex<Option<Pending>>);
+#[derive(Default)]
+struct Pending {
+    files: Vec<PathBuf>,
+    downloads: Vec<(PathBuf, ff_broker::Identity)>,
+}
 #[derive(Default)]
 struct Leaving(AtomicBool);
 #[derive(Default)]
 struct CheckingWindow(AtomicBool);
 
 impl Waiting {
-    fn take(&self) -> Vec<PathBuf> {
+    fn take(&self) -> Pending {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
             .unwrap_or_default()
+    }
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.downloads.is_empty()
+    }
+
+    fn open<R: tauri::Runtime>(self, broker: &Broker, app: &tauri::AppHandle<R>) {
+        if !self.files.is_empty() {
+            broker.opened(self.files);
+        }
+        for (path, saved) in self.downloads {
+            if broker.open_download(path, saved).is_err() {
+                browser_process::unverified(app);
+            }
+        }
     }
 }
 
@@ -151,8 +173,8 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
     if !start_quiet::at_login(window.app_handle(), files.is_empty()) {
         let _ = window.show();
     }
-    let b = app.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || b.opened(files))
+    let broker = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || files.open(&broker, window.app_handle()))
         .await
         .map_err(|_| FfError::WorkerCrashed)
 }
@@ -230,18 +252,20 @@ fn stays_here(to: &tauri::Url) -> bool {
     }
 }
 
-fn hand_over<R: tauri::Runtime>(app: &tauri::AppHandle<R>, files: Vec<PathBuf>) {
-    if files.is_empty() {
-        return;
-    }
+fn hand_over<R: tauri::Runtime>(app: &tauri::AppHandle<R>, add: impl FnOnce(&mut Pending)) {
     let waiting = app.state::<Waiting>();
     if let Some(list) = waiting.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        list.extend(files);
+        add(list);
         return;
     }
-    // Only ready can drain the queue, and it already holds the broker.
-    let b = app.state::<Arc<Broker>>().inner().clone();
-    tauri::async_runtime::spawn_blocking(move || b.opened(files));
+    let mut files = Pending::default();
+    add(&mut files);
+    if !files.is_empty() {
+        // Only ready can drain the queue, and it already holds the broker.
+        let broker = app.state::<Arc<Broker>>().inner().clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || files.open(&broker, &app));
+    }
 }
 fn local_file(url: tauri::Url) -> Option<PathBuf> {
     if url.scheme() != "file" || url.has_host() {
@@ -273,7 +297,10 @@ fn arguments(list: impl Iterator<Item = impl AsRef<std::ffi::OsStr>>, folder: Pa
 // Finder and a second launch can both send files before setup runs.
 fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathBuf>) -> tauri::Builder<R> {
     builder
-        .manage(Waiting(Mutex::new(Some(files))))
+        .manage(Waiting(Mutex::new(Some(Pending {
+            files,
+            ..Pending::default()
+        }))))
         .manage(Leaving::default())
         .manage(CheckingWindow::default())
         .manage(quick::Answers::default())
@@ -308,7 +335,8 @@ fn main() {
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             tray::show(app);
-            hand_over(app, arguments(args.into_iter(), folder.into()));
+            let files = arguments(args.into_iter(), folder.into());
+            hand_over(app, |pending| pending.files.extend(files));
         }))
         .menu(updates::menu)
         .on_menu_event(updates::menu_event)
@@ -428,7 +456,9 @@ fn main() {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {
             tray::show(app);
-            hand_over(app, urls.into_iter().filter_map(local_file).collect())
+            hand_over(app, |pending| {
+                pending.files.extend(urls.into_iter().filter_map(local_file))
+            })
         }
         // Menu, Dock and keyboard Quit must ask just like the window. An approved
         // exit or updater restart has an explicit code and must not ask twice.
@@ -1006,11 +1036,21 @@ mod tests {
         let app = initial_state(mock_builder(), files[..1].to_vec())
             .build(mock_context(noop_assets()))
             .unwrap();
-        hand_over(app.handle(), files[1..3].to_vec());
-        hand_over(app.handle(), vec!["Third.png".into()]);
+        hand_over(app.handle(), |pending| pending.files.extend_from_slice(&files[1..3]));
+        hand_over(app.handle(), |pending| pending.files.push("Third.png".into()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download.pdf");
+        std::fs::write(&path, "download").unwrap();
+        let saved = ff_broker::Identity::of(&path).unwrap();
+        hand_over(app.handle(), |pending| {
+            pending.downloads.push((path.clone(), saved.clone()))
+        });
+        std::fs::write(&path, "changed").unwrap();
 
         let waiting = app.state::<Waiting>();
-        assert_eq!(waiting.take(), files);
+        let pending = waiting.take();
+        assert_eq!(pending.files, files);
+        assert_eq!(pending.downloads, [(path, saved)]);
         assert!(waiting.take().is_empty());
     }
 

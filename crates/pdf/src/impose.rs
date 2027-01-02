@@ -193,15 +193,17 @@ pub fn n_up(doc: &mut Doc, cols: u32, rows: u32, w: f64, h: f64, style: &NUpStyl
             return Err(FfError::invalid("choose 2 or more pages per sheet"));
         }
         let (cw, ch) = (
-            (w - gap * (cols + 1) as f64) / cols as f64,
-            (h - gap * (rows + 1) as f64) / rows as f64,
+            (w - gap * (f64::from(cols) + 1.)) / f64::from(cols),
+            (h - gap * (f64::from(rows) + 1.)) / f64::from(rows),
         );
         if cw < 5.0 || ch < 5.0 || gap < 0.0 {
             return Err(FfError::invalid(
                 "so many columns, rows and gaps leave less than 2 mm for each page; use fewer or a larger sheet",
             ));
         }
-        let per = (cols * rows) as usize;
+        let per = cols
+            .checked_mul(rows)
+            .ok_or_else(|| FfError::invalid("too many places on one sheet"))? as usize;
         let sheets = f
             .chunks(per)
             .enumerate()

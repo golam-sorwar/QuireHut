@@ -9,7 +9,7 @@ import BesideFiles from '@/components/BesideFiles.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
 import SubtitleEditor from '@/components/SubtitleEditor.vue';
-import { type CaptionCue, normalizeCues, toSrt } from '@/lib/subtitles';
+import { type CaptionCue, normalizeCues, overlaps, toSrt } from '@/lib/subtitles';
 import FileList from '@/components/FileList.vue';
 import MergePages from '@/components/MergePages.vue';
 import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
@@ -226,7 +226,23 @@ const current = computed(() => usable.value[index.value]);
 const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.value)?.items[index.value]?.outputs[0] : undefined));
 /** Pictures and subtitles taken from a video are looked at like pages, not played. */
 const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name ?? ''));
+const captionStyle = computed(() => {
+  const style = values.value.captionStyle;
+  return style === 'box' || style === 'soft' || style === 'outline' ? style : 'plain';
+});
+const captionSize = computed(() => {
+  const size = values.value.captionSize;
+  return size === 'small' || size === 'large' ? size : 'medium';
+});
 const captionCues = ref<CaptionCue[]>([]);
+const captionsDirty = ref(false);
+const captionProblem = computed(() => {
+  if (props.tool.id !== 'video-subtitles' || !captionCues.value.length) return '';
+  if (values.value.do === 'shift') return 'Save and clear the edited lines before moving a track in the video.';
+  if (captionCues.value.some((c) => c.text.split(/\r?\n/).some((line) => !line.trim())))
+    return 'Fill in or remove empty subtitle lines.';
+  return overlaps(captionCues.value) ? 'Move or shorten overlapping subtitles.' : '';
+});
 const captionDuration = computed(() => {
   const info = current.value?.info;
   return info?.type === 'media' ? info.details.duration : 0;
@@ -235,6 +251,7 @@ watch(
   captionCues,
   (cues) => {
     if (props.tool.id !== 'video-subtitles') return;
+    captionsDirty.value = cues.length > 0;
     values.value = { ...values.value, captionText: cues.length ? toSrt(normalizeCues(cues)) : '' };
   },
   { deep: true },
@@ -300,20 +317,22 @@ const second = computed(() => {
   const x = tool.value.extra;
   return x && (!x.when || x.when(values.value)) ? x : undefined;
 });
-const need = computed(() =>
-  tool.value.blank
-    ? ''
-    : usable.value.length < (tool.value.min ?? 1)
-      ? tool.value.min
-        ? `Add at least ${tool.value.min} files`
-        : 'Add a file to begin'
-      : second.value && !extra.value
-        ? `Choose the ${second.value.label.toLowerCase()}`
-        : merging.value && mergePageCount.value === 0
-          ? 'Keep at least one page to merge'
-          : rebuilding.value && !seen.value
-            ? 'Looking at what would be lost…'
-            : '',
+const need = computed(
+  () =>
+    captionProblem.value ||
+    (tool.value.blank
+      ? ''
+      : usable.value.length < (tool.value.min ?? 1)
+        ? tool.value.min
+          ? `Add at least ${tool.value.min} files`
+          : 'Add a file to begin'
+        : second.value && !extra.value
+          ? `Choose the ${second.value.label.toLowerCase()}`
+          : merging.value && mergePageCount.value === 0
+            ? 'Keep at least one page to merge'
+            : rebuilding.value && !seen.value
+              ? 'Looking at what would be lost…'
+              : ''),
 );
 /** Requests typed in words show what they were taken to mean. */
 const steps = computed(() =>
@@ -559,7 +578,7 @@ if (props.dock) {
     { deep: 2 },
   );
 } else {
-  unsaved.set(props.id, () => drafts.value);
+  unsaved.set(props.id, () => drafts.value || captionsDirty.value);
   running.set(props.id, busy);
 }
 watch([files, mergeSelections], () => {
@@ -577,7 +596,8 @@ onUnmounted(() => {
     <div
       class="work"
       :class="{
-        'scroll with-media': (media && current) || weighing || expandedMergeFiles.length > 0,
+        'scroll with-media':
+          (media && current) || weighing || expandedMergeFiles.length > 0 || (tool.id === 'contact-sheet' && usable.length > 0),
         tall: weighing,
       }"
     >
@@ -695,6 +715,7 @@ onUnmounted(() => {
             :key="current.handle"
             :file="current"
             :output="taken ? undefined : clipResult"
+            :saving="saving"
             :video="tool.group === 'Video Tools'"
             :locked="!!job || starting"
             :batch="usable.length > 1"
@@ -705,9 +726,11 @@ onUnmounted(() => {
           <SubtitleEditor
             v-if="tool.id === 'video-subtitles'"
             v-model:cues="captionCues"
-            :line-style="(values.captionStyle as any) || 'plain'"
-            :line-place="(values.captionPlace as any) || 'bottom'"
-            :line-size="(values.captionSize as any) || 'medium'"
+            :handles="files.map((file) => file.handle)"
+            @saved="captionsDirty = false"
+            :line-style="captionStyle"
+            :line-place="values.captionPlace === 'top' ? 'top' : 'bottom'"
+            :line-size="captionSize"
             :name="current.name"
             :disabled="!!job || starting"
             :duration="captionDuration"

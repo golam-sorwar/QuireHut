@@ -1,9 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
 import type { CareFolder } from '@/bindings/CareFolder';
 import type { CareHiddenPlace } from '@/bindings/CareHiddenPlace';
+import type { CareItem } from '@/bindings/CareItem';
+import { useCareRun } from '@/lib/system-care/careRun';
 import type { SystemCareContext, SystemCareSnapshot } from '@/lib/system-care/contract';
-import type { CareGroup } from '@/lib/system-care/sharedPlan';
+import { reviewAccess } from '@/lib/system-care/review';
+import { shareCarePlan, type CareGroup } from '@/lib/system-care/sharedPlan';
 import { asRow } from '@/lib/system-care/storage/drive';
 import { describe, hiddenAmount, hiddenHeadline, places, towardHiddenGoal } from '@/lib/system-care/storage/hidden';
 import { settings } from '@/lib/store';
@@ -70,11 +74,13 @@ function editor(kind = 'codeCache', name = 'VS Code') {
     picked: 0,
     ids: ['a', 'b'],
     safety: 'Rebuilds itself',
+    reviewGroup: 'cache',
+    area: kind + '|App caches',
   };
   return { row, group };
 }
 
-it('matches only separately verified compiled scripts, down to the source, count and logical bytes', () => {
+it('matches compiled scripts by broker area, count and logical bytes, never by display name', () => {
   for (const [kind, name] of [
     ['codeCache', 'VS Code'],
     ['codiumCache', 'VSCodium'],
@@ -85,16 +91,21 @@ it('matches only separately verified compiled scripts, down to the source, count
     expect(describe(row, [group], 'linux')).toMatchObject({
       answer: 'safe',
       action: 'review',
-      group: group.key,
-      button: 'Add to Clean up',
+      review: { ids: group.ids, bytes: group.bytes },
+      button: 'Review caches',
     });
-    expect(describe(row, [{ ...group, selected: true, picked: 2 }], 'windows').button).toBe('Review selection');
+    expect(describe(row, [{ ...group, selected: true, picked: 2 }], 'windows').button).toBe('Review caches');
+    expect(describe({ ...row, name: 'Local label' }, [{ ...group, name: 'Renamed' }], 'macos').action).toBe('review');
     expect(group.selected).toBe(false);
     const mismatches: Partial<CareGroup>[] = [
+      { area: undefined },
+      { area: 'cache|App caches' },
+      { area: kind + '|Local cache' },
+      { reviewGroup: undefined },
+      { reviewGroup: 'other' },
       { kind: 'leftovers' },
       { safety: 'Protected' },
       { safety: 'Rebuilds at a cost' },
-      { name: 'Other editor' },
       { bytes: row.allocated },
       { count: 1 },
       { ids: [] },
@@ -103,16 +114,10 @@ it('matches only separately verified compiled scripts, down to the source, count
       { key: '' },
     ];
     for (const groups of [[], [group, group], ...mismatches.map((change) => [{ ...group, ...change }])]) {
-      expect(describe(row, groups, 'macos')).toMatchObject({ answer: 'app', action: 'apps', group: undefined });
+      expect(describe(row, groups, 'macos')).toMatchObject({ answer: 'app', action: 'apps', review: undefined });
     }
-    for (const change of [
-      { files: 0 },
-      { allocated: 0 },
-      { allocated: Infinity },
-      { category: 'Phone backups' },
-      { name: 'Something else' },
-    ]) {
-      expect(describe({ ...row, ...change }, [group], 'macos').group).toBeUndefined();
+    for (const change of [{ files: 0 }, { allocated: 0 }, { allocated: Infinity }, { category: 'Phone backups' }]) {
+      expect(describe({ ...row, ...change }, [group], 'macos').review).toBeUndefined();
     }
   }
 });
@@ -187,7 +192,7 @@ it('answers all three questions for every measured family and keeps broad measur
       const row = describe({ ...place(kind), name: group.name, logical: group.bytes, files: group.count }, [group], platform);
       expect(row.answer, kind).toBe(answer);
       expect(row.action, kind).not.toBe('review');
-      expect(row.group, kind).toBeUndefined();
+      expect(row.review, kind).toBeUndefined();
       for (const field of [row.what, row.effect, row.returns, row.icon, row.button]) expect(field.trim(), kind).not.toBe('');
     }
   }
@@ -265,7 +270,7 @@ it('ranks safe groups, in-app work and then larger or older choices, excluding p
   expect(group.selected).toBe(false);
 });
 
-function page(drive: CareFolder, initial = '', platform = 'macos', loading = false) {
+function pageProps(drive: CareFolder, initial = '', platform = 'macos', loading = false) {
   const context: SystemCareContext = {
     tabId: 'hidden',
     visible: true,
@@ -275,8 +280,132 @@ function page(drive: CareFolder, initial = '', platform = 'macos', loading = fal
     error: '',
     snapshot: { platform } as SystemCareSnapshot,
   };
-  return mount(HiddenSpace, { props: { drive, initial, context, loading, remaining: 0 } });
+  return { drive, initial, context, loading, remaining: 0 };
 }
+
+function page(...args: Parameters<typeof pageProps>) {
+  return mount(HiddenSpace, { props: pageProps(...args) });
+}
+
+it('opens only matching cache or package IDs, keeps earlier choices and counts eligible file sizes once', async () => {
+  const drive = reading([
+    { ...place('packages', 3e9, 'npm cache'), files: 5 },
+    place('packages', 2e9, 'pip cache'),
+    { ...place('cache', 1e9, 'Local cache'), files: 3 },
+  ]);
+  const props = pageProps(drive, '', 'linux');
+  function item(id: string, source: string, group: NonNullable<CareGroup['reviewGroup']>, area?: string): CareItem {
+    return {
+      id,
+      source,
+      name: id,
+      bytes: 1e8,
+      modified: 1,
+      keeper: null,
+      decision: {
+        eligible: true,
+        suggested: false,
+        group,
+        area,
+        destination: 'recovery',
+        reason: 'Checked',
+        reversible: true,
+        discardable: group !== 'other',
+        typed: group === 'packages',
+      },
+    };
+  }
+  const npm = item('a', 'Registry archives', 'packages', 'packages|npm cache');
+  const items = [
+    npm,
+    { ...npm, id: 'b' },
+    { ...npm, id: 'blocked', decision: { ...npm.decision!, eligible: false, reversible: false, discardable: false } },
+    { ...npm, id: 'missing', decision: undefined },
+    item('c', 'pip downloads', 'packages', 'packages|pip cache'),
+    item('d', 'Local previews', 'cache', 'cache|Local cache'),
+    item('mixed1', 'Mixed', 'packages', 'packages|npm cache'),
+    item('mixed2', 'Mixed', 'packages', 'packages|pip cache'),
+    item('unmapped1', 'npm downloads', 'packages', 'packages|npm cache'),
+    item('unmapped2', 'npm downloads', 'packages'),
+    item('outside', 'Other', 'other'),
+  ];
+  const browser = item('e', 'Web pages', 'browser', 'cache|Local cache');
+  const plan = { sources: [], limited: false, skipped: 0 };
+  const open = vi.fn();
+  let shared!: ReturnType<typeof shareCarePlan>;
+  const w = mount(
+    defineComponent({
+      setup() {
+        const run = useCareRun(() => props.context, vi.fn());
+        run.data.value = {
+          cleanup: { ...plan, plan: 'files', items },
+          privacy: { ...plan, plan: 'web', items: [browser, browser, item('unmapped', 'Chrome · Default', 'browser')] },
+        };
+        run.stage.value = 'results';
+        run.keys.value = ['a', 'outside'];
+        shared = shareCarePlan(run, open);
+        return () => h(HiddenSpace, props);
+      },
+    }),
+  );
+  expect(w.get('h2').text()).toContain('6 GB');
+  expect(w.get('.chosen strong').text()).toBe('500 MB');
+  expect(w.get('article header').text()).toContain('3 GB on disk');
+  expect(w.get('article p').text()).toContain('200 MB in files to review');
+  await w.get('[data-testid=sc-hidden-action]').trigger('click');
+  expect(shared.run.reviewScope.value).toEqual(['a', 'b']);
+  expect(shared.run.selection.value.map((row) => row.item.id)).toEqual(['a']);
+  expect(shared.run.keys.value).toEqual(['a', 'outside']);
+  await w.findAll('.place')[2]!.trigger('click');
+  await w.get('[data-testid=sc-hidden-action]').trigger('click');
+  expect(shared.run.reviewScope.value).toEqual(['d', 'e']);
+  expect(shared.run.selection.value).toHaveLength(0);
+  expect(shared.run.keys.value).toEqual(['a', 'outside']);
+  expect(shared.amount.value).toBe(2e8);
+  shared.toggle('cleanup-pip downloads');
+  expect(shared.amount.value).toBe(3e8);
+  expect(shared.run.amount.value).toBe(0);
+  shared.review(['blocked']);
+  shared.review(['a']);
+  shared.review(['a', 'b', 'c']);
+  shared.review(['mixed1', 'mixed2']);
+  shared.review(['unmapped1', 'unmapped2']);
+  shared.review(['unmapped']);
+  shared.review(['stale']);
+  shared.review([]);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(shared.run.reviewScope.value).toEqual(['d', 'e']);
+  shared.review();
+  expect(shared.run.reviewScope.value).toBeNull();
+  expect(shared.run.selection.value.map((row) => row.item.id)).toEqual(['a', 'c', 'outside']);
+  expect(call).not.toHaveBeenCalled();
+  w.unmount();
+});
+
+it('requires an exact browser area and a consistent file count even when the source label matches', () => {
+  const row = place('cache', 1e9, 'Chrome cache');
+  const group: CareGroup = {
+    ...editor().group,
+    name: 'Chrome · Default',
+    kind: 'privacy',
+    safety: 'Rebuilds at a cost',
+    reviewGroup: 'browser',
+    area: 'cache|Chrome cache',
+    bytes: 1e8,
+    count: 1,
+    ids: ['chrome'],
+  };
+  expect(describe(row, [group], 'windows').review).toEqual({ ids: group.ids, bytes: group.bytes });
+  for (const change of [
+    { reviewGroup: undefined },
+    { area: undefined },
+    { area: 'cache|Edge cache' },
+    { area: 'packages|Chrome cache' },
+    { bytes: row.logical + 1 },
+    { ids: ['a', 'b'], count: 2 },
+  ])
+    expect(describe(row, [{ ...group, ...change }], 'windows').review).toBeUndefined();
+});
 
 it('distinguishes package sources and keeps the unknown remainder outside the hidden totals', async () => {
   const w = page(reading([place('packages', 2e9, 'npm cache'), place('packages', 3e9, 'pip cache'), place('history', 1e9)]));
@@ -313,7 +442,9 @@ it('groups sub-500 MB places, filters by answer and shows a three-question panel
 });
 
 it('offers permissions only above 10% missing on a completed Mac check and opens Privacy without probing protected folders', async () => {
-  const w = page(reading([], 10e9), 'unknown');
+  const review = vi.fn();
+  const global = { provide: { [reviewAccess]: review } };
+  const w = mount(HiddenSpace, { props: pageProps(reading([], 10e9), 'unknown'), global });
   const action = () => w.get('[data-testid=sc-hidden-action]');
   expect(action().text()).not.toBe('Review permissions');
   const missing = reading([], 10e9 + 1);
@@ -324,13 +455,14 @@ it('offers permissions only above 10% missing on a completed Mac check and opens
   expect(action().text()).toBe('Review permissions');
   expect(w.text()).toContain('Protected app data');
   await action().trigger('click');
-  expect(w.emitted('navigate')).toEqual([['privacy', 'permissions']]);
+  expect(review).toHaveBeenCalledExactlyOnceWith('protected');
+  expect(w.emitted('navigate')).toBeUndefined();
   settings.careFolderChoice = false;
   await flushPromises();
   expect(action().text()).not.toBe('Review permissions');
   w.unmount();
   settings.careFolderChoice = true;
-  const linux = page(missing, 'unknown', 'linux');
+  const linux = mount(HiddenSpace, { props: pageProps(missing, 'unknown', 'linux'), global });
   expect(linux.get('[data-testid=sc-hidden-action]').text()).not.toBe('Review permissions');
   linux.unmount();
   expect(call).not.toHaveBeenCalled();

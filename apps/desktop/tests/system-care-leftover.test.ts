@@ -26,6 +26,16 @@ const entry: CareItem = {
   modified: 1000,
   keeper: null,
   bytes: 42,
+  decision: {
+    eligible: true,
+    suggested: false,
+    reversible: true,
+    destination: 'trash',
+    reason: 'Review first.',
+    group: 'other',
+    discardable: false,
+    typed: false,
+  },
 };
 const plan: CarePlan = {
   plan: 'secret-cache-plan',

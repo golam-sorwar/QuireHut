@@ -194,13 +194,36 @@ export function turned(w: number, h: number, s: Studio): [number, number] {
 const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
 /** Whether four corners, in order, form a shape a sheet of paper can have. */
 export const simple = (q: Point[]) => q.length === 4 && q.every((a, i) => cross(a, q[(i + 1) % 4]!, q[(i + 2) % 4]!) > 1e-4);
-/** Corners after a quarter turn to the right or a mirror, still clockwise from the top left. */
-export const moved: Record<'right' | 'left' | 'h' | 'v', (q: Point[]) => Point[]> = {
-  right: ([a, b, c, d]) => [d!, a!, b!, c!].map((p) => ({ x: 1 - p.y, y: p.x })),
-  left: ([a, b, c, d]) => [b!, c!, d!, a!].map((p) => ({ x: p.y, y: 1 - p.x })),
-  h: ([a, b, c, d]) => [b!, a!, d!, c!].map((p) => ({ x: 1 - p.x, y: p.y })),
-  v: ([a, b, c, d]) => [d!, c!, b!, a!].map((p) => ({ x: p.x, y: 1 - p.y })),
+type Turn = 'right' | 'left' | 'h' | 'v';
+const movePoint: Record<Turn, (p: Point) => Point> = {
+  right: (p) => ({ x: 1 - p.y, y: p.x }),
+  left: (p) => ({ x: p.y, y: 1 - p.x }),
+  h: (p) => ({ x: 1 - p.x, y: p.y }),
+  v: (p) => ({ x: p.x, y: 1 - p.y }),
 };
+/** Corners after a quarter turn or a mirror, still clockwise from the top left. */
+export const moved: Record<Turn, (q: Point[]) => Point[]> = {
+  right: ([a, b, c, d]) => [d!, a!, b!, c!].map(movePoint.right),
+  left: ([a, b, c, d]) => [b!, c!, d!, a!].map(movePoint.left),
+  h: ([a, b, c, d]) => [b!, a!, d!, c!].map(movePoint.h),
+  v: ([a, b, c, d]) => [d!, c!, b!, a!].map(movePoint.v),
+};
+/** Masks refer to the displayed crop. Turning clears a manual crop, so first return to the whole picture. */
+export function turnParts(s: Studio, turn: Turn, [w, h]: [number, number]) {
+  const crop = s.straighten ? null : s.crop;
+  const scale = crop ? Math.min(crop.w, crop.h) / Math.min(w, h) : 1;
+  const move = (p: Point) => movePoint[turn](crop ? { x: (crop.x + p.x * crop.w) / w, y: (crop.y + p.y * crop.h) / h } : p);
+  for (const { mask } of s.parts) {
+    if (mask.centre) mask.centre = move(mask.centre);
+    if (mask.from) mask.from = move(mask.from);
+    if (mask.to) mask.to = move(mask.to);
+    if (mask.radius !== undefined) mask.radius *= scale;
+    for (const stroke of mask.strokes ?? []) {
+      stroke.width *= scale;
+      stroke.points = stroke.points.map(move);
+    }
+  }
+}
 /** Size once a photographed sheet is straightened. Single precision, like the native calculation. */
 export function flat(w: number, h: number, s: Studio): [number, number] {
   const [W, H] = turned(w, h, s),

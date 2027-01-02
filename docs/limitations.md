@@ -128,9 +128,9 @@ In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check 
 
 ## QuireHut Computer Care
 
-**Care Check** covers recognised locations. A missing reading stays unknown. A small gap can appear under **Detailed** even when the headline says **All good**. The review can miss custom downloads, active profiles and files on other drives. Some newer Chromium versions keep pages in a layout that QuireHut does not know. Clear that cache in the browser. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
+**Care Check** covers recognised locations. **Not fully checked** means some results are missing, not that those places are empty. You can recheck an incomplete group and choose again for that group alone. The review can miss custom downloads, active profiles and files on other drives. If QuireHut can’t recognise a browser cache or finds a mix of old and new formats, use the browser’s settings to clear cached files only. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
 
-**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies, app leftovers and project builds can be restored or moved to your system Trash from Recovery; space returns only when you empty Trash, and QuireHut never empties it. Permanent deletion of standard and browser cache batches is final. Optional automatic release (off at first) applies only to held caches that rebuild themselves and that you moved while it was on. It works only while QuireHut is open and starts at the earliest 15 minutes after you open QuireHut, after sleep or after a clock change. Opening Recovery deletes nothing.
+**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies, app leftovers and project builds can be restored or moved to your system Trash from Recovery; space returns only when you empty Trash, and QuireHut never empties it. Permanent deletion of eligible caches is final. Even then, the increase in free space may differ from the file sizes. Optional automatic release (off at first) applies only to held caches that rebuild themselves and that you moved while it was on. It works only while QuireHut is open and starts at the earliest 15 minutes after you open QuireHut, after sleep or after a clock change. Opening Recovery deletes nothing.
 
 **Space Map** measures selected locations on the drive that holds your home folder. With your permission it can check more of that folder and show apps found on connected drives. The map can miss cloud files, redirected folders, protected data and files beyond a check limit. [Hidden space](help.md#understand-hidden-space) explains part of the measured total. It can include essential data. **Not identified** can include other accounts, snapshots and shared data. A goal can select more or less than you need. Check the groups before moving anything.
 
@@ -164,7 +164,7 @@ In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check 
 
 ## Not fully tested
 
-- The installers for Windows and Mac passed automatic checks, but nobody has used the application there by hand yet.
+- The installers for Windows and Mac pass automatic checks. Everyday use on those systems still needs testing.
 - Your computer may warn about an unknown publisher at the first start. See [what to check](troubleshooting.md#the-installer-shows-a-warning).
 - Real printers, scanners and screen readers still need testing.
 
@@ -173,6 +173,8 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 ## Browser preview
 
 Browser opens websites on Linux and on a Mac with macOS 14 or later. It is a Preview. It starts off, and a later version can turn it off again if a problem needs it. **On Windows, and on a Mac with macOS 12 or 13, Browser cannot open websites.** It keeps your bookmarks there and opens websites in your default browser.
+
+On Linux, the Orca screen reader may not announce the selected result when you search for a tab or a command.
 
 **Not possible in Browser yet:**
 
@@ -192,7 +194,13 @@ On Linux, websites need WebKitGTK 4.1, bubblewrap and xdg-dbus-proxy from your s
 
 **What Browser keeps is shortened for privacy.** A bookmark or a saved tab never holds the part after a question mark. Many pages, such as a video or a search, therefore come back as the start page of their site. A closed tab with such an address cannot be reopened.
 
-Browser never frees the memory of an open website by itself. Put a tab to sleep or close it when your computer gets slow. Text you typed on a page is lost when its tab sleeps.
+**Open pages use memory.** Tabs do not go to sleep on a timer. To free memory, close a tab or choose **Put to sleep**. Save your work first. You can lose text you typed on the page.
+
+A tab that wakes loads its page again. It usually returns to the same place, but a page that fills itself while you scroll can start at the top. Sleep needs a connection to end.
+
+**Tabs at the side** are not available on Windows. Browser shows a letter for each site instead of its icon.
+
+**A saved page is a print or a picture.** Parts that open only after a click can be missing. A very long page may not fit in one picture.
 
 Some sites never warn about unsaved changes, so Browser cannot ask. Save your work on the site first. If a page does not answer when you close Browser, it asks whether to close anyway.
 

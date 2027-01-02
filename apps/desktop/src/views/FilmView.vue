@@ -2,7 +2,7 @@
 /** Simple video editor: put clips in order, trim them, and save one video. */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
-import type { Operation } from '@/bindings/Operation';
+import type { Film } from '@/bindings/Film';
 import AppIcon from '@/components/AppIcon.vue';
 import ContextMenu from '@/components/work/ContextMenu.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
@@ -279,7 +279,7 @@ function buildFilm() {
   const soundClips = clips.value.filter((c) => c.kind === 'audio' && !c.missing && c.handle);
   const titleClips = clips.value.filter((c) => c.kind === 'title' && (c.title || '').trim());
 
-  const filmClips = visual.map((c) => {
+  const filmClips: Film['clips'] = visual.map((c) => {
     const startMs = Math.max(0, Math.round((c.start || 0) * 1000));
     const end = clipEnd(c);
     const endMs = end > 0 ? Math.max(startMs + 40, Math.round(end * 1000)) : 0;
@@ -304,7 +304,6 @@ function buildFilm() {
         contrast: c.contrast ?? 0,
         saturation: 0,
         vibrance: 0,
-        hue: 0,
         temperature: c.tint === 'warm' ? 25 : c.tint === 'cool' ? -25 : 0,
         tint: 0,
         exposure: 0,
@@ -321,7 +320,6 @@ function buildFilm() {
         blur: 0,
         grayscale: c.tint === 'mono',
       },
-      crop: null,
       fit: toFit(c.fit),
       cropPosition: toCropPosition(c.cropPosition),
       turn: 0,
@@ -331,7 +329,7 @@ function buildFilm() {
 
   // Titles: place them at their timeline position.
   const startsArr = clipStarts(clips.value);
-  const titles = titleClips.map((c) => {
+  const titles: Film['titles'] = titleClips.map((c) => {
     const i = clips.value.indexOf(c);
     const at = i >= 0 ? (startsArr[i] ?? 0) : 0;
     const len = clipLength(c);
@@ -343,12 +341,12 @@ function buildFilm() {
       place,
       size: c.titleStyle === 'bold' ? 64 : 48,
       colour: '#ffffff',
-      background: c.titleStyle === 'card' ? '#000000' : null,
+      background: c.titleStyle === 'card' ? '#000000' : undefined,
       kind: 'plain',
     };
   });
 
-  const sounds = soundClips.map((c) => {
+  const sounds: Film['sounds'] = soundClips.map((c) => {
     const i = clips.value.indexOf(c);
     const at = i >= 0 ? (startsArr[i] ?? 0) : 0;
     const startMs = Math.max(0, Math.round((c.start || 0) * 1000));
@@ -417,7 +415,7 @@ async function startExport() {
             format: exportFormat.value,
             quality: qMap[exportQuality.value],
             maxBytes,
-          } as unknown as Operation,
+          },
         ],
         pattern: `film.{ext}`,
         combine: true,
@@ -655,10 +653,17 @@ async function preparePreview() {
   busy.value = 'light';
   problem.value = '';
   try {
-    const file = { handle: c.handle, revision: '', name: c.name, bytes: 0, info: null, error: null } as unknown as OpenedFile;
+    const file: OpenedFile = {
+      handle: c.handle,
+      revision: fileRevision(c.handle),
+      name: c.name,
+      bytes: 0,
+      info: null,
+      error: null,
+    };
     const made = await brief(
       file,
-      { op: 'media', format: 'webm', settings: { task: 'proxy', start: c.start || 0 } } as unknown as Operation,
+      { op: 'media', format: 'webm', settings: { task: 'proxy', start: c.start || 0 } },
       [],
       (id) => {
         if (mine === gen) job = id;
@@ -702,13 +707,20 @@ async function showExactly() {
   problem.value = '';
   sampleFailed.value = false;
   try {
-    const file = { handle: c.handle, revision: '', name: c.name, bytes: 0, info: null, error: null } as unknown as OpenedFile;
+    const file: OpenedFile = {
+      handle: c.handle,
+      revision: fileRevision(c.handle),
+      name: c.name,
+      bytes: 0,
+      info: null,
+      error: null,
+    };
     const len = clipLength(c);
     const settings: Record<string, unknown> = {
       start: c.start || 0,
       duration: Math.min(len > 0 ? len : 5, 5),
     };
-    const made = await brief(file, { op: 'media', format: 'mp4', settings } as unknown as Operation, [], (id) => {
+    const made = await brief(file, { op: 'media', format: 'mp4', settings }, [], (id) => {
       if (mine === gen) job = id;
       else void call('cancel', { job: id }).catch(() => undefined);
     });
@@ -1431,6 +1443,7 @@ function onKey(event: KeyboardEvent) {
         <SubtitleEditor
           v-if="showSubtitles"
           v-model:cues="captionCues"
+          :handles="clips.map((clip) => clip.handle).filter(Boolean)"
           v-model:line-style="captionStyle"
           v-model:line-place="captionPlace"
           v-model:line-size="captionSize"
@@ -1601,27 +1614,19 @@ function onKey(event: KeyboardEvent) {
           <p class="muted clip-file">Save this film as a new file.</p>
           <label class="field">
             <span class="label">Shape of the film</span>
-            <select class="select" :value="filmShape" @change="filmShape = ($event.target as HTMLSelectElement).value as any">
+            <select class="select" v-model="filmShape">
               <option v-for="opt in shapeOptions" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
             </select>
           </label>
           <label class="field">
             <span class="label">Format</span>
-            <select
-              class="select"
-              :value="exportFormat"
-              @change="exportFormat = ($event.target as HTMLSelectElement).value as any"
-            >
+            <select class="select" v-model="exportFormat">
               <option v-for="opt in exportFormats" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
             </select>
           </label>
           <label class="field">
             <span class="label">Quality</span>
-            <select
-              class="select"
-              :value="exportQuality"
-              @change="exportQuality = ($event.target as HTMLSelectElement).value as any"
-            >
+            <select class="select" v-model="exportQuality">
               <option v-for="opt in qualityOptions" :key="opt[0]" :value="opt[0]">{{ opt[1] }}</option>
             </select>
           </label>

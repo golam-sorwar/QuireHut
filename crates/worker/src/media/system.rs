@@ -1,7 +1,7 @@
 //! Uses a decoder the computer already has when the bundled engine can't read a video.
 //! On macOS this uses AVFoundation, so it works in the worker's sandbox without a system FFmpeg.
 //! No program is ever looked up through the search path, and nothing is sent over the network.
-use super::{local_input, Progress, Source};
+use super::{local_input, Kind, Progress, Source};
 use ff_core::{FfError, Result};
 use std::{
     fs,
@@ -79,7 +79,7 @@ fn system_rotation(path: &Path) -> Option<String> {
         "-of",
         "default=nw=1:nk=0",
     ]);
-    c.arg(std::path::absolute(path).ok()?);
+    local_input(&mut c, path).ok()?;
     let out = c.output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     for line in s.lines() {
@@ -256,7 +256,7 @@ fn prepare_with_ffmpeg(source: &Source, to: &Path, progress: &Progress<'_>) -> R
     };
     let out = to.join(name);
     let _ = fs::remove_file(&out);
-    cmd.args(["-fflags", "+genpts", "-noautorotate"]);
+    cmd.args(["-xerror", "-fflags", "+genpts", "-noautorotate"]);
     local_input(&mut cmd, &source.path)?;
     cmd.args([
         "-copyts",
@@ -322,21 +322,113 @@ fn prepare_with_ffmpeg(source: &Source, to: &Path, progress: &Progress<'_>) -> R
     }
 }
 
-/// Makes a private working copy the bundled engine can read.
-pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+/// A longer audio track can hide an incomplete picture in the container duration.
+pub(super) fn video_duration(path: &Path) -> Result<Option<f64>> {
+    let mut cmd = super::engine("ffprobe")?;
+    cmd.args([
+        "-select_streams",
+        "V:0",
+        "-show_entries",
+        "stream=duration",
+        "-of",
+        "csv=p=0",
+    ]);
+    local_input(&mut cmd, path)?;
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(FfError::verify("could not check the video duration"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split([',', '\n', '\r'])
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|t| t.is_finite() && *t > 0.))
+}
+
+fn checked(source: &Source, path: &Path) -> Result<()> {
+    let made = Source::read(path)?;
+    let slack = if source.fps > 0. {
+        (1. / source.fps).clamp(0.05, 0.5)
+    } else {
+        0.1
+    };
+    if (made.width, made.height) != (source.width, source.height)
+        || [Kind::Video, Kind::Audio, Kind::Text, Kind::Cover]
+            .iter()
+            .any(|&kind| source.count(kind) != made.count(kind))
+        || source.chapters.len() != made.chapters.len()
+        || source.duration > made.duration + slack
+    {
+        return Err(FfError::verify(
+            "the working copy changed the picture size or lost tracks, chapters or part of the video",
+        ));
+    }
+    if let Some(duration) = video_duration(&source.path)? {
+        if video_duration(path)?.is_none_or(|t| t + slack < duration) {
+            return Err(FfError::verify("the working copy lost part of the video"));
+        }
+    }
+    Ok(())
+}
+
+/// Native decoders supply the picture only. Keep the original sound, text and
+/// chapters together so track selections still refer to the same material.
+#[cfg(any(target_os = "macos", windows))]
+fn with_tracks(source: &Source, video: PathBuf, progress: &Progress<'_>) -> Result<PathBuf> {
+    if source.tracks.len() == 1 && source.chapters.is_empty() {
+        return Ok(video);
+    }
+    let (mux, ext) = if source.exact {
+        ("mov", "tracks.mov")
+    } else {
+        ("matroska", "tracks.mkv")
+    };
+    let path = video.with_extension(ext);
+    let result = (|| {
+        let mut cmd = super::ffmpeg()?;
+        local_input(&mut cmd, &video)?;
+        local_input(&mut cmd, &source.path)?;
+        cmd.args(["-copyts", "-map", "0:V:0"]);
+        for t in &source.tracks {
+            if !matches!((t.kind, t.nth), (Kind::Other, _) | (Kind::Video, 0)) {
+                cmd.arg("-map").arg(format!("1:{}", t.index));
+            }
+        }
+        cmd.args([
+            "-map_metadata",
+            "1",
+            "-map_chapters",
+            "1",
+            "-c",
+            "copy",
+            "-n",
+            "-f",
+            mux,
+        ])
+        .arg(&path);
+        if !super::execute(cmd, "preparing", source.duration, progress)? {
+            return Err(FfError::verify("the working copy could not keep the original tracks"));
+        }
+        Ok(path.clone())
+    })();
+    let _ = fs::remove_file(video);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn working_copy(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if macos::can_read(source.codec()) {
-        match macos::prepare(source, to, progress) {
-            Ok(out) => return Ok(out),
-            Err(_) => {
-                // Fall back to a system FFmpeg copy when AVFoundation can't make one.
-            }
+        if let Ok(path) = macos::prepare(source, to, progress) {
+            return with_tracks(source, path, progress);
         }
     }
     #[cfg(windows)]
     if windows_mf::can_read(source.codec()) {
         match windows_mf::prepare(source, to, progress) {
-            Ok(out) => return Ok(out),
+            Ok(path) => return with_tracks(source, path, progress),
             Err(FfError::SystemDecoderMissing) => return Err(FfError::SystemDecoderMissing),
             Err(e) if source.hdr || source.deep => return Err(e),
             Err(_) => {
@@ -347,14 +439,23 @@ pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<Pa
     prepare_with_ffmpeg(source, to, progress)
 }
 
+/// Makes a private working copy the bundled engine can read.
+pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+    let path = working_copy(source, to, progress)?;
+    checked(source, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })?;
+    Ok(path)
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
     use objc2::rc::Retained;
     use objc2_av_foundation::{
         AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetWriter, AVAssetWriterInput,
-        AVAssetWriterStatus, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
-        AVVideoCodecKey, AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeH264, AVVideoHeightKey, AVVideoWidthKey,
+        AVAssetWriterStatus, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaTypeVideo, AVURLAsset, AVVideoCodecKey,
+        AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeH264, AVVideoHeightKey, AVVideoWidthKey,
     };
     use objc2_core_media::CMTime;
     use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
@@ -402,7 +503,6 @@ mod macos {
             let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
 
             let video_type = AVMediaTypeVideo.ok_or_else(err)?;
-            let audio_type = AVMediaTypeAudio.ok_or_else(err)?;
             let video_tracks = asset.tracksWithMediaType(video_type);
             let video_track = video_tracks
                 .firstObject()
@@ -441,18 +541,14 @@ mod macos {
             let height_key = AVVideoHeightKey.ok_or_else(err).inspect_err(|_| {
                 let _ = fs::remove_file(&out);
             })?;
-            let (codec, width, height) = if deep {
-                (
-                    AVVideoCodecTypeAppleProRes422.ok_or_else(err)?,
-                    NSNumber::new_u64(source.width),
-                    NSNumber::new_u64(source.height),
-                )
+            // The track transform below turns the encoded dimensions into display dimensions.
+            let natural = video_track.naturalSize();
+            let width = NSNumber::new_f64(natural.width);
+            let height = NSNumber::new_f64(natural.height);
+            let codec = if deep {
+                AVVideoCodecTypeAppleProRes422.ok_or_else(err)?
             } else {
-                (
-                    AVVideoCodecTypeH264.ok_or_else(err)?,
-                    NSNumber::new_u64(source.width),
-                    NSNumber::new_u64(source.height),
-                )
+                AVVideoCodecTypeH264.ok_or_else(err)?
             };
             let keys = [codec_key, width_key, height_key];
             let values: [&objc2::runtime::AnyObject; 3] = [
@@ -478,32 +574,6 @@ mod macos {
             reader.addOutput(&reader_video);
             writer.addInput(&writer_video);
 
-            // Copy sound without changing it when the container accepts it.
-            let audio_tracks = asset.tracksWithMediaType(audio_type);
-            let mut audio_pair = None;
-            if let Some(audio_track) = audio_tracks.firstObject() {
-                let reader_audio =
-                    AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&audio_track, None);
-                let descs = audio_track.formatDescriptions();
-                let hint_obj = descs.firstObject();
-                let hint = hint_obj
-                    .as_deref()
-                    .map(|o| &*(o as *const objc2::runtime::AnyObject as *const objc2_core_media::CMFormatDescription));
-                let writer_audio = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings_sourceFormatHint(
-                    audio_type, None, hint,
-                );
-                writer_audio.setExpectsMediaDataInRealTime(false);
-                if reader.canAddOutput(&reader_audio) && writer.canAddInput(&writer_audio) {
-                    reader.addOutput(&reader_audio);
-                    writer.addInput(&writer_audio);
-                    audio_pair = Some((reader_audio, writer_audio));
-                } else {
-                    // Can't pass audio through here; let the FFmpeg path try.
-                    let _ = fs::remove_file(&out);
-                    return Err(FfError::invalid("cannot pass audio"));
-                }
-            }
-
             if !writer.startWriting() {
                 let _ = fs::remove_file(&out);
                 return Err(FfError::invalid("startWriting failed"));
@@ -516,79 +586,46 @@ mod macos {
             }
 
             let mut last = 0u32;
-            let mut video_done = false;
-            let mut audio_done = audio_pair.is_none();
-            while reader.status() == AVAssetReaderStatus::Reading && (!video_done || !audio_done) {
-                let mut did = false;
-                if !video_done && writer_video.isReadyForMoreMediaData() {
-                    match reader_video.copyNextSampleBuffer() {
-                        Some(sample) => {
-                            let t = seconds(sample.presentation_time_stamp());
-                            if source.duration > 0.0 {
-                                let p = ((t / source.duration).clamp(0.0, 1.0) * 1000.0) as u32;
-                                if p != last {
-                                    last = p;
-                                    progress("preparing", p, Some(1000));
-                                }
-                            }
-                            if !writer_video.appendSampleBuffer(&sample) {
-                                reader.cancelReading();
-                                writer.cancelWriting();
-                                let _ = fs::remove_file(&out);
-                                return Err(FfError::invalid("append video failed"));
-                            }
-                            did = true;
-                        }
-                        None => {
-                            writer_video.markAsFinished();
-                            video_done = true;
-                            did = true;
-                        }
+            while reader.status() == AVAssetReaderStatus::Reading {
+                if !writer_video.isReadyForMoreMediaData() {
+                    if writer.status() != AVAssetWriterStatus::Writing {
+                        reader.cancelReading();
+                        let _ = fs::remove_file(&out);
+                        return Err(err());
                     }
-                }
-
-                if let Some((ref ra, ref wa)) = audio_pair {
-                    if !audio_done && wa.isReadyForMoreMediaData() {
-                        match ra.copyNextSampleBuffer() {
-                            Some(sample) => {
-                                if !wa.appendSampleBuffer(&sample) {
-                                    reader.cancelReading();
-                                    writer.cancelWriting();
-                                    let _ = fs::remove_file(&out);
-                                    return Err(err());
-                                }
-                                did = true;
-                            }
-                            None => {
-                                wa.markAsFinished();
-                                audio_done = true;
-                                did = true;
-                            }
-                        }
-                    }
-                }
-
-                if !did {
                     std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+                let Some(sample) = reader_video.copyNextSampleBuffer() else {
+                    break;
+                };
+                let t = seconds(sample.presentation_time_stamp());
+                if source.duration > 0.0 {
+                    let p = ((t / source.duration).clamp(0.0, 1.0) * 1000.0) as u32;
+                    if p != last {
+                        last = p;
+                        progress("preparing", p, Some(1000));
+                    }
+                }
+                if !writer_video.appendSampleBuffer(&sample) {
+                    reader.cancelReading();
+                    writer.cancelWriting();
+                    let _ = fs::remove_file(&out);
+                    return Err(FfError::invalid("append video failed"));
                 }
             }
-
-            if !video_done {
-                writer_video.markAsFinished();
+            if reader.status() != AVAssetReaderStatus::Completed {
+                writer.cancelWriting();
+                let _ = fs::remove_file(&out);
+                return Err(FfError::damaged("the video could not be read to the end"));
             }
-            if let Some((_, ref wa)) = audio_pair {
-                if !audio_done {
-                    wa.markAsFinished();
-                }
-            }
-
+            writer_video.markAsFinished();
             // Drain status.
             let ok = writer.finishWriting();
             if !ok || writer.status() != AVAssetWriterStatus::Completed {
                 let _ = fs::remove_file(&out);
                 return Err(FfError::invalid("finishWriting failed"));
             }
-            let _ = reader.status();
         }
         Ok(out)
     }
@@ -715,17 +752,6 @@ mod windows_mf {
         Ok(ty)
     }
 
-    unsafe fn make_audio_output_type() -> windows::core::Result<IMFMediaType> {
-        let ty: IMFMediaType = MFCreateMediaType()?;
-        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        ty.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-        ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-        ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
-        ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
-        ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        Ok(ty)
-    }
-
     unsafe fn make_video_input_type(
         width: u32,
         height: u32,
@@ -739,18 +765,6 @@ mod windows_mf {
         set_attr_size(&ty, &MF_MT_FRAME_SIZE, width.max(2), height.max(2))?;
         set_attr_ratio(&ty, &MF_MT_FRAME_RATE, fps_num.max(1), fps_den.max(1))?;
         set_attr_ratio(&ty, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
-        Ok(ty)
-    }
-
-    unsafe fn make_audio_input_type() -> windows::core::Result<IMFMediaType> {
-        let ty: IMFMediaType = MFCreateMediaType()?;
-        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        ty.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-        ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-        ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
-        ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-        ty.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-        ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)?;
         Ok(ty)
     }
 
@@ -817,6 +831,13 @@ mod windows_mf {
             let reader: IMFSourceReader = MFCreateSourceReaderFromURL(PCWSTR(in_path.as_ptr()), Some(&reader_attrs))
                 .map_err(|e| map_err(e, &codec))?;
 
+            // Leave no unread sound samples queued while reading only the picture.
+            reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .map_err(|e| map_err(e, &codec))?;
+            reader
+                .SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, true)
+                .map_err(|e| map_err(e, &codec))?;
             let native_video = reader
                 .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
                 .ok();
@@ -843,14 +864,6 @@ mod windows_mf {
                 .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &v_in)
                 .map_err(|e| map_err(e, &codec))?;
 
-            let has_audio = reader
-                .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
-                .is_ok();
-            if has_audio {
-                let a_in = make_audio_input_type().map_err(|e| map_err(e, &codec))?;
-                let _ = reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &a_in);
-            }
-
             let writer: IMFSinkWriter =
                 MFCreateSinkWriterFromURL(PCWSTR(out_path.as_ptr()), None, None).map_err(|e| {
                     let _ = fs::remove_file(&out);
@@ -870,90 +883,47 @@ mod windows_mf {
                 map_err(e, &codec)
             })?;
 
-            let mut a_stream_idx: Option<u32> = None;
-            if has_audio {
-                if let Ok(a_out) = make_audio_output_type() {
-                    if let Ok(a_idx) = writer.AddStream(&a_out) {
-                        if let Ok(a_in) = make_audio_input_type() {
-                            if writer.SetInputMediaType(a_idx, &a_in, None).is_ok() {
-                                a_stream_idx = Some(a_idx);
-                            }
-                        }
-                    }
-                }
-            }
-
             writer.BeginWriting().map_err(|e| {
                 let _ = fs::remove_file(&out);
                 map_err(e, &codec)
             })?;
 
-            let mut video_done = false;
-            let mut audio_done = a_stream_idx.is_none();
-            let mut video_ts: i64 = i64::MIN;
-            let mut audio_ts: i64 = i64::MIN;
-
-            while !video_done || !audio_done {
-                let read_video = !video_done && (audio_done || video_ts <= audio_ts);
-                if read_video {
-                    let mut flags: u32 = 0;
-                    let mut timestamp: i64 = 0;
-                    let mut sample: Option<IMFSample> = None;
-                    reader
-                        .ReadSample(
-                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                            0,
-                            None,
-                            Some(&mut flags),
-                            Some(&mut timestamp),
-                            Some(&mut sample),
-                        )
-                        .map_err(|e| {
-                            let _ = writer.Finalize();
-                            let _ = fs::remove_file(&out);
-                            map_err(e, &codec)
-                        })?;
-
-                    if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
-                        video_done = true;
-                    } else if let Some(s) = sample {
-                        video_ts = video_ts.max(timestamp);
-                        // Media Foundation timestamps are in 100 ns units; progress expects microseconds.
-                        if let Some(p) = progress_permille(timestamp.max(0) as u64 / 10, source.duration) {
-                            progress("preparing", p, Some(1000));
-                        }
-                        writer.WriteSample(v_stream, &s).map_err(|e| {
-                            let _ = writer.Finalize();
-                            let _ = fs::remove_file(&out);
-                            map_err(e, &codec)
-                        })?;
-                    } else if (flags as i32 & MF_SOURCE_READERF_STREAMTICK.0) != 0 {
-                        video_ts = video_ts.max(timestamp);
-                    }
-                } else if let Some(a_idx) = a_stream_idx {
-                    let mut flags: u32 = 0;
-                    let mut timestamp: i64 = 0;
-                    let mut sample: Option<IMFSample> = None;
-                    let r = reader.ReadSample(
-                        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+            loop {
+                let mut flags: u32 = 0;
+                let mut timestamp: i64 = 0;
+                let mut sample: Option<IMFSample> = None;
+                reader
+                    .ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                         0,
                         None,
                         Some(&mut flags),
                         Some(&mut timestamp),
                         Some(&mut sample),
-                    );
-                    if r.is_err() || (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
-                        audio_done = true;
-                    } else if let Some(s) = sample {
-                        audio_ts = audio_ts.max(timestamp);
-                        if writer.WriteSample(a_idx, &s).is_err() {
-                            audio_done = true;
-                        }
-                    } else if (flags as i32 & MF_SOURCE_READERF_STREAMTICK.0) != 0 {
-                        audio_ts = audio_ts.max(timestamp);
+                    )
+                    .map_err(|e| {
+                        let _ = writer.Finalize();
+                        let _ = fs::remove_file(&out);
+                        map_err(e, &codec)
+                    })?;
+
+                if (flags as i32 & MF_SOURCE_READERF_ERROR.0) != 0 {
+                    let _ = fs::remove_file(&out);
+                    return Err(FfError::damaged("the video could not be read to the end"));
+                }
+                if let Some(s) = sample {
+                    // Media Foundation timestamps are in 100 ns units; progress expects microseconds.
+                    if let Some(p) = progress_permille(timestamp.max(0) as u64 / 10, source.duration) {
+                        progress("preparing", p, Some(1000));
                     }
-                } else {
-                    audio_done = true;
+                    writer.WriteSample(v_stream, &s).map_err(|e| {
+                        let _ = writer.Finalize();
+                        let _ = fs::remove_file(&out);
+                        map_err(e, &codec)
+                    })?;
+                }
+                if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
+                    break;
                 }
             }
 

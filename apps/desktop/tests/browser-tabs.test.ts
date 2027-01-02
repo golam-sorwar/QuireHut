@@ -3,6 +3,7 @@ import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement
 import { describe, expect, it, onTestFinished } from 'vitest';
 import toolbar from './browser-toolbar';
 import writing from '../src-tauri/src/browser/writing.html?raw';
+import downloadItem from '../src-tauri/src/browser/download_item.rs?raw';
 
 function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
   const block = (): never => {
@@ -21,7 +22,7 @@ function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
     ownerDisconnected(): void;
     updateTab(snapshot: object): void;
     askPage(question: object): void;
-    downloadChanged(event: { id: string; downloads: object[] }): void;
+    downloadChanged(event: { id: string; downloads: object[]; canSuspend?: boolean }): void;
     pressKey(key: string, shift: boolean): void;
     findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
@@ -760,6 +761,33 @@ describe('Native Browser downloads', () => {
     expect(el('#downloads').textContent).not.toContain('report');
   });
 
+  it('offers to open a finished file in QuireHut only while it can, and never sends a saved page back to a link', () => {
+    const { dom, reader, render, el, click, sent, action } = setup();
+    const show = (download: object) =>
+      render({ readers: [{ ...reader, live: true, downloads: [{ ...transfer, id: '3', ...download }] }] });
+    const open = () => dom.document.querySelector(action('open-download:47:3'));
+    // Nothing has arrived, as with a page that is being saved.
+    show({ bytes: 0, total: null });
+    expect(el('#downloads').textContent).toContain('Preparing');
+    expect(open()).toBeNull();
+    show({ phase: 'done', opens: false });
+    expect(open()).toBeNull();
+    show({ phase: 'done', opens: true });
+    expect(el('#pdfStatus').textContent).toBe('PDF saved');
+    expect(el('#transfers .tools').firstElementChild === open()).toBe(true);
+    click(action('open-download:47:3'));
+    expect(sent).toEqual(['open-download:47:3']);
+    dom.ownerDisconnected();
+    expect(open()).toBeNull();
+    expect(dom.document.querySelector(action('show-download:47:3'))).not.toBeNull();
+    for (const name of ['NOT_MADE', 'WRITE_ERROR', 'NO_FOLDER', 'INCOMPLETE']) {
+      const message = new RegExp(name + ': &str =\\s*"([^"]+)"').exec(downloadItem)![1]!;
+      show({ phase: 'failed', message });
+      expect(el('#downloads').textContent).toContain(message);
+      expect(el('#downloads').textContent!.includes('link on the page again')).toBe(name === 'INCOMPLETE');
+    }
+  });
+
   it('never shows another private tab’s download or mixes public and private transfers', () => {
     const { dom, reader, render, el, sent } = setup();
     const tabs = [reader, { ...reader, private: true, id: '51' }, { ...reader, private: true, id: '53' }];
@@ -1398,7 +1426,9 @@ describe('Browser tabs and library', () => {
 
   it('keeps focus on the same tab in Resources after unloading it', () => {
     const { dom, render, readers, action, el, sent } = setup();
-    render({ resources: true, readers: [readers[0], { ...readers[1], canSuspend: true }] });
+    render({ resources: true, readers: [readers[0], { ...readers[1], live: true, canSuspend: false }] });
+    expect(el(action('suspend-tab:52'))).toBeNull();
+    dom.downloadChanged({ id: '52', downloads: [], canSuspend: true });
     const unload = el(action('suspend-tab:52'));
     unload.focus();
     unload.click();
@@ -1713,6 +1743,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     const { dom, el, render, reader, action, sent } = setup();
     render({
       readers: [{ ...reader, id: '1', pinned: true }, ...['2', '3', '4'].map((id) => ({ ...reader, id, current: false }))],
+      groups: [],
     });
     const source = el('#tabs ' + action('select-tab:2'));
     const drag = (id: string) => {
@@ -1728,7 +1759,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     drag('1');
     expect(sent).toEqual([]);
     drag('4');
-    expect(sent).toEqual(['right-tab:2', 'right-tab:2']);
+    expect(sent).toEqual(['move-tab:2:end:none']);
     expect(el('#tabs .tab:nth-child(2) .label') === source).toBe(true);
   });
 
@@ -1952,6 +1983,62 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     dom.updateResources({ ...article, studioState: 'durable' });
     expect(button.dataset.action).toBe('send-studio:47:4');
     expect(el('#studioStatus').hidden).toBe(true);
+  });
+
+  it('retries only the previous page in this tab even if the next page failed to open', () => {
+    const { dom, reader, render, nav, el, click, sent } = setup();
+    const tab = { active: 'Web', resources: false, readers: [{ ...reader, live: true }] };
+    const button = el('#sendStudio');
+    const status = el('#studioStatus');
+    render({ ...tab, studioSource: '47:3', studioState: 'pending' });
+    const next = { studioSource: '47:4', studioPrevious: '47:3' };
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://next.example.org/' }, ...next, studioState: 'pending' });
+    expect(status.textContent).toContain('previous page');
+    expect(button.dataset.action).toBeUndefined();
+    dom.updateResources({ ...tab, ...next, studioState: 'retry' });
+    expect(button.textContent).toBe('Retry previous page in Studio');
+    expect(status.textContent).toContain('previous page');
+    click('#moreTools');
+    button.click();
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3']);
+    const failed = { ...nav, failed: 'missing.example', older: true };
+    dom.updatePage({ id: '47', nav: failed, studioPrevious: '47:3', studioState: 'opened' });
+    expect(button.textContent).toBe('Show previous page in Studio');
+    expect(status.textContent).toContain('previous page');
+    click('#moreTools');
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3', 'show-studio:47:3']);
+    dom.updateResources(tab);
+    expect(button.hidden).toBe(true);
+    expect(status.hidden).toBe(true);
+    for (const restricted of [{ private: true }, { local: true }, { id: '52' }]) {
+      render({ ...next, studioState: 'retry', readers: [{ ...reader, ...restricted }] });
+      expect(button.dataset.action).toBeUndefined();
+      expect(status.hidden).toBe(true);
+    }
+  });
+
+  it('never turns a visible Retry command into a send of a different document', () => {
+    const { dom, readers, render, el, click, press, sent } = setup();
+    const next = { active: 'Web', resources: false, readers, studioSource: '47:4' };
+    const retry = { ...next, studioPrevious: '47:3', studioState: 'retry' };
+    render(retry);
+    click('#moreTools');
+    el('#sendStudio').focus();
+    dom.updateResources(next);
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    expect(el('#sendStudio').dataset.action).toBe('send-studio:47:4');
+    expect(el('#studioStatus').hidden).toBe(true);
+    render(retry);
+    dom.pressKey('k', true);
+    const field = el('#commandField') as HTMLInputElement;
+    field.value = 'retry';
+    field.dispatchEvent(new dom.Event('input'));
+    expect(el('#chosen').textContent).toContain('Retry previous page in Studio');
+    dom.updateResources(next);
+    press('Enter');
+    expect(sent.filter((command) => command.startsWith('send-studio:'))).toEqual([]);
   });
 
   it('withdraws Show on a passive update without leaving focus on the hidden action', () => {

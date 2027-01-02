@@ -1212,7 +1212,7 @@ useShortcuts({
     <ModalDialog v-if="ed.askRedaction.value" title="Marked content is not removed yet" @close="ed.askRedaction.value?.('cancel')"
       ><p class="muted">
         {{ plural(ed.marks.value.length, 'area is', 'areas are') }} marked for redaction. What lies under a mark can still be read
-        until it is removed. Only marked pages become pictures. Other pages usually keep their text. Check them for the same
+        until it is removed. Marked pages become pictures. Other pages usually keep their text. Check them for the same
         information before sharing.
       </p>
       <div class="actions">

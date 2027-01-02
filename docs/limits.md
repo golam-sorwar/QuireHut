@@ -98,7 +98,8 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Check copies in Clean up | Choose 2 to 128 files, each up to 16 GB. Comparisons can read 64 GB in total, counting both files of each pair |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
 | Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
-| Cache review | Up to 100,000 entries in about 15 seconds. Up to 12 profiles per browser. A build or cache folder that moves as a whole holds up to 300,000 entries. The search for projects looks at up to 5,000 folders in about 15 seconds. Browser files must be at least 7 days old, except a packed cache on Windows that moves as a whole. Other cache files must be at least 30 days old |
+| Cache review | Up to 100,000 entries in about 15 seconds. Up to 12 profiles per browser. A separate check for mixed browser cache formats stops at 100,000 entries per folder. A build or cache folder that moves as a whole holds up to 300,000 entries. The search for projects looks at up to 5,000 folders in about 15 seconds. Browser files must be at least 7 days old, except a packed cache that moves as a whole. Other minimum ages are 7, 14 or 30 days, depending on the source |
+| Build cache files | Go and golangci-lint data files over 8,388,608 bytes stay in place. Gradle entries need a manual choice |
 | Moves and Recovery | Up to 32,768 items per batch, 64 batches and 65,536 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
 | Apps | Up to 48,000 entries in about eight seconds for the list. An app change uses a separate check of up to 6,000 entries in about 1.5 seconds. Compare up to eight apps at once |
 | App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |
@@ -191,6 +192,8 @@ These limits apply to [Browser](help.md#browser-and-writing-assistant) on Linux 
 | Downloads in the list | The last 100 |
 | Tabs offered next time | 32 |
 | Closed tabs to reopen | 20, until Browser closes |
+| Kept tab groups | 32 in each profile, each with up to 64 tabs |
+| A picture of a web page | Up to 40 million pixels. Linux saves the part you see. On a Mac you can also save the whole page. Save a longer page as a PDF |
 | History of this session | The last 100 addresses |
 | History kept on this device | Up to 20,000 addresses or 8 MB per profile |
 | A page sent to Markdown Studio | About 8 million characters of its source, and the same for the finished text |

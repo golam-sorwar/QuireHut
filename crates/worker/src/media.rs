@@ -1405,7 +1405,7 @@ pub fn run(work: &Work, format: &str, settings: &Value, progress: &Progress<'_>)
     }
     let mut source = Source::read(&input.path)?;
     let wants = s.picture || !s.sound.is_empty() || s.backdrop == "file" || {
-        matches!(s.captions.as_str(), "burn" | "add") && s.caption_track.is_none()
+        matches!(s.captions.as_str(), "burn" | "add") && s.caption_track.is_none() && s.caption_text.trim().is_empty()
     };
     let extra = work.inputs.get(1).filter(|_| wants);
     if wants && extra.is_none() {

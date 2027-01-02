@@ -412,6 +412,32 @@ fn speech_ranges(work: &Work, film: &film::Film, sources: &[Option<Source>], tot
     merged
 }
 
+fn picture_reaches_end(path: &Path, total: f64, slack: f64) -> Result<bool> {
+    if let Some(duration) = super::system::video_duration(path)? {
+        return Ok((duration - total).abs() <= slack);
+    }
+    // WebM may give a duration only for the container. Seek near the end and
+    // bound the number of packets even if the nearest key frame is far away.
+    let mut cmd = super::engine("ffprobe")?;
+    let start = (total - slack).max(0.);
+    cmd.args([
+        "-select_streams",
+        "V:0",
+        "-show_entries",
+        "packet=pts_time",
+        "-of",
+        "csv=p=0",
+    ]);
+    cmd.arg("-read_intervals").arg(format!("{start:.6}%+#8192"));
+    local_input(&mut cmd, path)?;
+    let output = cmd.output()?;
+    Ok(output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split(',').next()?.parse::<f64>().ok())
+            .any(|t| (total - t).abs() <= slack))
+}
+
 pub fn make(
     work: &Work,
     film: &film::Film,
@@ -428,6 +454,9 @@ pub fn make(
     }
     if film.titles.len() > film::MAX_TITLES || film.overlays.len() > film::MAX_OVERLAYS {
         return Err(FfError::invalid("too many titles or pictures"));
+    }
+    if film.sounds.len() > film::MAX_SOUNDS || film.subtitles.len() > film::MAX_TITLES {
+        return Err(FfError::invalid("too many sounds or subtitles"));
     }
     let width = even(film.width.clamp(2, film::MAX_SIDE) as f64);
     let height = even(film.height.clamp(2, film::MAX_SIDE) as f64);
@@ -460,22 +489,27 @@ pub fn make(
             .ok_or_else(|| FfError::invalid("a clip points to a missing file"))?;
         sources.push(Source::read(&input.path).ok());
     }
-    let total = total_duration(work, film, &sources);
-    for t in &film.titles {
-        if t.text.trim().is_empty() {
-            continue;
-        }
-        if t.text.chars().any(|c| {
-            let u = c as u32;
-            (0x1F300..=0x1FAFF).contains(&u)
-                || (0x2600..=0x27BF).contains(&u)
-                || (0xFE00..=0xFE0F).contains(&u)
-                || (0x1F1E6..=0x1F1FF).contains(&u)
-                || u == 0x200D
-        }) {
-            return Err(FfError::invalid("emoji are not supported in titles"));
+    let mut playable = film.clone();
+    let has_transition = film.clips.iter().any(|c| c.into.kind != film::TransitionKind::None);
+    // Older projects can apply a transition to every clip. The first has no predecessor.
+    playable.clips[0].into = film::Transition::default();
+    for (clip, source) in playable.clips.iter_mut().zip(&sources) {
+        if clip.to == 0 {
+            clip.to = match source {
+                Some(s) if s.duration > 0. => (s.duration * 1000.).round() as u64,
+                _ if is_image_input(&work.inputs[clip.input as usize].path, source.as_ref()) => {
+                    clip.from.saturating_add(3000)
+                }
+                _ => return Err(FfError::invalid("set an end time for the clip")),
+            };
+            if clip.to <= clip.from {
+                return Err(FfError::invalid("the clip starts after the end of the video"));
+            }
         }
     }
+    playable.check()?;
+    let film = &playable;
+    let total = total_duration(work, film, &sources);
 
     progress("preparing", 0, Some(film.clips.len() as u32));
     let mut cmd = ffmpeg()?;
@@ -989,12 +1023,19 @@ pub fn make(
     if !ok {
         return Err(FfError::damaged("the film could not be made"));
     }
-    if !out.exists() {
-        return Err(FfError::damaged("the film could not be made"));
+    let slack = 0.25_f64.max(2.0 / fps);
+    let check = super::verify(&out, &target, (usize::from(!is_gif), 0), (total, slack), progress)?;
+    if check.width != u64::from(width)
+        || check.height != u64::from(height)
+        || check.duration <= 0.0
+        || check.count(Kind::Video) != 1
+        || !picture_reaches_end(&out, total, slack)?
+    {
+        return Err(FfError::verify("the saved film has a different size or duration"));
     }
 
     let mut warnings = Vec::new();
-    if film.clips.iter().any(|c| c.into.kind != film::TransitionKind::None) {
+    if has_transition {
         warnings.push(ff_core::Warning::new("transitions-not-applied", ""));
     }
     if film.subtitles.iter().any(|s| !s.text.trim().is_empty()) {

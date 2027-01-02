@@ -240,16 +240,6 @@ export function captionFileName(name: string, ext: 'srt' | 'vtt'): string {
   return `${base}.${ext}`;
 }
 
-export function downloadText(name: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
 export function displayText(text: string): string {
   return plainText(text);
 }

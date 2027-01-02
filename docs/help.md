@@ -117,6 +117,7 @@ Open **All tools → Video Tools → Convert and compress video** or **All tools
 - **If the player stays empty**, choose **Prepare a preview**. It makes a small copy for looking only. The result always comes from the original.
 - **Quick choices.** Pick a choice such as **Cut** or **Smaller for sending** to set the common options at once without losing your chosen range. **Cut** moves focus to the start slider.
 - **Subtitles.** Edit subtitle lines and choose size, place and box style before burning them into a video.
+- **While you save**, the preview of the result closes. You can play it again after you save or cancel.
 - **Email and messaging** are choices under **Quality**. Change their size and height to what your service allows; the values are kept.
 
 More tools are under **All tools → Video Tools** and **Audio Tools**:
@@ -142,10 +143,17 @@ Open **Computer Care** from Home. Searching for the old name still finds the sam
 
 ### Run a Care Check
 
-1. Choose **Check this computer**. Watch the six steps. **Stop** ends the check. An important gap can show **Not fully checked**. Expand **Detailed** for smaller gaps even when the headline says **All good**. A normal login item alone needs no attention.
-2. Choose **Review**. Only caches that rebuild themselves can start selected. Personal files and downloads never do. If nothing is selected, keeping everything is fine. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**. Below the groups you can see which places were left out and why: in use, changed recently, no access, too large to check, or files that look private, such as keys.
-3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. The same page says what happens to your selection: what rebuilds itself, what you would have to download again, what you can undo and what needs the Trash. For copies it names the one that stays. If a box asks for it, close the named apps first. Then choose **Move … to Recovery**. **Stop** ends the move before the next file. Files that changed during review stay in place. Removing an app always has a separate confirmation.
-4. The result lists what moved, what stayed and why, and the free space measured before and after. Moving alone frees no space. Choose **Undo move** for one group or **Undo all moves** for several. A cache of npm, pip, Cargo or another package tool stays while the tool runs; the review names the program to close. If only Node, Python or Java is open, QuireHut can’t see whether it is installing something. Look first, then choose **Nothing is installing**, or leave these caches. QuireHut asks again if another such program starts. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
+1. Choose **Check this computer**. **Stop** ends the check. Expand **Not fully checked** to see what was missed. Open the review to see which places were empty, in use, blocked or only partly checked.
+2. Under **Check again**, you can recheck **App caches**, **Browser caches** or **Build folders and installers** separately. If an app is in use, save your work and close it first. Where offered, **Quit app** asks it to close. Answer any prompts in its window. Choose files again in the refreshed group. Other groups keep your choices. Reopen the app yourself after cleanup.
+3. Only recognised caches that apps can rebuild can start selected. Browser caches, package downloads and personal files are yours to choose. In **Individual files**, **Select shown** and **Clear shown** affect only the current page. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**.
+4. Add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Check what will rebuild, what may need another download, which copy stays and what goes to **Recovery** or the Trash. Confirm the move once. **Stop** ends it before the next file. Changed files stay in place. Removing an app always has a separate confirmation.
+5. Compare what’s held in **Recovery** with the free space measured before and after. Moving files there frees no space. Check what went to the Trash, what was skipped and what couldn’t be verified. Choose **Undo move** for one held group or **Undo all moves** for several.
+
+**If a package tool is running**, wait for it to finish. If only Node, Python or Java is open, QuireHut can’t tell whether it is installing something. Look first, then choose **Nothing is installing**, or leave these caches. QuireHut asks again if another such program starts.
+
+**To free space**, choose **Permanently delete…** beside a result. Check the list of eligible caches from that move. Type **DELETE** if asked, for example for package downloads. Choose **Delete permanently** only if you won’t need to undo the move. For held copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows). Empty it yourself when ready. Compare the free space readings afterwards. Other work can affect the result.
+
+**Stop** cannot bring back files already deleted. Open **Recovery** to check what remains. If deletion stops partway through a packed browser cache, QuireHut leaves the remaining files alone. It can’t restore an incomplete cache or count it as fully deleted.
 
 **Recovery → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. It covers only what you move while it is on, after the number of days shown at that moment. Older groups wait for you. This happens in the background while QuireHut is open, also when all checks are off, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing. It says how many caches were released since you opened QuireHut. If the system does not accept an item for Trash, for example because the Recycle Bin is off, it stays in Recovery. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
 
@@ -168,13 +176,15 @@ Open **Privacy → Permissions**. Select a row to see which tools use it, what t
 1. In **Space**, choose **Look at my folders** to include names and sizes in your home folder and look for apps in recognised locations on connected drives. Choose **Not now** to keep the smaller check. Change this choice in **Always leave**. To work with one location, use **Another drive or folder** and pick it yourself.
 2. On a Mac, **Your folders** and **Protected app data** have separate controls in **Permissions**. Select **Review access**, then **Continue** or **Not now**. Your Mac may ask about Desktop, Documents and Downloads separately. Only enable protected checks if you want to measure locations such as Mail and Messages. Full Disk Access is a broad system permission. If your Mac offers folder selection, choose only what you need.
 3. **Allowed** describes the last check. **Partly allowed** can mean that one folder opened and another did not. A missing folder gives no proof of denial. Choose **Open settings** to review access and return to check again. If your Mac asks to restart QuireHut, finish your jobs and save your work first.
-4. **Stop checking** switches off the selected checks in Computer Care. Use your Mac’s privacy settings to revoke operating system access. After a change or an update, use **Check again** to verify access. Permission to look never confirms a cleanup.
+4. **Stop checking** switches off the selected checks in Computer Care. Turning off folder or protected app data access cancels all pending move choices. Independent readings such as free space remain. Use your Mac’s privacy settings to revoke system access. After a change or an update, use **Check again** to verify access. Permission to look never confirms a cleanup.
 
 On Windows, try another destination if Controlled folder access blocks a save. Keep protection on. On Linux, open the drive in your files app first. If your organisation controls a setting, ask your administrator before changing it.
 
 ### Understand hidden space
 
 Open **Space** and let the map finish measuring. A second reading can replace the first. Choose a measured area for its details. Select **Not identified** to see what the check missed. **Hidden space** groups items that are easy to miss, including app data, downloads for development tools, phone backups and virtual disks. These amounts already contribute to the map. **Not identified** is the remaining gap when the readings can be compared. It can include other accounts, snapshots and places that could not be checked. On a Mac, a second estimate can include space your system might release later. Only the free amount is available now.
+
+After a Care Check, **Review caches** or **Review package downloads** opens just the matching groups. Opening the review keeps your choices. Choose **Show all groups** to see the rest. The size of files you can review may differ from the space they take on disk. Don’t add it to the map total.
 
 | Choice | What to do |
 | --- | --- |
@@ -219,13 +229,13 @@ In **Privacy**, review private names in a folder. You can separately choose a PD
 
 **Check this computer** also looks for old caches and logs of common apps. A cache of an open app stays in place, so close the app and check again to include it. With access to your folders, the group **Build folders and installers** shows build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. While Cargo, npm, Gradle or another build tool runs, build folders are left out. If only Node, Python or Java is open, look whether something is building, then choose **Nothing is building or installing**, or leave the folders. Choose **Clean**, then **Move to Trash**. The next build of that project takes longer.
 
-**Check caches** looks for older downloads. Thumbnails stay protected when the original cannot be verified. Narrow the results by age or source. Leave **Keep package downloads for offline use** on if you may need them later. You can also protect a source or browser profile for this review. For browser files, quit your browsers and choose **Privacy → Clean browser cache → Check browser cache**. Keep anything you need offline. The app or browser may have to download it again.
+**Check caches** looks for older downloads. On Linux, thumbnails stay protected unless **Look at my folders** is on and QuireHut can match the original in your home folder. It checks file details without reading the original’s contents. Narrow the results by age or source. Leave **Keep package downloads for offline use** on if you may need them later. You can also protect a source or browser profile for this review. For browser files, quit your browsers and choose **Privacy → Clean browser cache → Check browser cache**. Keep anything you need offline. The app or browser may have to download it again.
 
 1. Select the items, choose **Preview move…** and check the names. Close any apps using the caches. Confirm **Move to Recovery** only when ready.
 2. Check the result for each item. **Recovery uses the same drive. Moving files there frees no space.**
 3. Choose **Undo move…**, or return to **Recovery → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
 
-Only standard and browser cache batches offer **Review deletion…**. Compiled scripts and browser page caches confirm with one button; package downloads still ask you to type **DELETE**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. For extra copies, app leftovers and project builds, Recovery lets you restore files or send them to your system Trash so emptying Trash frees the space.
+Only standard and browser cache batches offer **Review deletion…**. Type **DELETE** if asked, for example for package downloads, logs or temporary files. Permanent deletion cannot be undone. The result shows the change in free space when available. Other work may change the reading. For extra copies, app leftovers and project builds, Recovery lets you restore files or send them to your system Trash so emptying Trash frees the space.
 
 ### Review an app before removing it
 
@@ -942,7 +952,7 @@ Nobody has tried signing in to a Google account yet. Google may refuse it. Use y
 
 A profile keeps its own cookies and sign-ins after you close Browser. You start with **Personal**. The round button with a letter, beside **More**, shows the profile. To keep work apart, choose it, then **Add profile…**, and give the profile a name. Choose the button again to open a tab in another profile.
 
-To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains.
+To sign out everywhere in a profile, choose the bin beside the profile, **All site data** and **All time**. You can also remove just cookies or cached files. On Linux, only cached files offer shorter time ranges. To remove data for one site, choose the symbol beside its address and check the site name. This includes its subdomains. On Linux, this can also sign you out of other sites in the same profile.
 
 Save your work first. All website tabs in that profile go to sleep and lose unsaved text. Bookmarks, history and downloaded files stay.
 
@@ -960,13 +970,19 @@ If a download stops, choose the link on the page again. Browser cannot continue 
 
 To give a website a file, use its own upload button. Your system’s file window opens. The site may receive the file as soon as you choose it.
 
-To save a page as a PDF, choose **More → Print…**. On a Mac choose **PDF → Save as PDF**. On Linux choose **Print to File** and **PDF** if your system offers them. The printed page can look different from the website.
+### Keep a page as a file
+
+Choose **More → Save page as PDF** to keep the page in your Downloads folder. The PDF has pages of paper and can look different from the website. For a picture, choose **What you see** beside **Capture** in the same menu. On a Mac you can also choose **Whole page**. A very long page may only fit in a PDF.
+
+When the file is ready, open the list of downloads and choose **Open in QuireHut** to work on it in the PDF or picture tools. The same button appears for every finished download that QuireHut can open. Browser never opens a file by itself.
+
+If you moved or changed the file, choose **Open** in the main window and select it again. Browser won’t open a replacement with the same name.
 
 ### Tabs and bookmarks
 
 Choose **+** for a new tab. To open a link in another tab, right-click it, or hold Control (Command on a Mac) while you click. The new tab uses the same sign-in. Windows that a site opens for a sign-in also appear as tabs.
 
-Right-click a tab to duplicate, pin, mute or move it. A small sign shows which tab plays sound. Drag a tab to move it. Choose **Reopen closed tab** to bring one back.
+Right-click a tab to duplicate, pin, mute or move it. While a tab plays sound, the command bar also offers **Mute all tabs**. A small sign shows which tab plays sound. Drag a tab to move it. Choose **Reopen closed tab** to bring one back, or pick one of the last closed tabs on the new tab page.
 
 If a site warns about unsaved changes, Browser asks before it closes the tab or opens another page. **Stay** keeps the page open. Some sites never warn. Save your work on the site first.
 
@@ -984,13 +1000,29 @@ To find your tabs again after closing Browser, open **Browser settings** and tur
 
 If Browser says the saved tabs changed elsewhere, copy any new addresses you need and reopen Browser. Restore or dismiss the previous list before saving a new one.
 
+### Put tabs at the side or in groups
+
+Right-click a tab and choose **Tabs at the side**, or use **Browser settings**. Drag the edge to change the width. A narrow strip shows only symbols. On Windows the tabs stay on top.
+
+To make a group, drop a tab on the middle of another one, or right-click a tab and choose **New group with this tab**. Give the group a name and a colour. Click its name to fold it, and drag it to move all its tabs. **Close and keep** asks before closing the tabs and putting the group on the new tab page. Save your work first. Browser keeps the addresses, not what you typed on the pages. One click brings the group back. Only the first tab loads, and the others load when you select them.
+
+A group holds tabs of one profile. Private tabs, pinned tabs and local projects cannot join. A kept group saves shortened addresses, like bookmarks. The menu says so before you close the group, and Browser leaves a tab open when its address can’t be kept. Kept groups stay when you clear history. They go when you erase all site data of their profile for all time.
+
+### Find anything from one field
+
+Press ⌘⇧K on a Mac or Ctrl+Shift+K to open the command bar. It finds open tabs, groups, bookmarks, the last 100 recorded visits, closed tabs and commands. It searches only on this computer. Use the arrow keys and Enter, or Escape to close it.
+
+### More room for the page
+
+Press ⌘⇧D on a Mac or Ctrl+Shift+D for the compact view. One line with the name of the site stays above the page, so you always see where you are. Point at it to bring the bars back, or press ⌘L or Ctrl+L.
+
 ### When a page doesn’t load
 
 A bar under the address says what went wrong, such as a typing mistake in the name, no connection or a certificate that is not valid. Browser never opens a page with a bad certificate. If nothing else was open in the tab, choose **Open in default browser…** there. Otherwise the page before stays in view, and **Open in default browser…** under **More** is for that page. Press Escape to close the bar.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. Drag the line between them to give one page more room, or double-click it for two halves. **Swap panes** changes their sides and **Close split** returns to one page. To open a link there at once, right-click it and choose **Open Link in Split View**. The toolbar belongs to the current tab. To use it for the other page, choose its tab. On Linux you can also click that page. A private tab can only be paired with another private tab.
 
 ### Darken a page
 
@@ -1001,6 +1033,10 @@ Choose **More → Darken page** to darken the current site. Browser remembers th
 Choose **More → Send to Markdown Studio** to open the text of the page as a new Markdown document in the main window. It is taken from the page you see, without loading the page again. The document includes the address only when that is safe to save. Check the text and the file name before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
 If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for a page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for a page. This returns to the open document without replacing your edits.
+
+If you’ve moved to another page in the same tab, choose **More → Retry previous page in Studio**. Browser sends the text it kept from the earlier page. If Studio already opened it, choose **Show previous page in Studio**.
+
+Until Studio confirms a recovery copy or you close the document in Studio, Browser keeps the tab awake and won’t erase its profile’s site data. Closing the tab, its group or the window asks before discarding Browser’s copy of the page text.
 
 If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload a page to send a fresh copy.
 
@@ -1027,6 +1063,8 @@ Use Control on Linux and Windows, and Command on a Mac. They also work while a w
 | P | Print the page |
 | Shift+A | Find an open tab |
 | Shift+S | Open or close the split view |
+| Shift+K | Open the command bar |
+| Shift+D | Turn the compact view on or off |
 | 1 through 8 or 9 | Select a numbered tab or the last tab |
 
 On a Mac, press ⌘[ to go back or ⌘] to go forward. To use the trackpad, turn on **Swipe between pages** in **System Settings → Trackpad → More Gestures**.
@@ -1037,7 +1075,9 @@ In **Find in page**, press Enter for the next match and Shift+Enter for the one 
 
 Use the down arrow at the end of the tab strip to search open tabs by name or site. A check mark shows the current tab. Press Enter for the first match or Escape to cancel.
 
-Open **More → Tabs and resources** to see all tabs. Right-click a tab and choose **Put to sleep** to free its memory. It opens its page again when you select it, and text you typed there is lost. Browser never puts a tab to sleep by itself, so many open websites can use a lot of memory. A tab that plays sound, downloads a file or is pinned cannot sleep.
+Open **More → Tabs and resources** to see all tabs. Right-click a tab and choose **Put to sleep** to free its memory. It loads its page again when you select it, and text you typed there can be lost. A tab that plays sound, downloads a file or is pinned cannot sleep.
+
+Tabs do not go to sleep on a timer. Browser asks before putting a tab to sleep. Choose **Keep awake** if you still need to save your work. When you wake a tab, Browser tries to return to the same place on the page.
 
 ### Test a local project on Linux
 

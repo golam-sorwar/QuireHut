@@ -185,23 +185,7 @@ impl Candidate {
 
 pub(super) fn managed(name: &OsStr) -> bool {
     let n = name.to_string_lossy().to_ascii_lowercase();
-    matches!(
-        n.as_str(),
-        "cloudstorage"
-            | "mobile documents"
-            | "icloud drive"
-            | "google drive"
-            | "googledrive"
-            | "onedrive"
-            | "dropbox"
-            | "nextcloud"
-    ) || n.starts_with("onedrive - ")
-        || n.starts_with("dropbox (")
-        || n.ends_with(".icloud")
-        || super::space::library(&n)
-        || [".app", ".band", ".logicx", ".xcodeproj"]
-            .iter()
-            .any(|end| n.ends_with(end))
+    super::space::cloud(&n) || super::space::managed_package(&n)
 }
 
 fn listing(stop: &AtomicBool) -> Budget<'_> {
@@ -1013,7 +997,7 @@ impl Reviews {
         groups: &[Vec<String>],
     ) -> Result<cleanup::CarePlan> {
         let home = self.copies_scope(grant);
-        self.task(id, home.is_none().then_some(grant), |scope, stop| {
+        self.plan_task(id, home.is_none().then_some(grant), plans, |scope, stop| {
             let scope = scope.or(home).ok_or_else(unavailable)?;
             scope.root.check()?;
             // Only the members of one explicit, still-current content comparison qualify.

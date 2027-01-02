@@ -20,6 +20,8 @@ In a [scrolling check](benchmarks.md#scanned-pdf-scrolling-on-linux) at double d
 
 ## QuireHut Computer Care
 
+A [check on Linux](benchmarks.md#quirehut-computer-care-checks-on-linux) with 4,500 generated browser cache files took a median of 1.07 seconds, the same as in 1.8.0. Peak memory was 387 MiB, up from 378 MiB in 1.8.0. Checking again now measures the drive afresh, which takes more processor time. These were development builds.
+
 On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. A later version moved 2,000 similar files in about 1.6 seconds, where the earlier one took about 13.5 seconds on the same Mac. These times measure a local move and restore, without a permanent deletion.
 
 A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.
@@ -174,9 +176,11 @@ The [local build and test measurements](benchmarks.md#continuous-integration) co
 
 Browser uses no memory and no process while it is closed. On Linux and macOS, none of its processes remained after closing.
 
-With [ten ordinary websites open](benchmarks.md#websites-on-macos) on macOS 27, Browser and the engine used 3,659 MB in all, and Safari used 4,034 MB with the same pages. An empty window used 88 MB, and Safari 156 MB. Each figure is one run. Most of the memory belongs to the websites. Linux was not measured with websites.
+With [ten ordinary websites open](benchmarks.md#websites-on-macos) on macOS 27, Browser and the engine used 3,659 MB in all, and Safari used 4,034 MB with the same pages. An empty window used 88 MB, and Safari 156 MB. Each figure is one run. Most of the memory belongs to the websites. Linux was not measured with these websites.
 
-The program grew by about 1.1 MB on macOS and 0.7 MB on Linux, because the engine belongs to the system. The time to the first window and 25 open tabs were not measured.
+With [25 websites open](benchmarks.md#sleeping-tabs-on-macos), Browser used 6,283 MB after five minutes, close to the 6,380 MB of 1.7.0. With ten tabs it used 53.7% of one processor core after five minutes, above the goal of 10%. We tested putting tabs to sleep on a timer but left it out of the download because Browser cannot always tell whether a page has unfinished work.
+
+The engine belongs to the system. Smaller pictures in Computer Care also saved space in the programs we measured.
 
 In [three Linux development runs](benchmarks.md#browser-preview-on-linux) before websites opened, median Home memory was 233.21 MiB with Browser closed, compared with 230.14 MiB on the original build. Both missed the 200 MiB target in this environment. No separate Browser helper was present on Home.
 

@@ -21,7 +21,7 @@ mod unfinished;
 mod watch;
 
 pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchPlace};
-pub use ff_export::files::natural;
+pub use ff_export::{files::natural, Identity};
 pub use film::OpenedFilmProject;
 pub use history::{HistoryItem, Visit};
 pub use last_tabs::{EarlierTab, LastTabsAsk, OpenTab};

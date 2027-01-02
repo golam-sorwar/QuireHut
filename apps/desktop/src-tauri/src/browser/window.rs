@@ -1,10 +1,11 @@
 //! Native webview construction, local document protocols and pane layout.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "project-preview"))]
 use super::readers;
 use super::{actions::command, editor, tabs::PAGES, Action, Page, Result, Tabs};
 #[cfg(feature = "project-preview")]
 use super::{
     profile_id::{spell, Id},
+    profiles::DataRequest,
     project::{Membership, Shared},
 };
 use std::borrow::Cow;
@@ -13,7 +14,7 @@ use tao::dpi::LogicalSize;
 use tao::{event_loop::EventLoopProxy, window::Window};
 use wry::{http, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder};
 
-pub(super) const BAR: u32 = 82;
+pub(super) const BAR: u32 = 78;
 /// Whether the toolbar can lie over a page, so that the page stays in view under a menu.
 /// Child windows on Windows cannot show what is below them.
 pub(super) const OVER_PAGE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
@@ -28,36 +29,39 @@ pub(super) struct Panel {
     /// Everything around a dialog is dimmed.
     pub dialog: bool,
 }
+/// Lower bound: the one line of the compact view, which always names the site.
+pub(super) const MIN_CHROME: u32 = 28;
+/// Tabs at the side: only their symbols, and the widest they can be.
+pub(super) const SIDE_RAIL: u32 = 52;
+pub(super) const SIDE_MAX: u32 = 360;
+/// The tabs at the side give way before a page gets narrower than this.
+const NARROWEST: u32 = 320;
+/// Between the two pages of a split view. The toolbar lies behind it and moves the border there.
+const GAP: u32 = 6;
 /// Upper bound for toolbar chrome reported by the trusted controls.
 pub(super) const MAX_CHROME: u32 = 480;
 
-/// Toolbar and content geometry in logical pixels: (toolbar height, content top, content height).
-/// While a page is open the toolbar is `chrome` tall (at least `BAR`) so chrome below the
-/// header, such as the handoff bar or a Studio notice, stays visible.
-fn chrome_geometry(window_height: u32, page_open: bool, chrome: u32) -> (u32, u32, u32) {
-    let window_height = window_height.max(1);
-    let chrome = chrome.clamp(BAR, MAX_CHROME);
-    if !page_open {
-        return (window_height, chrome, window_height.saturating_sub(chrome).max(1));
-    }
-    let bar = chrome.min(window_height);
-    (bar, bar, window_height.saturating_sub(bar).max(1))
+/// A rectangle in the window, in logical pixels: x, y, width and height.
+type Area = (u32, u32, u32, u32);
+
+/// The one rectangle for pages: below the toolbar, which grows for notices, and right of the tabs at the side.
+fn page_area(width: u32, height: u32, chrome: u32, side: u32) -> Area {
+    let (width, height) = (width.max(1), height.max(1));
+    let top = chrome.clamp(MIN_CHROME, MAX_CHROME).min(height);
+    let side = [side.min(SIDE_MAX), side.min(SIDE_RAIL)]
+        .into_iter()
+        .find(|side| width >= side + NARROWEST)
+        .unwrap_or(0);
+    (side, top, width - side, (height - top).max(1))
 }
 
-/// Side-by-side split pane bounds in logical pixels: `(left, right)` as `(x, y, width, height)`.
-/// Both panes sit below the dynamic toolbar height and never overlap.
-#[cfg(any(not(target_os = "linux"), test))]
-type PaneBounds = (u32, u32, u32, u32);
-
-#[cfg(any(not(target_os = "linux"), test))]
-fn split_geometry(window_width: u32, window_height: u32, chrome: u32) -> (PaneBounds, PaneBounds) {
-    let width = window_width.max(2);
-    let (_, top, body_height) = chrome_geometry(window_height, true, chrome);
-    let gap = if width >= 3 { 1 } else { 0 };
-    let left_w = ((width - gap) / 2).max(1);
-    let right_x = left_w + gap;
-    let right_w = width.saturating_sub(right_x).max(1);
-    ((0, top, left_w, body_height), (right_x, top, right_w, body_height))
+/// The two pages of a split view. `ratio` is the part of the left one in percent.
+fn split_area((x, y, width, height): Area, ratio: u32) -> (Area, Area) {
+    let width = width.max(2);
+    let gap = GAP.min(width - 2);
+    let left = ((width - gap) * ratio.clamp(25, 75) / 100).max(1);
+    let after = left + gap;
+    ((x, y, left, height), (x + after, y, width - after, height))
 }
 
 const FIXTURE: &str = if cfg!(feature = "browser-fixtures") {
@@ -162,20 +166,24 @@ pub(super) struct Host {
     pub window: Window,
     #[cfg(target_os = "linux")]
     header: gtk::Box,
-    /// Keeps the page below the toolbar, which lies over both.
+    /// Holds the toolbar and the pages. Either can lie in front.
     #[cfg(target_os = "linux")]
-    spacer: gtk::Box,
+    layers: gtk::Overlay,
     #[cfg(target_os = "linux")]
     pub fullscreen: std::cell::Cell<Option<u64>>,
-    /// The part of the toolbar that is drawn over a page: its height, and the open menu or dialog.
+    /// The toolbar leaves the pages out when it draws, except for the menu or dialog in here.
     #[cfg(target_os = "linux")]
-    cut: std::rc::Rc<std::cell::Cell<Option<(u32, Panel)>>>,
+    cut: std::rc::Rc<std::cell::Cell<Option<Option<Panel>>>>,
     #[cfg(target_os = "linux")]
     pub body: gtk::Box,
     #[cfg(windows)]
     profiles: tempfile::TempDir,
     /// Height the trusted toolbar needs, reported by the controls.
     pub chrome: std::cell::Cell<u32>,
+    /// Room for tabs at the left of the page.
+    pub side: std::cell::Cell<u32>,
+    /// The part of the left page in a split view, in percent.
+    pub ratio: std::cell::Cell<u32>,
     pub overlay: std::cell::Cell<bool>,
     /// Where the menu or dialog of the overlay is.
     pub panel: std::cell::Cell<Option<Panel>>,
@@ -203,20 +211,18 @@ impl Host {
             let root = window.default_vbox().ok_or("Missing window container")?;
             let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            column.pack_start(&spacer, false, false, 0);
-            column.pack_start(&body, true, true, 0);
             let layers = gtk::Overlay::new();
-            layers.add(&column);
             layers.add_overlay(&header);
+            layers.add_overlay(&body);
+            // The space between two pages belongs to the toolbar behind it.
+            layers.set_overlay_pass_through(&body, true);
             let cut = std::rc::Rc::new(std::cell::Cell::new(None));
-            let part = cut.clone();
+            let (part, pages) = (cut.clone(), body.clone());
             header.connect_draw(move |header, paper| {
-                let Some((bar, panel)) = part.get() else {
+                let Some(panel) = part.get() else {
                     return gtk::glib::Propagation::Proceed;
                 };
-                cut_out(paper, f64::from(header.allocated_width()), f64::from(bar), panel);
+                cut_out(paper, header, &pages, panel);
                 // GTK forgets the cut after this handler, so the toolbar is drawn here.
                 for view in header.children() {
                     header.propagate_draw(&view, paper);
@@ -224,22 +230,18 @@ impl Host {
                 gtk::glib::Propagation::Stop
             });
             root.pack_start(&layers, true, true, 0);
-            for part in [
-                layers.upcast_ref::<gtk::Widget>(),
-                column.upcast_ref(),
-                spacer.upcast_ref(),
-                header.upcast_ref(),
-            ] {
-                part.show();
-            }
+            layers.show();
+            header.show();
             Ok(Self {
                 window,
                 header,
-                spacer,
+                layers,
                 fullscreen: std::cell::Cell::default(),
                 cut,
                 body,
                 chrome: std::cell::Cell::new(BAR),
+                side: std::cell::Cell::default(),
+                ratio: std::cell::Cell::new(50),
                 overlay: std::cell::Cell::new(false),
                 panel: std::cell::Cell::default(),
                 #[cfg(feature = "project-preview")]
@@ -251,6 +253,8 @@ impl Host {
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
             chrome: std::cell::Cell::new(BAR),
+            side: std::cell::Cell::default(),
+            ratio: std::cell::Cell::new(50),
             overlay: std::cell::Cell::new(false),
             panel: std::cell::Cell::default(),
             #[cfg(feature = "project-preview")]
@@ -283,22 +287,18 @@ impl Host {
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn site_data(&self, id: Id, host: String, done: Box<dyn FnOnce(Option<String>)>) {
-        let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
-        match session {
-            Ok(session) => super::backend::active().site_data(session, &self.data, host, done),
-            Err(_) => done(None),
-        }
+    pub fn begin_data(&self, id: Id, request: DataRequest) -> std::result::Result<(Id, Shared), &'static str> {
+        self.members.borrow_mut().begin_data(id, request)
     }
 
-    /// Erases what websites kept in a profile. `done` comes later.
     #[cfg(feature = "project-preview")]
-    pub fn erase_profile(&self, id: Id, scope: web_engine::Erase, done: Box<dyn FnOnce(bool)>) {
-        let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
-        match session {
-            Ok(session) => super::backend::active().erase(session, &self.data, scope, done),
-            Err(_) => done(false),
-        }
+    pub fn finish_data(&self, ticket: Id, request: DataRequest) -> Option<Id> {
+        self.members.borrow_mut().finish_data(ticket, request)
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn erasing(&self) -> bool {
+        self.members.borrow().erasing()
     }
 
     /// Whether this is the profile of tabs that name none.
@@ -425,6 +425,16 @@ impl Host {
     }
 
     pub fn layout(&self, toolbar: &WebView, tabs: &Tabs<WebView>) -> Result<()> {
+        // A tab that sleeps keeps its profile open, or it would wake up signed out. Only websites count.
+        #[cfg(feature = "project-preview")]
+        {
+            let first = self.profile_id(None);
+            let website = |tab: &readers::Tab| tab.loaded() && !tab.local_project() || tab.url().is_some();
+            let has = |id| move |tab: &readers::Tab| !tab.private && website(tab) && tab.profile.or(first) == Some(id);
+            self.members
+                .borrow_mut()
+                .hold(|id| tabs.readers.slots.iter().any(has(id)));
+        }
         // A menu or a question of the toolbar takes the whole window.
         let covered = tabs.dialog || self.overlay.get();
         let current = tabs
@@ -433,16 +443,15 @@ impl Host {
         let foreground = tabs.readers.active().id;
         let secondary = tabs.readers.split_tab().map(|t| t.id);
         #[cfg(target_os = "linux")]
-        let secondary = {
-            use gtk::prelude::WidgetExt;
+        let video = {
             let video = self.fullscreen.get() == Some(foreground) && current == Some(Page::Web) && !covered;
             if !video {
                 self.fullscreen.set(None);
             }
-            self.header.set_visible(!video);
-            self.spacer.set_visible(!video);
-            secondary.filter(|_| !video)
+            video
         };
+        #[cfg(target_os = "linux")]
+        let secondary = secondary.filter(|_| !video);
         let split_active = current == Some(Page::Web) && secondary.is_some();
         for tab in &tabs.readers.slots {
             let show_tab = current == Some(Page::Web) && (tab.id == foreground || Some(tab.id) == secondary);
@@ -455,37 +464,48 @@ impl Host {
                 view.set_visible(current == Some(page))?;
             }
         }
+        let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
+        // Before GTK knows the height, the toolbar may be as tall as it likes.
+        let height = if size.height == 0 { MAX_CHROME } else { size.height };
+        // Child windows on Windows cannot lie behind each other, so the tabs stay on top there.
+        let side = if OVER_PAGE { self.side.get() } else { 0 };
+        let page = page_area(size.width, height, self.chrome.get(), side);
+        let (left, right) = split_area(page, self.ratio.get());
+        // The toolbar fills the window behind the pages when it has something to show beside them. A menu or a question
+        // brings it to the front.
+        let beside = OVER_PAGE && current.is_some() && (page.0 > 0 || split_active);
+        let behind = beside && !covered;
+        let full = current.is_none() || covered || beside;
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
-            // Use the real window height so the toolbar can grow past `BAR`; an unknown
-            // (zero) height falls back to the largest chrome instead of clamping to `BAR`.
-            let height = self
-                .window
-                .inner_size()
-                .to_logical::<u32>(self.window.scale_factor())
-                .height;
-            let window_height = if height == 0 { MAX_CHROME } else { height.max(BAR) };
-            let (toolbar_height, _, _) = chrome_geometry(window_height, current.is_some(), self.chrome.get());
+            let _ = toolbar;
+            self.header.set_visible(!video);
             // GTK treats a request as a minimum, so a toolbar that fills the window asks for nothing.
-            let full = current.is_none() || covered;
             self.header
                 .set_valign(if full { gtk::Align::Fill } else { gtk::Align::Start });
-            self.header
-                .set_height_request(if full { -1 } else { toolbar_height as i32 });
-            self.spacer.set_height_request(toolbar_height as i32);
+            self.header.set_height_request(if full { -1 } else { page.1 as i32 });
+            let (start, top) = if video { (0, 0) } else { (page.0, page.1) };
+            self.body.set_margin_start(start as i32);
+            self.body.set_margin_top(top as i32);
+            if behind {
+                self.layers.reorder_overlay(&self.body, -1);
+            } else {
+                self.layers.reorder_overlay(&self.header, -1);
+            }
             let panel = self
                 .panel
                 .get()
                 .filter(|_| covered && !tabs.dialog && current.is_some());
-            self.cut.set(panel.map(|panel| (toolbar_height, panel)));
+            // Behind a page that moves, drawing the toolbar too would cost half as much again.
+            self.cut.set(panel.map(Some).or(behind.then_some(None)));
             self.header.queue_draw();
             self.body.set_orientation(if split_active {
                 gtk::Orientation::Horizontal
             } else {
                 gtk::Orientation::Vertical
             });
-            self.body.set_homogeneous(split_active);
+            self.body.set_spacing(if split_active { GAP as i32 } else { 0 });
             if split_active {
                 let place = |tab: &readers::Tab, pos: i32| {
                     if let Some(project) = &tab.project {
@@ -497,41 +517,42 @@ impl Host {
                     place(right, 1);
                 }
             }
+            // A page would like to be as wide as its content, and GTK gives it that before the other page gets anything.
+            // So both ask for exactly their part. A single page takes the room there is.
+            let widths = [left.2 as i32, right.2 as i32];
+            for (at, view) in self.body.children().iter().enumerate() {
+                view.set_width_request(widths.get(at).copied().filter(|_| split_active).unwrap_or(-1));
+            }
             self.body.set_visible(current.is_some());
-            let _ = toolbar;
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
-            let bounds = |y, height| wry::Rect {
-                position: tao::dpi::LogicalPosition::new(0, y).into(),
-                size: LogicalSize::new(size.width.max(1), height).into(),
-            };
-            let (toolbar_height, top, body_height) = chrome_geometry(size.height, current.is_some(), self.chrome.get());
-            let full = if covered { size.height.max(1) } else { toolbar_height };
-            toolbar.set_bounds(bounds(0, full))?;
-            let rect = |(x, y, w, h)| wry::Rect {
+            let rect = |(x, y, width, height)| wry::Rect {
                 position: tao::dpi::LogicalPosition::new(x, y).into(),
-                size: LogicalSize::new(w, h).into(),
+                size: LogicalSize::new(width, height).into(),
             };
-            let body = bounds(top, body_height);
+            let tall = if full { height.max(1) } else { page.1 };
+            toolbar.set_bounds(rect((0, 0, size.width.max(1), tall)))?;
+            #[cfg(target_os = "macos")]
+            stack(toolbar, behind);
+            #[cfg(windows)]
+            let _ = behind;
             if split_active {
-                let (left, right) = split_geometry(size.width, size.height, self.chrome.get());
                 if let Some((first, second)) = tabs.readers.panes() {
-                    for (tab, bounds) in [(first, rect(left)), (second, rect(right))] {
+                    for (tab, area) in [(first, left), (second, right)] {
                         if let Some(project) = &tab.project {
-                            project.set_bounds(bounds)?;
+                            project.set_bounds(rect(area))?;
                         }
                     }
                 }
             } else {
                 if current == Some(Page::Web) {
                     if let Some(project) = &tabs.readers.active().project {
-                        project.set_bounds(body)?;
+                        project.set_bounds(rect(page))?;
                     }
                 }
                 if let Some(view) = current.and_then(|page| tabs.view(page)) {
-                    view.set_bounds(body)?;
+                    view.set_bounds(rect(page))?;
                 }
             }
         }
@@ -539,41 +560,88 @@ impl Host {
     }
 }
 
-/// Leaves only the bar and the open menu or dialog of the toolbar, so that the page shows around them.
+/// Puts the toolbar behind all pages or in front of them. A new page starts below everything, so this looks at the order
+/// itself and not at what was asked for last.
+#[cfg(target_os = "macos")]
+fn stack(toolbar: &WebView, behind: bool) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use wry::WebViewExtMacOS;
+    let view = toolbar.webview();
+    let this: *const AnyObject = std::ptr::from_ref(&*view).cast();
+    // SAFETY: Called from the event loop on the main thread. The toolbar is held here while it moves, a view in a window has
+    // a parent with a list of views, and the types are those of NSView, NSArray and NSWindow.
+    unsafe {
+        let parent: *mut AnyObject = msg_send![this, superview];
+        let window: *mut AnyObject = msg_send![this, window];
+        if parent.is_null() || window.is_null() {
+            return;
+        }
+        let all: *mut AnyObject = msg_send![parent, subviews];
+        let outer: *mut AnyObject = if behind {
+            msg_send![all, firstObject]
+        } else {
+            msg_send![all, lastObject]
+        };
+        if std::ptr::eq(outer, this) {
+            return;
+        }
+        let first: *mut AnyObject = msg_send![window, firstResponder];
+        // NSWindowBelow and NSWindowAbove.
+        let order: isize = if behind { -1 } else { 1 };
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let () = msg_send![parent, addSubview: this, positioned: order, relativeTo: none];
+        // A view that moves loses the keyboard.
+        let _: bool = msg_send![window, makeFirstResponder: first];
+    }
+}
+
+/// Leaves everything of the toolbar that is beside the pages, and its open menu or dialog.
 #[cfg(target_os = "linux")]
-fn cut_out(paper: &gtk::cairo::Context, width: f64, bar: f64, panel: Panel) {
+fn cut_out(paper: &gtk::cairo::Context, header: &gtk::Box, pages: &gtk::Box, panel: Option<Panel>) {
+    use gtk::prelude::*;
     use std::f64::consts::{FRAC_PI_2, PI};
-    let Panel {
-        x,
-        y,
-        width: wide,
-        height: tall,
-        dialog,
-    } = panel;
-    let (x, y, wide, tall) = (f64::from(x), f64::from(y), f64::from(wide), f64::from(tall));
-    if dialog {
+    if panel.is_some_and(|panel| panel.dialog) {
         paper.set_source_rgba(0.0, 0.0, 0.0, 0.35);
         let _ = paper.paint();
     }
-    // The corners of `.popup` and of the dialogs in the style sheet.
-    let round = match (dialog, x) {
-        // The settings fill the window.
-        (true, 0.0) => 0.0,
-        (true, _) => 16.0,
-        (false, _) => 13.0,
-    };
     paper.new_path();
-    paper.rectangle(0.0, 0.0, width, bar);
-    paper.new_sub_path();
-    for (x, y, turn) in [
-        (x + wide - round, y + round, -FRAC_PI_2),
-        (x + wide - round, y + tall - round, 0.0),
-        (x + round, y + tall - round, FRAC_PI_2),
-        (x + round, y + round, PI),
-    ] {
-        paper.arc(x, y, round, turn, turn + FRAC_PI_2);
+    let size = |view: &gtk::Widget| (f64::from(view.allocated_width()), f64::from(view.allocated_height()));
+    let (width, height) = size(header.upcast_ref());
+    paper.rectangle(0.0, 0.0, width, height);
+    for page in pages.children().iter().filter(|page| page.is_visible()) {
+        if let Some((x, y)) = page.translate_coordinates(header, 0, 0) {
+            let (width, height) = size(page);
+            // Drawn the other way round, a rectangle is a hole.
+            paper.rectangle(f64::from(x) + width, f64::from(y), -width, height);
+        }
     }
-    paper.close_path();
+    if let Some(Panel {
+        x,
+        y,
+        width,
+        height,
+        dialog,
+    }) = panel
+    {
+        let (x, y, width, height) = (f64::from(x), f64::from(y), f64::from(width), f64::from(height));
+        // The corners of `.popup` and of the dialogs in the style sheet.
+        let round = match (dialog, x) {
+            // The settings fill the window.
+            (true, 0.0) => 0.0,
+            (true, _) => 16.0,
+            (false, _) => 13.0,
+        };
+        paper.new_sub_path();
+        for (x, y, turn) in [
+            (x + width - round, y + round, -FRAC_PI_2),
+            (x + width - round, y + height - round, 0.0),
+            (x + round, y + height - round, FRAC_PI_2),
+            (x + round, y + round, PI),
+        ] {
+            paper.arc(x, y, round, turn, turn + FRAC_PI_2);
+        }
+        paper.close_path();
+    }
     paper.clip();
 }
 
@@ -582,7 +650,7 @@ fn cut_out(paper: &gtk::cairo::Context, width: f64, bar: f64, panel: Panel) {
 #[cfg(any(target_os = "macos", feature = "project-preview"))]
 pub(super) fn press(toolbar: &WebView, tabs: &Tabs<WebView>, key: &str, shift: bool) {
     let finds = tabs.library_open || tabs.resources || tabs.readers.active().project.is_some();
-    let fields = matches!(key, "F6" | "l" | "t" | "n" | "h" | "y" | "a" | "j") || key == "p" && shift;
+    let fields = matches!(key, "F6" | "l" | "t" | "n" | "h" | "y" | "a" | "j") || matches!(key, "p" | "k") && shift;
     if fields || key == "f" && finds {
         let _ = toolbar.focus();
     }
@@ -638,50 +706,53 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_grows_for_chrome_below_the_header_while_a_page_is_open() {
-        // Handoff inactive: the fixed header height.
-        assert_eq!(chrome_geometry(400, true, BAR), (82, 82, 318));
-        // Handoff bar active: toolbar grows and the page moves down by the same amount.
-        assert_eq!(chrome_geometry(700, true, 172), (172, 172, 528));
-        // Resize keeps the expanded toolbar and shrinks the page.
-        assert_eq!(chrome_geometry(400, true, 172), (172, 172, 228));
-        // No page open: the toolbar fills the window.
-        assert_eq!(chrome_geometry(700, false, 172), (700, 172, 528));
-        // Never smaller than the header, never taller than the window.
-        assert_eq!(chrome_geometry(700, true, 40), (82, 82, 618));
-        assert_eq!(chrome_geometry(150, true, 172), (150, 150, 1));
-        // Linux header request: with the real window height the toolbar expands above `BAR`.
-        assert_eq!(chrome_geometry(800, true, 172), (172, 172, 628));
-        assert_eq!(chrome_geometry(800, true, MAX_CHROME), (480, 480, 320));
-        // Passing `BAR` as the window height would clamp the expansion back to `BAR`.
-        assert_eq!(chrome_geometry(BAR, true, 172).0, BAR);
-        // An unknown window height falls back to the largest chrome, not `BAR`.
-        assert_eq!(chrome_geometry(MAX_CHROME, true, 172).0, 172);
+    fn a_page_gets_the_room_below_the_toolbar_and_beside_the_tabs() {
+        assert_eq!(page_area(1024, 700, BAR, 0), (0, 78, 1024, 622));
+        // A notice makes the toolbar grow, and the page moves down by the same amount.
+        assert_eq!(page_area(1024, 400, 172, 0), (0, 172, 1024, 228));
+        // Never smaller than the compact line, never taller than the window or the largest toolbar.
+        assert_eq!(page_area(1024, 700, 20, 0), (0, 28, 1024, 672));
+        assert_eq!(page_area(1024, 150, 172, 0), (0, 150, 1024, 1));
+        assert_eq!(page_area(1024, 800, 999, 0), (0, 480, 1024, 320));
+        assert_eq!(page_area(1024, 700, 44, 240), (240, 44, 784, 656));
+        assert_eq!(page_area(0, 0, BAR, 240), (0, 1, 1, 1));
     }
 
     #[test]
-    fn split_geometry_divides_width_without_overlap_below_dynamic_toolbar() {
-        let (left, right) = split_geometry(1024, 700, 112);
-        assert_eq!(left, (0, 112, 511, 588));
-        assert_eq!(right, (512, 112, 512, 588));
-        assert!(left.0 + left.2 < right.0);
-        assert_eq!(right.0 + right.2, 1024);
+    fn tabs_at_the_side_give_way_before_a_page_gets_too_narrow() {
+        for (width, asked, side) in [
+            (560, 240, 240),
+            (559, 240, SIDE_RAIL),
+            (560, SIDE_MAX, SIDE_RAIL),
+            (680, SIDE_MAX, SIDE_MAX),
+            (2000, 999, SIDE_MAX),
+            (372, 240, SIDE_RAIL),
+            (371, 240, 0),
+            (371, SIDE_RAIL, 0),
+        ] {
+            let (x, _, page, _) = page_area(width, 700, 44, asked);
+            assert_eq!((x, page), (side, width - side), "{asked} of {width}");
+        }
+    }
 
-        // Odd width and expanded toolbar (handoff/split bar active).
-        let (l2, r2) = split_geometry(1025, 700, 180);
-        assert_eq!(l2, (0, 180, 512, 520));
-        assert_eq!(r2, (513, 180, 512, 520));
-        assert_eq!(r2.0 + r2.2, 1025);
-
-        // Toolbar clamped to MAX_CHROME.
-        let (l3, r3) = split_geometry(800, 700, 999);
-        assert_eq!(l3.1, MAX_CHROME);
-        assert_eq!(r3.1, MAX_CHROME);
-        assert_eq!(l3.3, 700 - MAX_CHROME);
-
-        // Narrowest degenerate window still produces non-overlapping >= 1px panes.
-        let (l4, r4) = split_geometry(2, 120, 112);
-        assert_eq!(l4, (0, 112, 1, 8));
-        assert_eq!(r4, (1, 112, 1, 8));
+    #[test]
+    fn two_pages_share_the_room_of_one_with_a_gap_between_them() {
+        for width in [2, 7, 8, 560, 1024, 1025] {
+            for ratio in [0, 25, 30, 50, 75, 99] {
+                let page = (52, 112, width, 588);
+                let (left, right) = split_area(page, ratio);
+                assert!(
+                    left.2 > 0 && right.2 > 0 && left.0 + left.2 <= right.0,
+                    "{width} {ratio}"
+                );
+                assert_eq!((left.0, right.0 + right.2), (52, 52 + width));
+                assert_eq!((left.1, left.3, right.1, right.3), (112, 588, 112, 588));
+                assert!(width < 8 || right.0 - left.0 - left.2 == GAP);
+            }
+        }
+        let page = page_area(1024, 700, BAR, 0);
+        assert_eq!(split_area(page, 50), ((0, 78, 509, 622), (515, 78, 509, 622)));
+        assert_eq!(split_area(page, 30), ((0, 78, 305, 622), (311, 78, 713, 622)));
+        assert_eq!(split_area(page, 10), split_area(page, 25));
     }
 }

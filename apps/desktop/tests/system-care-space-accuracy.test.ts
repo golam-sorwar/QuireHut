@@ -447,6 +447,22 @@ it('does not silently fall back to another picker after cancellation, identity f
   w.unmount();
 });
 
+it('does not start a drive scan after closing while the saved map loads', async () => {
+  settings.careFolderChoice = true;
+  settings.careSaveMap = true;
+  let finish!: () => void;
+  const saved = new Promise<void>((resolve) => (finish = resolve));
+  call.mockImplementation(async (name: string) => (name === 'careSavedMap' ? saved : null));
+  const { w, names } = tab();
+  await flushPromises();
+  expect(names()).toContain('careSavedMap');
+  w.unmount();
+  finish();
+  await flushPromises();
+  settings.careSaveMap = undefined;
+  expect(names()).not.toContain('careSpace');
+});
+
 it('keeps the saved map in view until the complete reading replaces it', async () => {
   settings.careFolderChoice = true;
   settings.careSaveMap = true;

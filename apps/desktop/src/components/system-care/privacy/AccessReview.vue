@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { computed, inject, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import CareIcon from '../CareIcon.vue';
 import { call } from '@/lib/bridge';
 import { copyText } from '@/lib/clipboard';
 import { settings, saveSettings, savingSettings } from '@/lib/store';
+import { initialAccess } from '@/lib/system-care/review';
 import {
   permissions,
   readings,
@@ -17,7 +18,7 @@ import {
 } from '@/lib/system-care/privacy/permissions';
 const props = defineProps<{ platform?: string; busy?: boolean }>();
 defineEmits<{ choose: [] }>();
-const active = ref<Permission>('folders');
+const active = ref<Permission>(inject(initialAccess, null)?.() ?? 'folders');
 const current = computed(() => permissions.find((row) => row.id === active.value) ?? permissions[0]);
 const info = computed(() => explanation(active.value, props.platform));
 const mac = computed(() => props.platform === 'macos');
@@ -32,10 +33,20 @@ const status = (id: Permission) =>
   statusFor(id, props.platform, id === 'folders' || id === 'protected' ? evidence.value[id] : [], version.value);
 function label(id: Permission) {
   if (mac.value && (id === 'folders' || id === 'protected') && choice(id) === false) return 'Checks off';
+  if (mac.value && (id === 'folders' || id === 'protected') && evidence.value[id].length && status(id) === 'unknown')
+    return 'Access unknown';
   return statusLabels[status(id)];
 }
 const places = computed(() => (scope.value ? readings(scope.value, evidence.value[scope.value]) : []));
 const denied = computed(() => places.value.some((row) => row.status === 'blocked' || row.status === 'partial'));
+const accessNotes = {
+  allowed: 'This location was readable at the last check.',
+  blocked: 'The system denied access. Leave it out or review this permission.',
+  partial: 'Only some folders could be read. The rest stay out of the results.',
+  missing: 'Folder not found. Its permission is unknown.',
+  unknown: 'Access could not be verified. Leave it out or check again.',
+  unused: '',
+};
 const message = ref('');
 const asking = ref(false);
 const pending = ref(false);
@@ -93,7 +104,7 @@ async function inspect(key: Scope | null) {
     const lost = places.value.some((row, i) => row.status === 'blocked' && previously[i]?.status === 'allowed');
     message.value = lost
       ? 'Your Mac no longer allows this access. Allow it again, or leave it.'
-      : denied.value
+      : places.value.some((row) => row.status === 'blocked')
         ? "Your Mac didn't let us look here."
         : places.value.some((row) => row.status === 'missing')
           ? 'A folder was missing. Its permission is unknown.'
@@ -213,13 +224,16 @@ async function copy() {
           <dt>And without it?</dt>
           <dd>{{ info.without }}</dd>
         </dl>
-        <div v-if="scope === 'folders' && evidence.folders.length" class="results">
-          <small v-for="place in places" :key="place.name">{{ place.name }} · {{ statusLabels[place.status] }}</small>
+        <div v-if="scope && evidence[scope].length" class="results">
+          <small v-for="place in places" :key="place.name" :class="place.status">
+            <strong>{{ place.name }} · {{ place.status === 'unknown' ? 'Access unknown' : statusLabels[place.status] }}</strong>
+            {{ accessNotes[place.status] }}
+          </small>
         </div>
         <details @toggle="directions">
           <summary>{{ denied ? 'See why' : 'How does it work?' }}</summary>
           <p>{{ info.how }}</p>
-          <p v-if="mac && (active !== 'protected' || opted)">{{ macSteps(active, version) }}</p>
+          <p v-if="mac && active !== 'protected'">{{ macSteps(active, version) }}</p>
           <p v-if="scope">If your Mac asks to quit and reopen, finish your jobs and save your work first.</p>
           <p>If this setting is locked, your organisation manages it. Leave it as it is.</p>
         </details>
@@ -436,9 +450,11 @@ details p,
   margin: 3px 6px 0 0;
 }
 .results {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
+  display: grid;
+  gap: 8px;
+}
+.results strong {
+  display: block;
 }
 footer {
   padding: 10px 12px;

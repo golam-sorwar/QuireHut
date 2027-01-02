@@ -18,17 +18,24 @@ url = "2"
 # No default features here: they bring libraries that the app does not have yet.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+libc = "0.2"
+tempfile.workspace = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "objc2-core-foundation",
     "NSApplication",
+    "NSBitmapImageRep",
     "NSEvent",
     "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
     "NSMenu",
     "NSMenuItem",
     "NSOpenPanel",
+    "NSPDFImageRep",
     "NSPanel",
     "NSPrintInfo",
     "NSPrintOperation",
@@ -85,9 +92,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationDelegate",
     "WKNavigationResponse",
     "WKOpenPanelParameters",
+    "WKPDFConfiguration",
     "WKPreferences",
     "WKProcessPool",
     "WKSecurityOrigin",
+    "WKSnapshotConfiguration",
     "WKUIDelegate",
     "WKUserContentController",
     "WKWebView",

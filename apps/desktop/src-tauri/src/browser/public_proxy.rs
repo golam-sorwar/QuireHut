@@ -83,7 +83,7 @@ mod guard {
     };
     use tauri::Url;
     use tokio::{
-        io::{copy_bidirectional_with_sizes, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+        io::{split, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
         net::TcpStream,
         sync::{Notify, OwnedSemaphorePermit, Semaphore},
         task::{spawn_blocking, JoinSet},
@@ -115,8 +115,11 @@ mod guard {
     const HEAD_START: Duration = Duration::from_millis(250);
     /// Addresses of one name to try. Each is a socket while it waits for an answer.
     const ATTEMPTS: usize = 8;
-    /// One for each direction of a connection.
+    /// One for each direction of a connection. There can be hundreds of them, and most stay short.
     const BUFFER: usize = 8 * 1024;
+    /// From here on a transfer is a long one, and gets more room. It then takes a third of the time.
+    const LONG: usize = 1024 * 1024;
+    const LARGE_BUFFER: usize = 64 * 1024;
     const HEAD_BYTES: usize = 64 * 1024;
     const REASONS: usize = 32;
     /// The first byte of SOCKS 5, its answer for a place that is not allowed, and its way in with a password.
@@ -702,6 +705,33 @@ mod guard {
         }
     }
 
+    /// Passes bytes both ways until both sides have ended.
+    async fn pass(
+        engine: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        remote: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    ) -> io::Result<()> {
+        async fn way(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin) -> io::Result<()> {
+            let (mut buffer, mut passed) = (vec![0; BUFFER], 0);
+            loop {
+                let count = from.read(&mut buffer).await?;
+                if count == 0 {
+                    return to.shutdown().await;
+                }
+                to.write_all(&buffer[..count]).await?;
+                if passed < LONG {
+                    passed += count;
+                    if passed >= LONG {
+                        buffer = vec![0; LARGE_BUFFER];
+                    }
+                }
+            }
+        }
+        let (from_engine, to_engine) = split(engine);
+        let (from_remote, to_remote) = split(remote);
+        tokio::try_join!(way(from_engine, to_remote), way(from_remote, to_engine))?;
+        Ok(())
+    }
+
     type Reply = Response<Either<Incoming, Empty<Bytes>>>;
 
     fn empty(status: StatusCode) -> Reply {
@@ -784,8 +814,7 @@ mod guard {
         }
         let pulse = pulse.clone();
         let mut remote = Watched { stream, pulse };
-        copy_bidirectional_with_sizes(&mut engine, &mut remote, BUFFER, BUFFER).await?;
-        Ok(())
+        pass(&mut engine, &mut remote).await
     }
 
     /// Checks the password before anything else and returns the name and the port that the engine asks for.
@@ -876,7 +905,7 @@ mod guard {
                 // Forward only the upgraded stream. The CONNECT headers, including
                 // the guard's own credentials, never reach the destination.
                 let mut client = TokioIo::new(client);
-                let _ = copy_bidirectional_with_sizes(&mut client, &mut remote, BUFFER, BUFFER).await;
+                let _ = pass(&mut client, &mut remote).await;
             }
         }
     }
@@ -1107,6 +1136,33 @@ mod guard {
                     assert_eq!(proxy.failure(&url), Some(Failure::NoSecureConnection));
                 }
             }
+        }
+
+        #[test]
+        fn a_long_answer_arrives_complete_and_after_the_engine_has_said_everything() {
+            let sink = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let addr = sink.local_addr().unwrap();
+            let proxy =
+                PublicProxy::listen(
+                    move |_, _| async move { TcpStream::connect(addr).await.map_err(|_| Failure::Other) },
+                )
+                .unwrap();
+            let (mut client, _, _) = socks(&proxy, &proxy.password, "docs.example.org", 443);
+            client.write_all(&[TLS]).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let sent: Vec<u8> = (0..3 * LONG + 7).map(|n| (n % 251) as u8).collect();
+            let answer = sent.clone();
+            let website = std::thread::spawn(move || {
+                let (mut upstream, _) = sink.accept().unwrap();
+                let mut asked = Vec::new();
+                upstream.read_to_end(&mut asked).unwrap();
+                upstream.write_all(&answer).unwrap();
+                asked
+            });
+            let mut came = Vec::new();
+            client.read_to_end(&mut came).unwrap();
+            assert!(came == sent, "{} of {} bytes", came.len(), sent.len());
+            assert_eq!(website.join().unwrap(), [TLS]);
         }
 
         #[test]

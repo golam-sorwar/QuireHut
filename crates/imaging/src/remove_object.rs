@@ -1,7 +1,7 @@
 //! Fills a marked area from nearby pixels.
 use crate::{geometry, mask, Picture};
 use ff_core::{FfError, Operation, Result};
-use image::{GrayImage, Rgba, RgbaImage};
+use image::{DynamicImage, GrayImage, Rgba, RgbaImage};
 
 const MAX_POINTS: usize = 200_000;
 /// Patch radius (patch is (2*R+1)^2).
@@ -35,25 +35,15 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
         return Err(FfError::invalid("the marked area is too large"));
     }
     let mut img = pic.image().to_rgba8();
-    let original = img.clone();
     fill(&mut img, &alpha, x0, y0, x1, y1)?;
-    // Keep pixels outside the mask identical.
-    for y in 0..h {
-        for x in 0..w {
-            let a = alpha.get_pixel(x, y)[0] as u32;
-            if a == 0 {
-                img.put_pixel(x, y, *original.get_pixel(x, y));
-            } else if a < 255 {
-                let src = original.get_pixel(x, y);
-                let dst = img.get_pixel(x, y);
-                let p = Rgba(std::array::from_fn(|i| {
-                    ((src[i] as u32 * (255 - a) + dst[i] as u32 * a + 127) / 255) as u8
-                }));
-                img.put_pixel(x, y, p);
-            }
-        }
-    }
-    pic.frames[0].image = image::DynamicImage::ImageRgba8(img);
+    // Only the invented pixels come from the 8-bit patch search.
+    let filled = DynamicImage::ImageRgba8(img);
+    let filled = if pic.image().as_rgba16().is_some() {
+        DynamicImage::ImageRgba16(filled.into_rgba16())
+    } else {
+        filled
+    };
+    pic.frames[0].image = mask::blend(pic.image(), &filled, &alpha)?;
     pic.touched = true;
     pic.warn("invented-detail", "The filled part is made up from its surroundings.");
     Ok(())

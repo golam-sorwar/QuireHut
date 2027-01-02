@@ -647,6 +647,7 @@ const fills: [studio.Cutout['fill'], string][] = [
   ['picture', 'Picture'],
 ];
 const brush = reactive({ keep: false, width: 0.06 });
+const partBrush = reactive({ keep: true, width: 0.06 });
 const partId = ref<string | null>(null);
 const part = computed(() => s.parts.find((p) => p.id === partId.value) ?? null);
 const partKinds: [import('@/bindings/PartKind').PartKind, string][] = [
@@ -684,6 +685,7 @@ function newPart(
     },
   };
   s.parts.push(p);
+  if (kind === 'brush') partBrush.keep = true;
   partId.value = id;
   return p;
 }
@@ -766,7 +768,7 @@ function stroke(e: PointerEvent) {
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', up);
     if (panel.value === 'parts' && part.value) {
-      part.value.mask.strokes = [...(part.value.mask.strokes ?? []), { ...brush, points: trace.value }];
+      part.value.mask.strokes = [...(part.value.mask.strokes ?? []), { ...partBrush, points: trace.value }];
     } else {
       s.cutout?.strokes.push({ ...brush, points: trace.value });
     }
@@ -881,17 +883,17 @@ const BANDS: { id: ColourBandName; name: string; tone: string; center: number }[
 ];
 const colourBand = ref<ColourBandName>('red');
 function bandValue(field: 'hue' | 'saturation' | 'brightness') {
-  return (s.adjust.colours ?? []).find((c: any) => c.colour === colourBand.value)?.[field] ?? 0;
+  return (s.adjust.colours ?? []).find((c) => c.colour === colourBand.value)?.[field] ?? 0;
 }
 function setBand(field: 'hue' | 'saturation' | 'brightness', value: number) {
-  const list = ((s.adjust.colours ?? []) as any[]).map((c) => ({ ...c }));
+  const list = (s.adjust.colours ?? []).map((c) => ({ ...c }));
   let entry = list.find((c) => c.colour === colourBand.value);
   if (!entry) {
     entry = { colour: colourBand.value, hue: 0, saturation: 0, brightness: 0 };
     list.push(entry);
   }
   entry[field] = value;
-  s.adjust.colours = list.filter((c) => c.hue !== 0 || c.saturation !== 0 || c.brightness !== 0) as any;
+  s.adjust.colours = list.filter((c) => c.hue !== 0 || c.saturation !== 0 || c.brightness !== 0);
 }
 function hexToHue(hex: string): number | null {
   const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -979,7 +981,7 @@ const ownLooks = computed<PhotoLook[]>(() =>
       curveRed: (l.adjust.curveRed ?? []).map((p) => ({ ...p })),
       curveGreen: (l.adjust.curveGreen ?? []).map((p) => ({ ...p })),
       curveBlue: (l.adjust.curveBlue ?? []).map((p) => ({ ...p })),
-      colours: (((l.adjust as any).colours ?? []) as any[]).map((c: any) => ({ ...c })),
+      colours: (l.adjust.colours ?? []).map((c) => ({ ...c })),
     } as Required<Adjust>,
   })),
 );
@@ -1018,27 +1020,30 @@ function resetAdjust() {
   lookBase.value = null;
   lookStrength.value = 100;
 }
+function saveLooks(looks: typeof settings.looks) {
+  return saveSettings({ looks }, undefined, (error) => {
+    throw error;
+  });
+}
 async function saveLook() {
   const name = lookName.value.trim().slice(0, 80);
   if (!name) return;
   const looks = [...(settings.looks ?? [])];
-  const next = { name, adjust: cloneAdjust(s.adjust) as unknown as Adjust };
+  const next = { name, adjust: cloneAdjust(s.adjust) };
   const at = looks.findIndex((l) => l.name.toLowerCase() === name.toLowerCase());
   if (at >= 0) looks[at] = next;
   else looks.push(next);
   if (looks.length > 100) looks.splice(0, looks.length - 100);
-  settings.looks = looks;
-  lookName.value = '';
-  await saveSettings({ looks: settings.looks });
+  await saveLooks(looks);
+  if (lookName.value.trim() === name) lookName.value = '';
 }
 async function deleteLook(name: string) {
-  settings.looks = (settings.looks ?? []).filter((l) => l.name !== name);
+  await saveLooks(settings.looks.filter((l) => l.name !== name));
   if (lookId.value === `own:${name}`) {
     lookId.value = null;
     lookBase.value = null;
     lookStrength.value = 100;
   }
-  await saveSettings({ looks: settings.looks });
 }
 function startRenameLook(name: string) {
   renamingLook.value = name;
@@ -1057,11 +1062,11 @@ async function renameLook(oldName: string) {
     renameLookName.value = '';
     return;
   }
-  settings.looks = looks.map((l) => (l.name === oldName ? { ...l, name } : l));
+  await saveLooks(looks.map((l) => (l.name === oldName ? { ...l, name } : l)));
   if (lookId.value === `own:${oldName}`) lookId.value = `own:${name}`;
+  if (renamingLook.value !== oldName) return;
   renamingLook.value = null;
   renameLookName.value = '';
-  await saveSettings({ looks: settings.looks });
 }
 
 // Tone curves
@@ -1094,6 +1099,7 @@ function placed(change: () => void, sheet: Point[] | null = null) {
 /** Turns and mirrors act on what is shown, whatever was done before. */
 function quarter(right: boolean) {
   const by = right !== (s.flipH !== s.flipV) ? 90 : 270;
+  studio.turnParts(s, right ? 'right' : 'left', dims.value.g);
   placed(
     () => {
       s.turn = (s.turn + by) % 360;
@@ -1102,6 +1108,7 @@ function quarter(right: boolean) {
   );
 }
 function mirror(axis: 'h' | 'v') {
+  studio.turnParts(s, axis, dims.value.g);
   placed(
     () => {
       if (axis === 'h') s.flipH = !s.flipH;
@@ -1590,9 +1597,9 @@ useShortcuts({
               <path
                 v-if="trace.length && part.mask.kind === 'brush'"
                 :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
-                :stroke="brush.keep ? '#1a8f4b' : '#d92d20'"
+                :stroke="partBrush.keep ? '#1a8f4b' : '#d92d20'"
                 stroke-opacity="0.5"
-                :stroke-width="brush.width * Math.min(...shown) * zoom"
+                :stroke-width="partBrush.width * Math.min(...shown) * zoom"
               />
               <g v-if="part.mask.kind === 'linear'">
                 <line
@@ -2175,7 +2182,10 @@ useShortcuts({
                   type="button"
                   role="radio"
                   :aria-checked="part.mask.kind === k"
-                  @click="part.mask = { ...part.mask, kind: k }"
+                  @click="
+                    part.mask = { ...part.mask, kind: k };
+                    if (k === 'brush') partBrush.keep = true;
+                  "
                 >
                   {{ n }}
                 </button>
@@ -2214,29 +2224,32 @@ useShortcuts({
             </template>
             <template v-if="part.mask.kind === 'brush'">
               <SegmentedControl
-                :model-value="brush.keep ? 'keep' : 'remove'"
+                :model-value="partBrush.keep ? 'keep' : 'remove'"
                 label="Brush"
                 :options="[
+                  { value: 'keep', label: 'Add' },
                   { value: 'remove', label: 'Take away' },
-                  { value: 'keep', label: 'Bring back' },
                 ]"
-                @update:model-value="brush.keep = $event === 'keep'"
+                @update:model-value="partBrush.keep = $event === 'keep'"
               />
               <p class="muted">Paint on the picture to choose this part.</p>
               <SliderField
-                :model-value="Math.round(brush.width * 1000) / 10"
+                :model-value="Math.round(partBrush.width * 1000) / 10"
                 label="Brush size"
                 :min="0.5"
                 :max="30"
                 :step="0.5"
                 unit="%"
-                @update:model-value="brush.width = $event / 100"
+                @update:model-value="partBrush.width = $event / 100"
               />
               <button
                 v-if="(part.mask.strokes?.length ?? 0) > 0"
                 type="button"
                 class="link start"
-                @click="part.mask.strokes = []"
+                @click="
+                  part.mask.strokes = [];
+                  partBrush.keep = true;
+                "
               >
                 Remove all brush strokes
               </button>
@@ -2251,22 +2264,22 @@ useShortcuts({
                 <summary class="fold-head">Extra brush</summary>
                 <div class="fold-body">
                   <SegmentedControl
-                    :model-value="brush.keep ? 'keep' : 'remove'"
+                    :model-value="partBrush.keep ? 'keep' : 'remove'"
                     label="Brush"
                     :options="[
                       { value: 'remove', label: 'Take away' },
                       { value: 'keep', label: 'Add' },
                     ]"
-                    @update:model-value="brush.keep = $event === 'keep'"
+                    @update:model-value="partBrush.keep = $event === 'keep'"
                   />
                   <SliderField
-                    :model-value="Math.round(brush.width * 1000) / 10"
+                    :model-value="Math.round(partBrush.width * 1000) / 10"
                     label="Brush size"
                     :min="0.5"
                     :max="30"
                     :step="0.5"
                     unit="%"
-                    @update:model-value="brush.width = $event / 100"
+                    @update:model-value="partBrush.width = $event / 100"
                   />
                   <button
                     v-if="(part.mask.strokes?.length ?? 0) > 0"

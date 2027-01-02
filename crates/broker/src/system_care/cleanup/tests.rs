@@ -18,13 +18,43 @@ fn revocation_blocks_late_scan_publication_and_private_probe_results() {
         skipped: 0,
         limited: false,
     };
-    assert!(matches!(before.publish(scan()), Err(FfError::Cancelled)));
-    assert!(cleanup.permit().publish(scan()).is_ok());
+    assert!(matches!(before.plan(scan(), |_| Ok(None)), Err(FfError::Cancelled)));
+    assert!(cleanup.permit().plan(scan(), |_| Ok(None)).is_ok());
     assert!(before.run(|| -> Result<()> { panic!("revoked move") }).is_err());
     for kind in [Kind::Firefox, Kind::Chromium, Kind::Script, Kind::Leftover] {
         assert!(protected_source(kind));
     }
     assert!(!protected_source(Kind::Npm));
+}
+
+#[test]
+fn a_release_rule_is_not_permission_to_suggest_a_move() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join("record");
+    fs::write(&path, b"fixture").unwrap();
+    let mut pick = Pick {
+        id: ff_jobs::id(),
+        target: Target::new(&path).unwrap(),
+        keeper: None,
+        kind: Kind::Script,
+        source: "Cursor · compiled scripts".into(),
+    };
+    assert!(pick.releases());
+    for (kind, source, typed) in [
+        (Kind::Script, "Cursor · compiled scripts", false),
+        (Kind::Script, "Windsurf · compiled scripts", false),
+        (Kind::Npm, "npm downloads", true),
+        (Kind::SafeCache, "VS Code · old logs", true),
+        (Kind::Thumbnail, "Thumbnail cache · normal", false),
+    ] {
+        pick.kind = kind;
+        pick.source = source.into();
+        let decision = catalog::decision(&pick, None, &ToolUse::Free, true);
+        assert!(!decision.suggested, "{source}");
+        assert_eq!(decision.eligible, kind != Kind::Thumbnail);
+        assert_eq!(decision.discardable, kind != Kind::Thumbnail);
+        assert_eq!(decision.typed, typed);
+    }
 }
 
 #[test]
@@ -52,13 +82,14 @@ fn a_lock_ends_on_every_way_out_while_another_program_is_being_started() {
 
 #[test]
 fn thousands_of_selected_objects_share_one_restartable_record() {
+    super::super::activity::set_test_programs(&[]);
     let home = tempfile::tempdir().unwrap();
     let base = home.path().canonicalize().unwrap();
     let cache = base.join("cache");
-    fs::create_dir(&cache).unwrap();
+    catalog::split_index(&cache);
     for n in 0_u32..2048 {
         let mut item = File::create_new(cache.join(format!("{n:016x}_0"))).unwrap();
-        std::io::Write::write_all(&mut item, &n.to_le_bytes()).unwrap();
+        std::io::Write::write_all(&mut item, &catalog::record(&n.to_le_bytes())).unwrap();
         item.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
     }
     let scan = catalog::scan(
@@ -66,8 +97,8 @@ fn thousands_of_selected_objects_share_one_restartable_record() {
             home: base.clone(),
             dir: cache,
             kind: Kind::Chromium,
-            label: "Example".into(),
-            locks: vec![],
+            label: "Chrome · Default".into(),
+            locks: vec![base.join("SingletonLock")],
         }],
         &AtomicBool::new(false),
     )
@@ -221,6 +252,7 @@ fn recovery_lists_only_completed_moves_after_an_interruption() {
     assert_eq!(Cleanup::default().recovery(d.path()).unwrap().unavailable, 1);
     assert!(report.batches[0].cache);
     assert_eq!(report.batches[0].items.len(), 1);
+    assert_eq!(report.batches[0].items[0].discardable, Some(false));
     assert_eq!(fs::read(d.path().join("two")).unwrap(), b"cache entry");
     move_file::discard(&held).unwrap();
     assert!(!held.path().exists());
@@ -228,7 +260,7 @@ fn recovery_lists_only_completed_moves_after_an_interruption() {
     assert!(!dir.path.exists());
 }
 
-struct QuietShell;
+pub(super) struct QuietShell;
 impl crate::Shell for QuietShell {
     fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
         vec![]
@@ -300,10 +332,15 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
     .unwrap();
     let root = vault(broker.config(), true).unwrap();
 
+    allow_app_data(&broker, None);
     let original_ok = base.join("keep-ok.pdf");
     let copy_ok = base.join("extra-ok.pdf");
     fs::write(&original_ok, b"verified pdf bytes").unwrap();
     fs::write(&copy_ok, b"verified pdf bytes").unwrap();
+    let leave = base.join("kept");
+    fs::create_dir(&leave).unwrap();
+    let kept = leave.join("extra.pdf");
+    fs::write(&kept, b"verified pdf bytes").unwrap();
 
     let original_changed = base.join("keep-changed.pdf");
     let copy_changed = base.join("extra-changed.pdf");
@@ -334,18 +371,26 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&copy_ok).unwrap(),
-            keeper: Some(Target::new(&original_ok).unwrap()),
+            keeper: Some(Box::new(Target::new(&original_ok).unwrap())),
             kind: Kind::Copy,
             source: "Exact copy".into(),
         },
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&copy_changed).unwrap(),
-            keeper: Some(Target::new(&original_changed).unwrap()),
+            keeper: Some(Box::new(Target::new(&original_changed).unwrap())),
+            kind: Kind::Copy,
+            source: "Exact copy".into(),
+        },
+        Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&kept).unwrap(),
+            keeper: Some(Box::new(Target::new(&original_ok).unwrap())),
             kind: Kind::Copy,
             source: "Exact copy".into(),
         },
     ]);
+    settings::write(&broker.config().join("care-left-places.json"), &[leave]).unwrap();
     let (leftover_batch, leftover_ids) = stage(vec![Pick {
         id: ff_jobs::id(),
         target: Target::new(&leftover_path).unwrap(),
@@ -403,6 +448,12 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
     let copy_res = trash_cmd(&copy_batch, &copy_ids).unwrap();
     assert_eq!(copy_res["outcomes"][0]["status"], "trashed");
     assert_eq!(copy_res["outcomes"][1]["status"], "skipped");
+    assert_eq!(copy_res["outcomes"][2]["status"], "skipped");
+    let back = Cleanup::default()
+        .finish(&broker, &copy_batch, &copy_ids[2..], false)
+        .unwrap();
+    assert_eq!(back.outcomes[0].status, "restored");
+    assert_eq!(fs::read(&kept).unwrap(), b"verified pdf bytes");
     assert_eq!(fs::read(&original_ok).unwrap(), b"verified pdf bytes");
     assert_eq!(fs::read(&original_changed).unwrap(), b"edited text");
 
@@ -423,11 +474,50 @@ fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_ver
     assert_eq!(remaining_copy.items[0].id, copy_ids[1]);
 }
 
+/// Receipts must refer to the current home. Set it only in a child running this one test.
+pub(super) fn receipt_home() -> Option<PathBuf> {
+    const HOME: &str = "QH_RECEIPT_HOME";
+    if let Some(path) = std::env::var_os(HOME) {
+        let home = catalog::home().unwrap();
+        assert_eq!(home, PathBuf::from(path));
+        assert!(home.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        assert!(home.join("receipt-test").is_file());
+        return Some(home);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().canonicalize().unwrap();
+    fs::write(home.join("receipt-test"), b"").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+        .env(HOME, &home)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    None
+}
+
+fn receipt_file(home: &Path, source: &str, name: &str) -> PathBuf {
+    let path = home
+        .join(catalog::rules::rule_by_name(source).unwrap().place)
+        .join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+fn write_receipt_file(path: &Path, kind: Kind, body: &[u8]) {
+    if matches!(kind, Kind::Script | Kind::Chromium) {
+        fs::write(path, catalog::record(body)).unwrap();
+    } else {
+        fs::write(path, body).unwrap();
+    }
+}
+
 #[test]
 fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downloads_require_typed_delete() {
     use std::sync::Arc;
-    let d = tempfile::Builder::new().prefix("care-confirm-").tempdir().unwrap();
-    let base = d.path().canonicalize().unwrap();
+    let Some(base) = receipt_home() else { return };
     let broker = Broker::new(
         Arc::new(QuietShell),
         crate::Places {
@@ -440,9 +530,10 @@ fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downl
     .unwrap();
     let root = vault(broker.config(), true).unwrap();
 
+    allow_app_data(&broker, None);
     let make_pick = |name: &str, kind: Kind, source: &str| {
-        let p = base.join(name);
-        fs::write(&p, b"synthetic cache payload").unwrap();
+        let p = receipt_file(&base, source, name);
+        write_receipt_file(&p, kind, b"synthetic cache payload");
         Pick {
             id: ff_jobs::id(),
             target: Target::new(&p).unwrap(),
@@ -488,8 +579,14 @@ fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downl
     )]);
     let (mixed_batch, mixed_ids) = stage(vec![
         make_pick("1111111111111111_0", Kind::Script, "VS Code · compiled scripts"),
-        make_pick("pkg.tgz", Kind::Npm, "npm downloads"),
+        make_pick(&format!("ab/cd/{}", "a".repeat(124)), Kind::Npm, "npm downloads"),
     ]);
+    let held = Cleanup::default().review(&broker).unwrap();
+    let mixed = held.batches.iter().find(|b| b.batch == mixed_batch).unwrap();
+    assert_eq!(mixed.items[0].typed, Some(false));
+    assert_eq!(mixed.items[1].typed, Some(true));
+    assert!(mixed.items.iter().all(|item| item.discardable == Some(true)));
+    assert!(mixed.items.iter().all(|item| item.decision.is_none()));
 
     // Empty or wrong case must always fail.
     assert!(discard(&script_batch, &script_ids, "").is_err());
@@ -516,16 +613,20 @@ fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downl
     assert_eq!(question["outcomes"][0]["status"], "waiting");
     assert_eq!(question["outcomes"][1]["status"], "ask");
     assert_eq!(question["outcomes"][1]["open"], serde_json::json!(["Node"]));
-    let programs = vec![CareProgram::Node];
-    broker.run(crate::Command::CareNothingInstalling { programs }).unwrap();
+    broker
+        .run(crate::Command::CareNothingInstalling {
+            question: question["question"].as_str().unwrap().into(),
+        })
+        .unwrap();
     let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
     assert_eq!(m_res["outcomes"][0]["status"], "discarded");
     assert_eq!(m_res["outcomes"][1]["status"], "discarded");
 }
 
-fn turn_on(broker: &Broker, days: u32) {
+fn allow_app_data(broker: &Broker, days: Option<u32>) {
     let on = crate::Settings {
-        care_auto_release_days: Some(days),
+        care_auto_release_days: days,
+        care_protected_choice: Some(true),
         ..Default::default()
     };
     assert!(on.check().is_ok());
@@ -536,10 +637,9 @@ fn turn_on(broker: &Broker, days: u32) {
 }
 
 #[test]
-fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer() {
+fn gradle_never_expires_and_manual_release_waits_for_an_answer_about_java() {
     use super::super::activity::set_test_programs;
-    let d = tempfile::Builder::new().prefix("care-release-java-").tempdir().unwrap();
-    let base = d.path().canonicalize().unwrap();
+    let Some(base) = receipt_home() else { return };
     let broker = Broker::new(
         std::sync::Arc::new(QuietShell),
         crate::Places {
@@ -551,8 +651,14 @@ fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer()
     )
     .unwrap();
     let root = vault(broker.config(), true).unwrap();
-    let file = base.join("0123456789abcdef0123456789abcdef");
-    fs::write(&file, b"made up").unwrap();
+    let file = receipt_file(&base, "Gradle build cache", "0123456789abcdef0123456789abcdef");
+    fs::write(file.with_file_name("build-cache-1.lock"), b"lock").unwrap();
+    // A gzip stream of three empty tar blocks.
+    let archive = [
+        0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0x63, 0x60, 0x18, 5, 0xa3, 0x60, 0x14, 0x8c, 0x82, 0x51, 0x30, 0x12, 1, 0,
+        0x7e, 0xe1, 0x1c, 0x6c, 0, 6, 0, 0,
+    ];
+    fs::write(&file, archive).unwrap();
     let receipt = Receipt {
         when: now().saturating_sub(10 * 86_400_000),
         picks: vec![Pick {
@@ -563,19 +669,127 @@ fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer()
             source: "Gradle build cache".into(),
         }],
     };
-    let dir = record(&root, &ff_jobs::id(), &receipt, Some(7)).unwrap();
-    turn_on(&broker, 7);
+    let batch = ff_jobs::id();
+    let dir = record(&root, &batch, &receipt, Some(7)).unwrap();
+    allow_app_data(&broker, Some(7));
     let held = receipt.picks[0].held(&dir).unwrap();
     move_file::move_one(&receipt.picks[0].target, &held).unwrap();
 
     let cleanup = Cleanup::default();
+    let ids = std::slice::from_ref(&receipt.picks[0].id);
+    let listing = cleanup.review(&broker).unwrap();
+    assert_eq!(listing.batches[0].items[0].discardable, Some(true));
+    assert_eq!(listing.batches[0].expires, None);
+    set_test_programs(&[]);
+    assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 0);
     set_test_programs(&["java"]);
-    cleanup.nothing_installing(&[CareProgram::Java]).unwrap();
+    let change = || cleanup.discard(&broker, &batch, ids, "CONFIRM").unwrap();
+    let question = change().question.unwrap();
+    assert_eq!(fs::read(held.path()).unwrap(), archive);
+    cleanup.nothing_installing(&question).unwrap();
     assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 0);
     assert!(held.path().exists());
-    set_test_programs(&[]);
-    assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 1);
+    assert_eq!(change().outcomes[0].status, "discarded");
     assert!(!held.path().exists());
+}
+
+#[test]
+fn only_matching_unprotected_cache_records_can_expire_or_be_discarded() {
+    let Some(base) = receipt_home() else { return };
+    super::super::activity::set_test_programs(&[]);
+    let broker = Broker::new(
+        std::sync::Arc::new(QuietShell),
+        crate::Places {
+            worker: base.join("unused"),
+            config: base.join("config"),
+            cache: base.join("cache"),
+            version: "test".into(),
+        },
+    )
+    .unwrap();
+    allow_app_data(&broker, Some(7));
+    let go = "Go build cache";
+    let key = "ba/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad-d";
+    let pick = |path: PathBuf, kind, source: &str, bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(100_000))
+            .unwrap();
+        Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&path).unwrap(),
+            keeper: None,
+            kind,
+            source: source.into(),
+        }
+    };
+    let scripts = "VS Code · compiled scripts";
+    let cursor = "Cursor · compiled scripts";
+    let kept = receipt_file(&base, scripts, "0000000000000001_0");
+    let legacy = receipt_file(&base, cursor, "0000000000000004_0");
+    let old_build = receipt_file(&base, go, &format!("aa/{}-d", "a".repeat(64)));
+    let store = legacy.parent().unwrap();
+    catalog::split_index(store);
+    fs::create_dir_all(store.ancestors().nth(2).unwrap().join("User")).unwrap();
+    let entry = catalog::record(b"script");
+    let receipt = Receipt {
+        when: now() - 10 * DAY_MS,
+        picks: vec![
+            pick(receipt_file(&base, go, key), Kind::SafeCache, go, b"abc"),
+            pick(kept.clone(), Kind::Script, scripts, &entry),
+            pick(base.join("0000000000000002_0"), Kind::Script, scripts, &entry),
+            pick(base.join("unknown"), Kind::Script, "unknown", b"unknown"),
+            pick(
+                receipt_file(&base, cursor, "0000000000000003_0"),
+                Kind::Chromium,
+                cursor,
+                &entry,
+            ),
+            pick(
+                base.join("old.png"),
+                Kind::Thumbnail,
+                "Thumbnail cache · normal",
+                b"old",
+            ),
+            pick(legacy.clone(), Kind::Script, cursor, b"not a cache"),
+            pick(old_build.clone(), Kind::SafeCache, go, b"old result"),
+        ],
+    };
+    let batch = ff_jobs::id();
+    let dir = record(&vault(broker.config(), true).unwrap(), &batch, &receipt, Some(7)).unwrap();
+    for p in &receipt.picks {
+        move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+    }
+    settings::write(
+        &broker.config().join("care-left-places.json"),
+        &[kept.parent().unwrap()],
+    )
+    .unwrap();
+    let cleanup = Cleanup::default();
+    let listing = cleanup.review(&broker).unwrap();
+    let items = &listing.batches[0].items;
+    assert_eq!(items.len(), receipt.picks.len());
+    assert_eq!(items[0].discardable, Some(true));
+    let old = items.len() - 2;
+    assert!(items[1..old]
+        .iter()
+        .all(|item| item.discardable == Some(false) && item.releases.is_none()));
+    // Listing checks the record and settings. Only a disposal attempt examines held bytes.
+    assert!(items[old..].iter().all(|item| item.discardable == Some(true)));
+    assert_eq!(cleanup.release_expired(&broker, now()).unwrap(), 1);
+    let ids: Vec<_> = receipt.picks[1..].iter().map(|p| p.id.clone()).collect();
+    let result = cleanup.discard(&broker, &batch, &ids, "DELETE").unwrap();
+    assert!(result.outcomes.iter().all(|outcome| outcome.status == "skipped"));
+    for p in &receipt.picks[1..] {
+        assert!(p.held(&dir).unwrap().open().is_ok());
+    }
+    let restored = cleanup.finish(&broker, &batch, &ids[ids.len() - 2..], false).unwrap();
+    assert!(restored.outcomes.iter().all(|outcome| outcome.status == "restored"));
+    assert_eq!(fs::read(legacy).unwrap(), b"not a cache");
+    assert_eq!(fs::read(old_build).unwrap(), b"old result");
 }
 
 #[test]
@@ -611,6 +825,9 @@ fn a_build_folder_needs_an_answer_while_node_is_open_and_stays_while_a_build_too
     let find = || catalog::rules::discover_project_build_dirs(&base.join("home"), &AtomicBool::new(false));
     let review = |cleanup: &Cleanup| {
         let plan = cleanup.remember(find().0, 0, false, vec![]).unwrap();
+        let decision = plan.items[0].decision.as_ref().unwrap();
+        assert!(decision.eligible && !decision.suggested && !decision.discardable);
+        assert!(matches!(decision.destination, CareDestination::Trash));
         (plan.plan, plan.items[0].id.clone(), plan.items[0].open.clone())
     };
     let node = Some(vec![CareProgram::Node]);
@@ -633,16 +850,16 @@ fn a_build_folder_needs_an_answer_while_node_is_open_and_stays_while_a_build_too
     );
 
     // The answer covers neither another process nor another program.
-    cleanup.nothing_installing(&[CareProgram::Node]).unwrap();
+    let first = asked.question.unwrap();
     set_test_programs(&["node", "node", "java"]);
+    cleanup.nothing_installing(&first).unwrap();
+    assert!(cleanup.nothing_installing(&first).is_err());
     let asked = apply(&plan, &id);
     assert_eq!(asked.outcomes[0].open, Some(vec![CareProgram::Node, CareProgram::Java]));
     assert!(dist.exists());
 
     // A build tool that starts later still blocks, whatever was answered.
-    cleanup
-        .nothing_installing(&[CareProgram::Node, CareProgram::Java])
-        .unwrap();
+    cleanup.nothing_installing(&asked.question.unwrap()).unwrap();
     set_test_programs(&["node", "cargo"]);
     assert_eq!(apply(&plan, &id).outcomes[0].status, "in-use");
     assert!(dist.exists());
@@ -699,8 +916,7 @@ fn a_folder_stays_while_a_file_inside_is_open_or_a_reference() {
 #[test]
 fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_never_does() {
     use std::sync::Arc;
-    let d = tempfile::Builder::new().prefix("care-autorelease-").tempdir().unwrap();
-    let base = d.path().canonicalize().unwrap();
+    let Some(base) = receipt_home() else { return };
     let broker = Broker::new(
         Arc::new(QuietShell),
         crate::Places {
@@ -721,12 +937,16 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     fs::write(&keep_orig, b"important").unwrap();
 
     let hold = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>, term: Option<u32>| {
-        let p = base.join(name);
-        fs::write(&p, b"important").unwrap();
+        let p = match kind {
+            Kind::Script | Kind::Chromium => receipt_file(&base, source, &format!("{:0>16}_0", &name[1..])),
+            Kind::Npm => receipt_file(&base, source, &format!("ab/cd/{}", "a".repeat(124))),
+            _ => base.join(name),
+        };
+        write_receipt_file(&p, kind, b"important");
         let pick = Pick {
             id: ff_jobs::id(),
             target: Target::new(&p).unwrap(),
-            keeper,
+            keeper: keeper.map(Box::new),
             kind,
             source: source.into(),
         };
@@ -795,7 +1015,7 @@ fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_nev
     assert!(bad.check().is_err());
 
     // Turn on 7-day automatic release via settings.
-    turn_on(&broker, 7);
+    allow_app_data(&broker, Some(7));
     let val = listed();
     let date = |batch: &str| {
         let all = val["batches"].as_array().unwrap();
@@ -930,6 +1150,11 @@ fn a_real_batch_of_moves_syncs_each_folder_once_and_not_once_for_each_file() {
         .collect();
     let cleanup = Cleanup::default();
     let plan = cleanup.with_keepers(&broker, groups, &AtomicBool::new(false)).unwrap();
+    for item in &plan.items {
+        let decision = item.decision.as_ref().unwrap();
+        assert!(decision.eligible && decision.reversible && !decision.suggested && !decision.discardable);
+        assert!(matches!(decision.group, CareGroup::Other));
+    }
     let ids = plan.items.iter().map(|i| i.id.clone()).collect();
     let before = move_file::dir_sync_count();
     let done = cleanup.apply(&broker, &plan.plan, ids).unwrap();

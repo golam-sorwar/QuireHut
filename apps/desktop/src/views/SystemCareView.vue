@@ -15,7 +15,8 @@ import { bytes } from '@/lib/format';
 import { useVisible } from '@/lib/shortcuts';
 import { isSection, sections, type Section, type SystemCareContext, type SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
-import { reviewAccess, useCareReview } from '@/lib/system-care/review';
+import { initialAccess, reviewAccess, useCareReview } from '@/lib/system-care/review';
+import type { Scope } from '@/lib/system-care/privacy/permissions';
 import { shareCarePlan } from '@/lib/system-care/sharedPlan';
 import { rooms, rail, scene, hero, askCare, type Room } from '@/lib/system-care/scenes';
 import { background } from '@/lib/system-care/maintenance/background';
@@ -119,19 +120,22 @@ const stamp = computed(() => {
   return t ? new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
 });
 function reviewDrive() {
-  if (!snapshot.value?.activeCount && !folder.value && !drive.value) void mapDrive();
+  if (!snapshot.value?.activeCount && !folder.value) void mapDrive();
 }
 function recheck() {
   if (locked.value || occupied.value || busy.value) return;
-  if (!folder.value) void mapDrive();
   const again = !run.keys.value.length && stage.value === 'results';
-  void refresh().then(() => {
+  if (!again && !folder.value) void mapDrive();
+  const reading = refresh();
+  const current = revision.value;
+  void reading.then(() => {
+    if (current !== revision.value) return;
     if (again && visible.value && !busy.value && stage.value === 'results' && !run.keys.value.length && !occupied.value)
       void run.start(section.value);
   });
 }
 watch(stage, (next) => {
-  if (next === 'checking') reviewDrive();
+  if (next === 'checking' && !run.retrying.value) reviewDrive();
   if (next !== 'checking') previous.value = undefined;
   if (next === 'stopped') stopMap();
   if (next === 'finished') void receipts();
@@ -162,7 +166,7 @@ watch(
       void receipts();
       return;
     }
-    if (room === 'storage') reviewDrive();
+    if (room === 'storage' && !drive.value) reviewDrive();
     if (room !== 'overview' && stage.value === 'welcome' && task.value !== 'permissions') void run.start(section.value);
   },
   { immediate: true },
@@ -172,8 +176,10 @@ watch(visible, (shown) => {
   outdated.value = false;
   void refresh();
 });
+let permission: Scope = 'folders';
 function select(room: Room, focus = false, action?: string, handoff?: InventoryRequest) {
   if (locked.value) return;
+  permission = 'folders';
   active.value = room;
   detail.value = !!action;
   task.value = action;
@@ -185,7 +191,16 @@ function select(room: Room, focus = false, action?: string, handoff?: InventoryR
     if (focus) shell.value?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus();
   });
 }
-provide(reviewAccess, () => select('privacy', true, 'permissions'));
+provide(initialAccess, () => permission);
+provide(reviewAccess, (scope) => {
+  if (locked.value) return;
+  if (scope === 'folders' && snapshot.value?.platform !== 'macos') {
+    prefs.value = 'ignore';
+    return;
+  }
+  select('privacy', true, 'permissions');
+  permission = scope ?? 'folders';
+});
 function showReview() {
   if (!['results', 'review'].includes(stage.value)) return;
   select('overview');
@@ -201,7 +216,7 @@ function open(action: string) {
     return;
   }
   if (action === 'review') {
-    if (stage.value === 'results' || stage.value === 'review') showReview();
+    if (stage.value === 'results' || stage.value === 'review') plan.review();
     else select('cleanup', false, 'caches');
     return;
   }
@@ -342,7 +357,7 @@ const views = computed(() =>
         >
           {{ stage === 'finished' ? 'Receipt' : stage === 'review' ? 'Review' : 'Results' }}
         </button>
-        <button v-if="amount && !locked && stage === 'results'" class="utility selected" @click="showReview">
+        <button v-if="amount && !locked && stage === 'results'" class="utility selected" @click="plan.review()">
           Review {{ bytes(amount) }}
         </button>
         <span class="grow"></span>

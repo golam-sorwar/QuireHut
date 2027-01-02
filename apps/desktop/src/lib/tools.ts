@@ -1,3 +1,4 @@
+import { photoPlaces, position, sheetLayout } from './contactSheet';
 import { featureReady } from './features';
 import { mediaTools, readParts, readTimes } from './media';
 import { careAliases, FRESH_HOME, KEPT_HOME } from './navigate';
@@ -228,7 +229,7 @@ const images = (id: string, order: number, format: ImageFormat, label: string, a
       pattern: '{stem}-{part}.{ext}',
     }),
   });
-const assemble = (files: OpenedFile[], v: Values): Operation => ({
+const assemble = (files: OpenedFile[], v: Values): Extract<Operation, { op: 'assemble' }> => ({
   op: 'assemble',
   items: files.map((_, input) => ({ input, pages: 'all', rotate: 0 })),
   outlinePerSource: b(v, 'outline'),
@@ -2206,77 +2207,23 @@ export const tools: Tool[] = [
       { key: 'placements', label: 'Placements', type: 'text', value: '', optional: true, when: () => false },
     ],
     build: (v, f) => {
-      const shapes: Record<string, [number, number]> = {
-        ...papers,
-        '4:5': [480, 600],
-        '9:16': [540, 960],
-        '16:9': [960, 540],
-      };
-      const name = s(v, 'paper') || 'a4';
-      const [aw, ah] = shapes[name] ?? papers.a4 ?? [595.28, 841.89];
-      const landscape = v.landscape === 'landscape';
-      const [width, height] = landscape && aw !== ah ? [ah, aw] : [aw, ah];
-      const preset: Record<string, [number, number]> = {
-        grid: [Math.max(1, n(v, 'columns')), Math.max(1, n(v, 'rows'))],
-        '2-side': [2, 1],
-        '2-stack': [1, 2],
-        '3-row': [3, 1],
-        '3-stack': [1, 3],
-        '4-grid': [2, 2],
-        '5-grid': [3, 2],
-        '6-grid': [3, 2],
-        '7-grid': [4, 2],
-        '8-grid': [4, 2],
-        '9-grid': [3, 3],
-      };
-      const pick = preset[s(v, 'arrangement')] ?? preset.grid ?? [3, 4];
-      const c = pick[0]!;
-      const r = pick[1]!;
-      const g = Math.max(0, n(v, 'gap'));
-      const radius = Math.max(0, n(v, 'radius'));
-      const background = s(v, 'background') || '#ffffff';
-      const cell: [number, number] = [Math.max(36, (width - g * (c + 1)) / c), Math.max(36, (height - g * (r + 1)) / r)];
-      let placements: { zoom: number; x: number; y: number }[] = [];
-      try {
-        const raw = JSON.parse(String(v.placements || '{}'));
-        if (Array.isArray(raw)) {
-          placements = f.map((_file, i) => {
-            const p = (raw as any)[i] ?? (raw as any);
-            const q = p && typeof p === 'object' ? p : {};
-            return {
-              zoom: typeof q.zoom === 'number' ? q.zoom : 1,
-              x: typeof q.x === 'number' ? q.x : 0,
-              y: typeof q.y === 'number' ? q.y : 0,
-            };
-          });
-        } else if (raw && typeof raw === 'object') {
-          placements = f.map((file) => {
-            const p = (raw as Record<string, any>)[file.handle];
-            return {
-              zoom: typeof p?.zoom === 'number' ? p.zoom : 1,
-              x: typeof p?.x === 'number' ? p.x : 0,
-              y: typeof p?.y === 'number' ? p.y : 0,
-            };
-          });
-        }
-      } catch {
-        placements = [];
-      }
+      const { columns, rows, width, height, gap, slots } = sheetLayout(v);
+      const places = photoPlaces(v, f);
       return {
         steps: [
-          { ...assemble(f, v), imagePage: cell, imageMargin: 0 } as Operation,
+          { ...assemble(f, v), imagePage: undefined, imageMargin: 0 },
           {
             op: 'n-up',
-            columns: c,
-            rows: r,
+            columns,
+            rows,
             width,
             height,
-            gap: g,
-            background,
-            radius,
-            slots: [],
-            placements,
-          } as Operation,
+            gap,
+            background: s(v, 'background') || '#ffffff',
+            radius: Math.max(0, n(v, 'radius')),
+            slots,
+            placements: f.map((file) => places[file.handle] ?? position(null)),
+          },
         ],
         combine: true,
         pattern: '{stem}-contact-sheet.pdf',

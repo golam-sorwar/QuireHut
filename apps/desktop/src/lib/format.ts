@@ -473,6 +473,14 @@ export function note(w: Warning): string {
   if (w.code === 'pictures-skipped') return `Pictures not extracted: ${w.detail}`;
   if (w.code === 'same-words-elsewhere')
     return `The same words are also on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail}. Mark them too if they are private.`;
+  if (w.code === 'rebuilt-page-pictures')
+    return `The copy keeps only the visible background on pages ${w.detail}. The text above it stays selectable.`;
+  if (w.code === 'kept-pages-rasterized')
+    return `To remove hidden information, the copy also saves these unmarked pages as pictures — ${w.detail}.`;
+  if (w.code === 'searchable-text-removed')
+    return `Hidden text was removed from unmarked pages ${w.detail}. Run text recognition to search them again.`;
+  if (w.code === 'annotations-flattened')
+    return `Forms or comments on pages ${w.detail} are now part of the page and cannot be edited separately.`;
   if (w.code === 'comments-left-out')
     return w.detail
       ? `Comments on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail} could not be drawn and were left out`

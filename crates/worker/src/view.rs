@@ -616,6 +616,17 @@ impl ImageDoc {
                 ff_imaging::overlay::picture(p, &top, &s)?;
                 return Ok(());
             }
+            Operation::AdjustPart { adjust, .. } => {
+                adjust.blur *= *k;
+                let known = self.guess.as_ref().filter(|_| !*moved);
+                if let Some(guess) = crate::cutout::adjust_part(p, &s, known)? {
+                    if !*moved {
+                        self.guess = Some(guess);
+                    }
+                }
+                *moved = true;
+                return Ok(());
+            }
             Operation::RemoveBackground { wall, .. } => {
                 if self.guess.is_none() && !*moved && wall.is_none() {
                     self.guess = Some(crate::cutout::guess(p.image())?);

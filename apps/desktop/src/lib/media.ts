@@ -783,7 +783,7 @@ function pictures(): Tool {
 }
 function subtitles(): Tool {
   const out = (v: Values) => v.do === 'extract';
-  const track = (v: Values) => out(v) || (v.do === 'burn' && v.from === 'track');
+  const track = (v: Values) => !edited(v) && (out(v) || (v.do === 'burn' && v.from === 'track'));
   const edited = (v: Values) => typeof v.captionText === 'string' && v.captionText.trim().length > 0;
   const fields: Field[] = [
     {
@@ -807,7 +807,7 @@ function subtitles(): Tool {
         ['file', 'A file'],
         ['track', 'The video'],
       ],
-      when: (v) => v.do === 'burn',
+      when: (v) => !edited(v) && v.do === 'burn',
     },
     { key: 'track', label: 'Subtitle track', type: 'number', value: 1, min: 1, max: 64, when: track },
     {
@@ -854,7 +854,7 @@ function subtitles(): Tool {
     build: (v) => {
       const s: Record<string, unknown> = { captionShift: Number(v.captionShift ?? 0) };
       if (typeof v.captionText === 'string' && v.captionText.trim()) s.captionText = v.captionText;
-      if (track(v) && !(typeof v.captionText === 'string' && v.captionText.trim())) s.captionTrack = Number(v.track) - 1;
+      if (track(v)) s.captionTrack = Number(v.track) - 1;
       if (v.do === 'burn') {
         s.captionStyle = String(v.captionStyle ?? 'plain');
         s.captionPlace = String(v.captionPlace ?? 'bottom');

@@ -12,13 +12,17 @@ import { computed, nextTick, ref } from 'vue';
 import { directAction, shelfOf } from '@/lib/navigate';
 import { findAnything, searchTools } from '@/lib/search';
 import { tabVisible } from '@/lib/shortcuts';
-import { activeId, openSearched, openTool, tabs } from '@/lib/store';
+import { activeId, openSearched, openTool, settings, tabs } from '@/lib/store';
 import { type SystemCareSnapshot } from '@/lib/system-care/contract';
 import { tools } from '@/lib/tools';
 import SystemCareView from '@/views/SystemCareView.vue';
 
 const bridge = vi.hoisted(() => ({
   systemCare: vi.fn(),
+  careSpace: vi.fn(),
+  careFolders: vi.fn(),
+  careCaches: vi.fn(),
+  careAccess: vi.fn(),
   pickCareFolder: vi.fn(),
   forgetCareFolder: vi.fn(),
   cancelSystemCare: vi.fn(),
@@ -122,6 +126,96 @@ describe('Computer Care workspace', () => {
     expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Space');
     expect(bridge.systemCare).toHaveBeenCalledTimes(1);
     expect(bridge.systemCare).toHaveBeenCalledWith({ id: 'review-1', grant: undefined, recursive: false });
+    w.unmount();
+  });
+
+  it.each(['linux', 'windows', 'macos'])('opens the relevant permission choice without granting it on %s', async (platform) => {
+    bridge.systemCare.mockReturnValue({ ...snapshot(), platform });
+    const plan = (name: string, status = 'Permission needed') => ({
+      plan: name,
+      items: [],
+      sources: [{ name, status, count: 0 }],
+      limited: false,
+      skipped: 0,
+    });
+    bridge.careFolders.mockReturnValue(plan('Projects and installers'));
+    bridge.careCaches.mockImplementation(({ browser }) =>
+      browser && platform === 'macos' ? plan('Browser profiles') : plan('Cache', 'Not allowed'),
+    );
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    const choices = w.findAll('[data-state=access] button');
+    expect(choices.map((button) => button.text())).toEqual(
+      platform === 'macos' ? ['Review folder access', 'Review protected app data'] : ['Review folder access'],
+    );
+    await choices.at(-1)!.trigger('click');
+    if (platform === 'macos') {
+      await vi.waitFor(() => expect(w.find('[data-testid=sc-permission-protected]').exists()).toBe(true), { timeout: 4000 });
+      expect(w.get('[data-testid=sc-permission-protected]').attributes('aria-pressed')).toBe('true');
+    } else expect(w.get('[data-testid=sc-home-choice]').element).toHaveProperty('checked', false);
+    expect(bridge.careAccess).not.toHaveBeenCalled();
+    expect(settings.careFolderChoice).not.toBe(true);
+    expect(settings.careProtectedChoice).not.toBe(true);
+    w.unmount();
+  });
+
+  it('measures home drive space again on a full check but not a group retry', async () => {
+    const reading = { rows: [], capacity: 100e9, free: 20e9 };
+    bridge.careSpace.mockReturnValueOnce(reading).mockReturnValue({ ...reading, free: 2e9 });
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-check-storage]').text()).toContain('20 GB free');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Check again')!
+      .trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-check-storage]').text()).toContain('2 GB free');
+    expect(w.get('[data-testid=sc-results] h2').text()).toBe('Low on space');
+    await w.get('[data-testid=sc-refresh]').trigger('click');
+    await flushPromises();
+    expect(bridge.careSpace).toHaveBeenCalledTimes(3);
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    await w.get('[data-testid=sc-retry-folders]').trigger('click');
+    await flushPromises();
+    expect(bridge.careSpace).toHaveBeenCalledTimes(3);
+    w.unmount();
+  });
+
+  it('does not start another check when a cancelled refresh answers late', async () => {
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-detailed]').trigger('click');
+    let finish!: (value: SystemCareSnapshot) => void;
+    bridge.systemCare.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await w.get('[data-testid=sc-refresh]').trigger('click');
+    await w.get('[data-testid=sc-cancel]').trigger('click');
+    finish(snapshot());
+    await flushPromises();
+    expect(bridge.careCaches).toHaveBeenCalledTimes(2);
+    expect(bridge.careSpace).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
+  it('retries only the requested group when the drive map is missing', async () => {
+    const w = open();
+    await flushPromises();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(bridge.careSpace).toHaveBeenCalledTimes(1);
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    await w.get('[data-testid=sc-retry-folders]').trigger('click');
+    await flushPromises();
+    expect(bridge.careFolders).toHaveBeenCalledTimes(2);
+    expect(bridge.careCaches).toHaveBeenCalledTimes(2);
+    expect(bridge.careSpace).toHaveBeenCalledTimes(1);
     w.unmount();
   });
 

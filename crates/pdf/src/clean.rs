@@ -887,10 +887,10 @@ fn trim(doc: &Doc, ops: &[Operation], res: &mut Dictionary, what: &[(&str, &str,
         let borrowed = c.iter().any(|(k, o)| {
             category == "XObject"
                 && used.contains(k.as_slice())
-                && doc
-                    .get(o)
-                    .as_stream()
-                    .is_ok_and(|s| s.dict.has_type(b"XObject") && !s.dict.has(b"Resources") && !s.dict.has(b"Width"))
+                && doc.get(o).as_stream().is_ok_and(|s| {
+                    !s.dict.has(b"Resources")
+                        && doc.key(&s.dict, "Subtype").and_then(|o| o.as_name().ok()) == Some(b"Form")
+                })
         });
         let old: Vec<Vec<u8>> = c
             .iter()
@@ -913,8 +913,39 @@ fn trim(doc: &Doc, ops: &[Operation], res: &mut Dictionary, what: &[(&str, &str,
     changed
 }
 
+/// A drawing may have its own list of pictures shared with a page that was removed.
+/// Give each drawing its own trimmed list without rewriting its drawing instructions.
+pub(crate) fn trim_form_pictures(doc: &mut Doc) -> Result<()> {
+    let forms: Vec<_> = doc
+        .d
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| {
+            let s = obj.as_stream().ok()?;
+            (doc.key(&s.dict, "Subtype")?.as_name().ok()? == b"Form" && doc.sub(&s.dict, "Resources")?.has(b"XObject"))
+                .then_some(id)
+        })
+        .collect();
+    for id in forms {
+        let Some(Object::Stream(s)) = doc.d.objects.get(&id) else {
+            continue;
+        };
+        let Some(mut res) = doc.sub(&s.dict, "Resources").cloned() else {
+            continue;
+        };
+        let ops = decode(&doc.stream_data(s)?)?;
+        if trim(doc, &ops, &mut res, &[("XObject", "Do", 0)]) {
+            if let Some(Object::Stream(s)) = doc.d.objects.get_mut(&id) {
+                s.dict.set("Resources", res);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Removes page content that nobody sees, then compares every page with how it looked before.
-fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'static str)) -> Result<()> {
+fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'static str)) -> Result<Vec<usize>> {
+    let mut lost_text = vec![];
     let l = layers(doc);
     let has_layers = doc.catalog()?.has(b"OCProperties");
     let by_layer = parts.contains(&CleanPart::HiddenLayers) && has_layers;
@@ -933,7 +964,7 @@ fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'stat
         }
     }
     if !by_layer && !text && !outside {
-        return Ok(());
+        return Ok(lost_text);
     }
     let before = Pdfium::get()?.open(doc.copy().save_quickly()?, None)?;
     let mut any = false;
@@ -964,6 +995,9 @@ fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'stat
         let (data, res) = (doc.page_content(page)?, doc.resources(page));
         let r = w.stream(doc, &data, &res, &mut vec![], false)?;
         if r.changed {
+            if removes_text {
+                lost_text.push(index);
+            }
             note(removes_text, "hidden text");
             note(removes_outside, "content outside the page");
             any = true;
@@ -1024,7 +1058,7 @@ fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'stat
             )));
         }
     }
-    Ok(())
+    Ok(lost_text)
 }
 
 // ---- objects ----
@@ -1184,6 +1218,11 @@ fn scrub(o: &mut Object, role: Role, scripts: bool, details: bool, note: &mut dy
 
 /// Removes the chosen parts for good, keeping how the pages look.
 pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
+    clean_with_text_report(doc, parts).map(|_| ())
+}
+
+/// Reports pages that lost hidden text, including searchable layers on scans.
+pub(crate) fn clean_with_text_report(doc: &mut Doc, parts: &[CleanPart]) -> Result<Vec<usize>> {
     use CleanPart::*;
     let has = |p: CleanPart| parts.contains(&p);
     let mut removed: Vec<&str> = vec![];
@@ -1198,7 +1237,7 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
         crate::annot::flatten(doc, false, true)?;
         note(true, "form fields");
     }
-    content(doc, parts, &mut note)?;
+    let lost_text = content(doc, parts, &mut note)?;
     let root = doc.root_id()?;
     let xfa = doc.sub(doc.catalog()?, "AcroForm").is_some_and(|f| f.has(b"XFA"));
     let c = doc.dict_mut(root)?;
@@ -1368,7 +1407,7 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
             "content outside the page crop is still in the file",
         );
     }
-    Ok(())
+    Ok(lost_text)
 }
 
 // ---- finding ----

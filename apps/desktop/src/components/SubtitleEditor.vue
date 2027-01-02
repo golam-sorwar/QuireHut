@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { asError, call } from '@/lib/bridge';
+import { invokeDevTool } from '@/lib/devtools';
+import { explain, plural } from '@/lib/format';
 import {
   type CaptionCue,
   type CaptionPlace,
   type CaptionSize,
   type CaptionStyle,
   captionFileName,
-  downloadText,
   findReplace,
   formatTimeInput,
   joinCues,
@@ -25,12 +27,14 @@ import AppIcon from './AppIcon.vue';
 const props = defineProps<{
   cues: CaptionCue[];
   name: string;
+  handles: string[];
   disabled?: boolean;
   duration?: number;
 }>();
 const emit = defineEmits<{
   'update:cues': [value: CaptionCue[]];
   'load-file': [];
+  saved: [];
 }>();
 
 const lineStyle = defineModel<CaptionStyle>('lineStyle', { default: 'plain' });
@@ -41,6 +45,10 @@ const selected = ref<number | null>(null);
 const find = ref('');
 const replace = ref('');
 const notice = ref('');
+const working = ref(false);
+const disabled = computed(() => props.disabled || working.value);
+const replacing = ref(false);
+const source = ref<string>();
 
 const ordered = computed(() => sortCues(props.cues));
 const selectedCue = computed(() => props.cues.find((c) => c.id === selected.value) ?? null);
@@ -58,6 +66,7 @@ watch(
 );
 
 function emitCues(next: CaptionCue[]) {
+  replacing.value = false;
   emit('update:cues', next);
 }
 
@@ -140,34 +149,79 @@ function doFindReplace() {
   notice.value = find.value ? (res.count === 0 ? 'No matches found.' : `${res.count} changed.`) : '';
 }
 
-function saveAs(kind: 'srt' | 'vtt') {
-  const clean = normalizeCues(props.cues);
-  const text = kind === 'vtt' ? toVtt(clean) : toSrt(clean);
-  downloadText(captionFileName(props.name, kind), text);
+async function saveAs(kind: 'srt' | 'vtt') {
+  if (disabled.value) return;
+  const cues = props.cues;
+  if (hasOverlap.value || cues.some((cue) => cue.text.split(/\r?\n/).some((line) => !line.trim()))) {
+    notice.value = 'Fill in empty lines and check the times before saving.';
+    return;
+  }
+  const clean = normalizeCues(cues);
+  const content = kind === 'vtt' ? toVtt(clean) : toSrt(clean);
+  working.value = true;
+  try {
+    const dest = await call('pickSave', { name: captionFileName(props.name, kind) });
+    if (!dest) return;
+    if (!dest.name.toLowerCase().endsWith('.' + kind)) {
+      notice.value = 'Choose a name ending in .' + kind + '.';
+      return;
+    }
+    await invokeDevTool(
+      'devtools.save',
+      { tool: 'text', content, encoding: 'utf-8', bom: false },
+      [...new Set(source.value ? [...props.handles, source.value] : props.handles)],
+      dest.grant,
+    );
+    if (props.cues === cues) {
+      emit('saved');
+      notice.value = 'Subtitles saved.';
+    }
+  } catch (e) {
+    notice.value = explain(asError(e)).title;
+  } finally {
+    working.value = false;
+  }
 }
 
-function loadFromText(text: string) {
+function loadFromText(text: string, handle?: string) {
   const cues = parseCaptions(text);
   if (!cues.length) {
     notice.value = 'No subtitles were found in this file.';
     return;
   }
+  if (cues.length > 10000) {
+    notice.value = 'Choose a subtitle file with at most 10,000 lines.';
+    return;
+  }
+  source.value = handle;
   emitCues(cues);
   selected.value = cues[0]?.id ?? null;
   notice.value = '';
 }
 
 async function pickFile() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.srt,.vtt,.ass,.ssa,.txt,text/plain';
-  input.onchange = async () => {
-    const file = input.files?.[0];
+  if (disabled.value) return;
+  const before = props.cues;
+  if (before.length && !replacing.value) {
+    replacing.value = true;
+    return;
+  }
+  replacing.value = false;
+  working.value = true;
+  try {
+    const [file] = await call('pickFiles', { many: false, kinds: ['file'], only: ['srt', 'vtt', 'ass', 'ssa', 'txt'] });
     if (!file) return;
-    const text = await file.text();
-    loadFromText(text);
-  };
-  input.click();
+    const data = await invokeDevTool<{ text: string }>('devtools.open', { encoding: 'auto' }, [file.handle]);
+    if (before !== props.cues) {
+      notice.value = 'The subtitles changed. Choose the file again.';
+      return;
+    }
+    loadFromText(data.text, file.handle);
+  } catch (e) {
+    notice.value = explain(asError(e)).title;
+  } finally {
+    working.value = false;
+  }
 }
 
 defineExpose({ loadFromText });
@@ -178,7 +232,7 @@ defineExpose({ loadFromText });
     <div class="caption-head">
       <div>
         <h3 class="caption-title">Subtitles</h3>
-        <p class="hint">{{ cues.length ? `${cues.length} lines` : 'No subtitles loaded yet.' }}</p>
+        <p class="hint">{{ cues.length ? plural(cues.length, 'line') : 'No subtitles loaded yet.' }}</p>
       </div>
       <div class="caption-actions">
         <button type="button" class="btn quiet" :disabled="disabled" @click="pickFile">Load file</button>
@@ -187,6 +241,11 @@ defineExpose({ loadFromText });
       </div>
     </div>
 
+    <div v-if="replacing" class="row wrap">
+      <span>Replace the current lines with subtitles from a file?</span>
+      <button type="button" class="btn" @click="replacing = false">Cancel</button>
+      <button type="button" class="btn" @click="pickFile">Replace lines</button>
+    </div>
     <div class="caption-style-row">
       <label class="row"
         >Style
@@ -297,6 +356,7 @@ defineExpose({ loadFromText });
 
 <style scoped>
 .caption-editor {
+  container-type: inline-size;
   display: grid;
   gap: 10px;
   padding: 16px;
@@ -391,9 +451,17 @@ defineExpose({ loadFromText });
   white-space: nowrap;
   border: 0;
 }
-@media (max-width: 900px) {
+@container (max-width: 500px) {
   .caption-item {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .caption-item > label {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .caption-item > button {
+    grid-column: 2;
+    grid-row: 1;
   }
 }
 </style>

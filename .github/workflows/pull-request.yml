@@ -55,5 +55,7 @@ jobs:
       - name: Build and verify documentation
         working-directory: docs
         run: |
+          npm install --global --ignore-scripts --no-fund --no-audit npm@12
+          npm --version
           npm ci --ignore-scripts --no-fund --no-audit
           npm run build

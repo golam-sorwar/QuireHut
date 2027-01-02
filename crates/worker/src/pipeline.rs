@@ -1637,12 +1637,8 @@ fn translated_layout_pdf(c: &mut Context, d: &mut Doc, op: &Operation) -> Result
         warnings.push(Warning::new("translation-not-placed", failed.join("; ")));
     }
     let bytes = d.save()?;
-    let facts = OutputFacts {
-        pages: Some(n as u32),
-        warnings,
-        ..Default::default()
-    };
-    c.emit("", "pdf", None, &bytes, facts)
+    warnings.append(&mut d.warnings);
+    c.emit_pdf("", &bytes, n, None, warnings)
 }
 
 /// Translates blocks of text and writes the result with everything that needs a look.

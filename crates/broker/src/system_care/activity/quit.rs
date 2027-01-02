@@ -17,9 +17,15 @@ struct Instance {
 /// Processes with windows of their own, and the program that each runs.
 type Windowed = HashMap<u32, String>;
 
+#[derive(PartialEq, Eq)]
+struct App {
+    program: String,
+    instances: HashSet<Instance>,
+}
+
 #[derive(Default)]
 struct State {
-    offers: HashMap<String, Vec<Instance>>,
+    offers: HashMap<String, (String, App)>,
     asked: HashSet<Instance>,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -44,24 +50,38 @@ impl Offers {
     }
 }
 
+fn candidates<'a>(live: &'a Snapshot, windows: &Windowed) -> HashMap<&'a str, App> {
+    let mut apps = HashMap::new();
+    if live.incomplete() {
+        return apps;
+    }
+    let mut mixed = HashSet::new();
+    for p in live.items.iter().filter(|p| !ours(p.pid, &p.name)) {
+        let Some(program) = windows.get(&p.pid) else { continue };
+        let app = apps.entry(p.name.as_str()).or_insert_with(|| App {
+            program: program.clone(),
+            instances: HashSet::new(),
+        });
+        // Different programs can share a name. Closing one must not close the other.
+        if app.program != *program {
+            mixed.insert(p.name.as_str());
+        }
+        app.instances.insert(Instance {
+            pid: p.pid,
+            start: p.start,
+        });
+    }
+    for name in &live.unmeasured {
+        apps.remove(name.as_str());
+    }
+    apps.retain(|name, _| !mixed.contains(name));
+    apps
+}
+
 impl State {
     fn offer(&mut self, live: &Snapshot, windows: &Windowed) -> Offers {
-        let mut apps: HashMap<&str, Vec<Instance>> = HashMap::new();
-        let mut programs: HashMap<&str, &str> = HashMap::new();
-        let mut mixed = HashSet::new();
-        for p in live.items.iter().filter(|p| !ours(p.pid, &p.name)) {
-            let Some(program) = windows.get(&p.pid) else { continue };
-            // Different programs can share a name. Closing one must not close the other.
-            if *programs.entry(&p.name).or_insert(program) != program {
-                mixed.insert(p.name.as_str());
-            }
-            apps.entry(&p.name).or_default().push(Instance {
-                pid: p.pid,
-                start: p.start,
-            });
-        }
-        apps.retain(|name, _| !mixed.contains(name));
-        let open: HashSet<_> = apps.values().flatten().copied().collect();
+        let apps = candidates(live, windows);
+        let open: HashSet<_> = apps.values().flat_map(|app| &app.instances).copied().collect();
         self.asked.retain(|one| open.contains(one));
         // A longer reading may still be on the screen, so a few earlier lists stay valid.
         if self.offers.len() > 1024 {
@@ -69,10 +89,10 @@ impl State {
         }
         Offers(
             apps.into_iter()
-                .map(|(name, all)| {
+                .map(|(name, app)| {
                     let token = ff_jobs::id();
-                    let asked = all.iter().all(|one| self.asked.contains(one));
-                    self.offers.insert(token.clone(), all);
+                    let asked = app.instances.is_subset(&self.asked);
+                    self.offers.insert(token.clone(), (name.to_owned(), app));
                     (name.to_owned(), (token, asked))
                 })
                 .collect(),
@@ -81,28 +101,17 @@ impl State {
 
     /// Which processes may be closed now. Nothing is sent here.
     fn allow(&self, token: &str, force: bool, live: &Snapshot, windows: &Windowed) -> Result<Vec<Instance>> {
-        let offer = self
+        let (name, app) = self
             .offers
             .get(token)
             .ok_or_else(|| FfError::invalid("check the running apps again"))?;
-        let still: Vec<_> = offer
-            .iter()
-            .filter(|one| {
-                windows.contains_key(&one.pid)
-                    && live
-                        .items
-                        .iter()
-                        .any(|p| p.pid == one.pid && p.start == one.start && !ours(p.pid, &p.name))
-            })
-            .copied()
-            .collect();
-        if still.is_empty() {
+        if candidates(live, windows).get(name.as_str()) != Some(app) {
             return Err(FfError::InputChanged);
         }
-        if force && !still.iter().all(|one| self.asked.contains(one)) {
+        if force && !app.instances.is_subset(&self.asked) {
             return Err(FfError::invalid("ask the app to close normally first"));
         }
-        Ok(still)
+        Ok(app.instances.iter().copied().collect())
     }
 }
 
@@ -155,7 +164,7 @@ mod system {
                 .filter_map(|app| {
                     let pid = u32::try_from(app.processIdentifier()).ok().filter(|pid| *pid > 1)?;
                     let place = app.bundleURL()?.to_file_path()?;
-                    Some((pid, place.to_string_lossy().into_owned()))
+                    Some((pid, place.to_str()?.to_owned()))
                 })
                 .collect()
         })
@@ -170,7 +179,8 @@ mod system {
             else {
                 return false;
             };
-            let same = capture().items.iter().any(|p| p.pid == one.pid && p.start == one.start);
+            let live = capture();
+            let same = !live.incomplete() && live.items.iter().any(|p| p.pid == one.pid && p.start == one.start);
             same && ordinary(&app) && if force { app.forceTerminate() } else { app.terminate() }
         })
     }
@@ -224,7 +234,9 @@ mod system {
         }
         let mut list = Vec::new();
         // SAFETY: the callback runs only during this call and gets the live vector.
-        unsafe { EnumWindows(Some(each), (&raw mut list) as isize) };
+        if unsafe { EnumWindows(Some(each), (&raw mut list) as isize) } == 0 {
+            list.clear();
+        }
         list
     }
 
@@ -247,7 +259,7 @@ mod system {
             let mut len = name.len() as u32;
             // SAFETY: `len` is the size of the buffer.
             let ok = unsafe { QueryFullProcessImageNameW(self.0, 0, name.as_mut_ptr(), &raw mut len) } != 0;
-            ok.then(|| String::from_utf16_lossy(&name[..len as usize]).to_ascii_lowercase())
+            ok.then(|| String::from_utf16(&name[..len as usize]).ok()).flatten()
         }
     }
     impl Drop for Process {
@@ -266,7 +278,7 @@ mod system {
         // A process that this account may not end is not offered either.
         pids.into_iter()
             .filter_map(|pid| Some((pid, Process::open(pid, PROCESS_TERMINATE)?.path()?)))
-            .filter(|(_, path)| !path.starts_with(&format!("{root}\\")))
+            .filter(|(_, path)| !path.to_ascii_lowercase().starts_with(&format!("{root}\\")))
             .collect()
     }
 
@@ -280,6 +292,12 @@ mod system {
         }
         let mut sent = false;
         for (window, _) in windows().into_iter().filter(|(_, pid)| *pid == one.pid) {
+            let mut owner = 0;
+            // SAFETY: the window may have disappeared or changed hands since enumeration.
+            unsafe { GetWindowThreadProcessId(window, &raw mut owner) };
+            if owner != one.pid {
+                continue;
+            }
             // SAFETY: a normal request to close, which the app may answer with a question.
             sent |= unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0;
         }
@@ -362,6 +380,24 @@ mod tests {
             .allow(&token, false, &live(&[(50, 8, "Editor")]), &windows)
             .is_err());
         assert!(state.allow(&token, false, &now, &Windowed::new()).is_err());
+    }
+
+    #[test]
+    fn a_different_program_or_incomplete_group_ends_the_offer() {
+        let mut state = State::default();
+        let open = windows(&[50]);
+        let now = live(&[(50, 7, "Editor")]);
+        let (id, _) = token(&mut state, &now, &open, "Editor").unwrap();
+        let mut partial = live(&[(50, 7, "Editor")]);
+        partial.record(None);
+        assert!(state.offer(&partial, &open).0.is_empty());
+        for (changed, windows) in [
+            (live(&[(50, 7, "Editor")]), Windowed::from([(50, "/Apps/Other".into())])),
+            (live(&[(50, 7, "Editor"), (51, 9, "Editor")]), windows(&[50, 51])),
+            (partial, open),
+        ] {
+            assert!(state.allow(&id, false, &changed, &windows).is_err());
+        }
     }
 
     #[test]

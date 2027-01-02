@@ -64,7 +64,19 @@ pub fn redact(
     redact_with_warnings(source, marks, dpi, colour, forbidden).map(|(b, n, _)| (b, n))
 }
 
-/// Like [`redact`], and returns warnings about words also on kept pages or comments left out.
+fn warn_pages(warnings: &mut Vec<Warning>, code: &str, pages: impl Iterator<Item = usize>) {
+    let mut list: Vec<_> = pages.collect();
+    if !list.is_empty() {
+        list.sort_unstable();
+        list.dedup();
+        warnings.push(Warning::new(
+            code,
+            list.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", "),
+        ));
+    }
+}
+
+/// Like [`redact`], with warnings about changes to unmarked pages and words that also appear there.
 pub fn redact_with_warnings(
     source: &[u8],
     marks: &[RedactMark],
@@ -141,33 +153,35 @@ pub fn redact_with_warnings(
             .filter(|(p, _)| !redacted.contains(p))
             .map(|(_, &id)| id)
             .collect();
-        let (_painted, missed) = crate::annot::flatten_pages(&mut s, &kept_page_ids, true, true)?;
-        let mut left_out_pages: Vec<usize> = missed
-            .iter()
-            .filter_map(|id| src_page_ids.iter().position(|p| p == id))
-            .collect();
-        left_out_pages.sort_unstable();
-        left_out_pages.dedup();
-        if !left_out_pages.is_empty() {
-            for &p in &left_out_pages {
+        let (painted, missed) = crate::annot::flatten_pages(&mut s, &kept_page_ids, true, true)?;
+        for (p, id) in src_page_ids.iter().enumerate() {
+            if missed.contains(id) {
                 comments_left_out.insert(p);
             }
-            warnings.push(Warning::new(
-                "comments-left-out",
-                left_out_pages
-                    .iter()
-                    .map(|p| (p + 1).to_string())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ));
         }
-        sanitise_for_redaction(&mut s)?;
+        warn_pages(&mut warnings, "comments-left-out", comments_left_out.iter().copied());
+        warn_pages(
+            &mut warnings,
+            "annotations-flattened",
+            src_page_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(p, id)| painted.contains(id).then_some(p)),
+        );
+        let lost_text = crate::clean::clean_with_text_report(&mut s, &SHARED_CLEAN)?;
+        warn_pages(
+            &mut warnings,
+            "searchable-text-removed",
+            lost_text.into_iter().filter(|p| !redacted.contains(p)),
+        );
+        crate::clean::trim_form_pictures(&mut s)?;
         let root = s.root_id()?;
         s.dict_mut(root)?.remove(b"Outlines");
         old_tree_ids.extend(tree_ids(&s));
         cleaned_src = Some(s);
     }
-    if let Some(s) = cleaned_src.as_ref() {
+    let mut rebuilt_pictures = vec![];
+    if let Some(s) = cleaned_src.as_mut() {
         for p in 0..view.pages {
             if redacted.contains(&p) {
                 continue;
@@ -176,21 +190,32 @@ pub fn redact_with_warnings(
                 .get(p)
                 .copied()
                 .ok_or_else(|| FfError::damaged("a page is missing"))?;
+            let mut kept = kept_page(s, page_id, &src_page_ids, &resolved_names, &old_tree_ids)?;
+            let id = kept.page(0)?;
             if !terms.is_empty() {
-                let mut skip_ids = old_tree_ids.clone();
-                for (idx, &pid) in src_page_ids.iter().enumerate() {
-                    if idx != p {
-                        skip_ids.insert(pid);
+                // Check the page with the same sanitised links the saved copy receives.
+                check_kept_page(&view, &kept, id, p, forbidden, &terms, &tree_ids(&kept))?;
+            }
+            if kept_page_has_hidden_data(&mut kept, id)? {
+                if rebuild_picture_background(s, page_id, &mut kept, id, dpi)? {
+                    let mut checked = kept_page(s, page_id, &src_page_ids, &resolved_names, &old_tree_ids)?;
+                    let checked_id = checked.page(0)?;
+                    if !kept_page_has_hidden_data(&mut checked, checked_id)? {
+                        rebuilt_pictures.push(p);
+                        continue;
                     }
                 }
-                check_kept_page(&view, s, page_id, p, forbidden, &terms, &skip_ids)?;
-            }
-            if kept_page_has_hidden_data(s, page_id, &src_page_ids, &resolved_names, &old_tree_ids)? {
                 rasterized.insert(p);
             }
         }
     }
 
+    warn_pages(&mut warnings, "rebuilt-page-pictures", rebuilt_pictures.into_iter());
+    warn_pages(
+        &mut warnings,
+        "kept-pages-rasterized",
+        rasterized.difference(&redacted).copied(),
+    );
     let mut sanitized_view = None;
     let mut import_map: HashMap<ObjectId, ObjectId> = HashMap::new();
     for (p, page_boxes) in boxes.iter_mut().enumerate().take(view.pages) {
@@ -799,13 +824,13 @@ fn distinct(img: &image::RgbaImage) -> usize {
     s.len()
 }
 
-fn kept_page_has_hidden_data(
+fn kept_page(
     src: &Doc,
     page_id: ObjectId,
     src_page_ids: &[ObjectId],
     names: &HashMap<Vec<u8>, Object>,
     old_tree_ids: &HashSet<ObjectId>,
-) -> Result<bool> {
+) -> Result<Doc> {
     let mut tmp = Doc::blank();
     let new_id = tmp.d.new_object_id();
     let mut page_map = HashMap::new();
@@ -822,6 +847,90 @@ fn kept_page_has_hidden_data(
         &mut map,
     )?;
     tmp.set_pages(&[id])?;
+    Ok(tmp)
+}
+
+/// Keep the text above a clipped scan when the background is a self-contained
+/// drawing. Render just that drawing so no unused part of the scan travels with it.
+fn rebuild_picture_background(
+    src: &mut Doc,
+    page: ObjectId,
+    isolated: &mut Doc,
+    id: ObjectId,
+    dpi: f32,
+) -> Result<bool> {
+    let mut ops = crate::walk::decode(&isolated.page_content(id)?)?;
+    let Some(start) = ops.iter().position(|op| op.operator == "BT") else {
+        return Ok(false);
+    };
+    let text = ops.split_off(start);
+    if text.iter().any(|op| op.operator == "Do") {
+        return Ok(false);
+    }
+    let mut depth = 0;
+    let mut picture = false;
+    for op in &ops {
+        match op.operator.as_str() {
+            "q" => depth += 1,
+            "Q" if depth > 0 => depth -= 1,
+            "Do" if depth > 0 => picture = true,
+            "cm" | "re" | "W" | "W*" | "n" | "m" | "l" | "h" | "c" | "v" | "y" if depth > 0 => {}
+            _ => return Ok(false),
+        }
+    }
+    if depth != 0 || !picture || crate::walk::walk(isolated, id)?.shows.iter().any(|s| s.path.len() != 1) {
+        return Ok(false);
+    }
+    isolated.dict_mut(id)?.remove(b"Annots");
+    isolated.set_page_content(id, crate::walk::encode(ops)?)?;
+    let drawing = Pdfium::get()?.open(isolated.save_quickly()?, None)?;
+    let (w, h) = drawing.size(0)?;
+    // Keep at least the resolution used to compare the unmarked page with its original.
+    let img = drawing.render(0, dpi.max(108.0))?;
+    let image = images::add_pixels(src, &DynamicImage::ImageRgba8(img), None)?;
+    src.set_page_content(page, crate::walk::encode(text)?)?;
+    let mut resources = src.resources(page);
+    resources.remove(b"XObject");
+    src.dict_mut(page)?.set("Resources", resources);
+    let key = src.add_resource(page, "XObject", "Background", image.into())?;
+    src.draw(page, &format!("{} 0 0 {} 0 0 cm /{} Do", w, h, key), true)?;
+    Ok(true)
+}
+
+fn kept_page_has_hidden_data(tmp: &mut Doc, id: ObjectId) -> Result<bool> {
+    // Reachability alone is insufficient. A list shared with a marked page may
+    // still reference an original scan that this page never paints.
+    let mut unpainted: HashSet<_> = tmp
+        .d
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| {
+            let s = obj.as_stream().ok()?;
+            (tmp.key(&s.dict, "Subtype")?.as_name().ok()? == b"Image").then_some(id)
+        })
+        .collect();
+    if !unpainted.is_empty() {
+        let crop = tmp.geo(id)?.crop;
+        for picture in crate::walk::walk(tmp, id)?.pictures {
+            // A clipping path hides pixels on screen but leaves the whole scan extractable.
+            let bounds = picture.matrix.bounds([0., 0., 1., 1.]);
+            let clip = picture.at.clip.unwrap_or(crop);
+            if picture.at.odd_clip
+                || bounds[0] < crop[0].max(clip[0])
+                || bounds[1] < crop[1].max(clip[1])
+                || bounds[2] > crop[2].min(clip[2])
+                || bounds[3] > crop[3].min(clip[3])
+            {
+                return Ok(true);
+            }
+            if let Some(id) = picture.id {
+                unpainted.remove(&id);
+            }
+        }
+        if !unpainted.is_empty() {
+            return Ok(true);
+        }
+    }
     let bytes = tmp.save()?;
     Ok(crate::clean::find(&bytes, None)?
         .into_iter()
@@ -1235,18 +1344,7 @@ fn verify(
                 }
             }
         }
-        if !elsewhere_pages.is_empty() {
-            let mut pages_list: Vec<usize> = elsewhere_pages.into_iter().collect();
-            pages_list.sort_unstable();
-            warnings.push(Warning::new(
-                "same-words-elsewhere",
-                pages_list
-                    .iter()
-                    .map(|p| (p + 1).to_string())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ));
-        }
+        warn_pages(&mut warnings, "same-words-elsewhere", elsewhere_pages.into_iter());
     }
     // The second look is the one used for any file, and knows nothing about how this one was made.
     if let Some(f) = crate::clean::find(bytes, None)?
@@ -1612,12 +1710,6 @@ const SHARED_CLEAN: [ff_core::CleanPart; 13] = [
 /// Removes active actions, attachments and identifying metadata, keeping the visible pages.
 pub fn sanitise(doc: &mut Doc) -> Result<()> {
     crate::clean::clean(doc, &crate::clean::USUAL)
-}
-
-/// Stronger cleaning for redaction: removes hidden page data and forms that must not survive a
-/// redacted copy.
-fn sanitise_for_redaction(doc: &mut Doc) -> Result<()> {
-    crate::clean::clean(doc, &SHARED_CLEAN)
 }
 
 #[cfg(test)]

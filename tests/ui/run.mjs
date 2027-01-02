@@ -323,7 +323,7 @@ const flows = {
     await input.fill('{"last":true}');
     assert.deepEqual(JSON.parse(await result.inputValue()), { last: true });
   },
-  async 'system-care'({ page, answer, out, tool, view, shot, fx, home }) {
+  async 'system-care'({ page, answer, out, tool, view, shot, fx, home, post }) {
     const dir = join(out, 'Review sample');
     mkdirSync(dir);
     mkdirSync(join(dir, 'Subfolder'));
@@ -498,10 +498,21 @@ const flows = {
     await active.getByRole('button', { name: 'Done', exact: true }).click();
     await start.waitFor();
     if (process.platform !== 'win32') {
+      // Two downloads with the same advice must still be independently selectable.
+      const smaller = join(cacheDir, 'b'.repeat(124));
+      writeFileSync(smaller, 'Small package');
+      utimesSync(smaller, 100000, 100000);
       // The identity from the preview must not authorise a later replacement.
       await start.click();
       await active.getByTestId('sc-check-cleanup').click();
-      await active.getByTestId('sc-check-item').check();
+      await active.getByRole('button', { name: 'Individual files' }).click();
+      const downloads = active.getByTestId('sc-check-item');
+      await downloads.nth(1).waitFor();
+      assert.equal(await downloads.count(), 2);
+      assert(await downloads.nth(1).isEnabled());
+      await downloads.first().check();
+      assert(!(await downloads.nth(1).isChecked()));
+      await active.getByRole('button', { name: 'Show groups' }).click();
       renameSync(cacheFile, join(out, 'Earlier cache'));
       writeFileSync(cacheFile, 'Different cache');
       const replacement = digest(cacheFile);
@@ -512,11 +523,93 @@ const flows = {
         .waitFor();
       assert.equal(digest(cacheFile), replacement);
       assert.equal(digest(join(out, 'Earlier cache')), original);
+      assert.equal(readFileSync(smaller, 'utf8'), 'Small package');
+      renameSync(smaller, join(out, 'Small package'));
       assert.equal(await active.getByTestId('sc-check-undo').count(), 0);
+      assert.equal(await active.getByTestId('sc-check-delete').count(), 0);
       await shot('care-changed');
       await active.getByRole('button', { name: 'Done', exact: true }).click();
-      renameSync(cacheFile, join(out, 'Replacement cache'));
+      // One digit short of a cache name, even though it is old and in the right folder.
+      const decoy = join(cacheDir, 'd'.repeat(123));
+      renameSync(cacheFile, decoy);
+      utimesSync(decoy, 100000, 100000);
       renameSync(join(out, 'Earlier cache'), cacheFile);
+
+      // Hold the original first. A new package at the same path belongs to a different batch.
+      const recovery = async () => {
+        const held = await post('/call', { do: 'careRecovery' });
+        assert.equal(held.unavailable, 0);
+        return held.batches;
+      };
+      const { plan, items } = await post('/call', { do: 'careCaches', id: 'earlier-cache', browser: false });
+      assert.equal(items.length, 1);
+      const earlier = await post('/call', { do: 'careApply', plan, items: [items[0].id] });
+      assert.equal(earlier.outcomes[0].status, 'moved');
+      assert(!existsSync(cacheFile));
+      writeFileSync(cacheFile, 'A regenerated package cache', { flag: 'wx' });
+      utimesSync(cacheFile, 100000, 100000);
+      await start.click();
+      await active.getByTestId('sc-check-cleanup').click();
+      await active.getByTestId('sc-check-item').check();
+      await active.getByTestId('sc-check-apply').click();
+      const outcome = active.getByTestId('sc-check-outcome');
+      await outcome.getByText('1 held', { exact: true }).waitFor();
+      assert(!existsSync(cacheFile));
+      const held = await recovery();
+      assert.equal(held.length, 2);
+      const older = held.find((b) => b.batch === earlier.batch);
+      const current = held.find((b) => b.batch !== earlier.batch);
+      assert.equal(older?.items[0].id, items[0].id);
+      assert.equal(current?.items.length, 1);
+      const release = outcome.getByTestId('sc-check-delete');
+      const dialog = page.getByRole('dialog');
+      const confirm = dialog.getByTestId('sc-check-delete-confirm');
+      const word = dialog.getByTestId('sc-check-delete-word');
+      const deletions = [];
+      const observe = (request) => {
+        if (request.url().endsWith('/call') && request.postDataJSON()?.do === 'careDiscardCache') deletions.push(request);
+      };
+      page.on('request', observe);
+      await release.click();
+      assert.match(await dialog.innerText(), /You cannot undo this/);
+      assert((await dialog.getByRole('listitem').innerText()).includes(current.items[0].name));
+      await word.fill('delete');
+      assert(await confirm.isDisabled());
+      await word.fill('DELETE');
+      assert(await confirm.isEnabled());
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual(await recovery(), held);
+      assert.equal(deletions.length, 0);
+      assert(await outcome.getByTestId('sc-check-undo').isEnabled());
+      await release.click();
+      assert.equal(await word.inputValue(), '');
+      assert(await confirm.isDisabled());
+      await word.fill('DELETE');
+      await confirm.click();
+      await outcome.getByText('1 deleted', { exact: true }).waitFor();
+      page.off('request', observe);
+      assert.equal(deletions.length, 1);
+      const deletion = deletions[0].postDataJSON();
+      assert.equal(deletion.batch, current.batch);
+      assert.deepEqual(deletion.items, [current.items[0].id]);
+      assert.equal(deletion.confirmation, 'DELETE');
+      const result = await (await deletions[0].response()).json();
+      assert.equal(result.outcomes[0].status, 'discarded');
+      const reading = await active.getByTestId('sc-free-space').innerText();
+      assert.match(reading, result.availableChange == null ? /could not be measured/i : /before .* after/);
+      assert.equal(await outcome.getByTestId('sc-check-undo').count(), 0);
+      assert.equal(await release.count(), 0);
+      assert.deepEqual(await recovery(), [older]);
+      assert(!existsSync(cacheFile));
+      await active.getByRole('button', { name: 'Done', exact: true }).click();
+      const restored = await post('/call', { do: 'careRestore', batch: earlier.batch, items: [items[0].id] });
+      assert.equal(restored.outcomes[0].status, 'restored');
+      assert.deepEqual(await recovery(), []);
+      assert.equal(digest(cacheFile), original);
+      assert.equal(digest(decoy), replacement);
+      assert.equal(digest(join(dir, 'Example.txt')), before);
+      renameSync(decoy, join(out, 'Replacement cache'));
     }
     await start.click();
     await active.getByTestId('sc-stop-check').click();
@@ -706,6 +799,7 @@ const flows = {
       await active.getByTestId('sc-check-closed').check();
       await active.getByTestId('sc-check-apply').click();
       await active.getByTestId('sc-check-finished').waitFor();
+      assert.equal(await active.getByTestId('sc-check-delete').count(), 0);
       assert(!existsSync(another));
       assert(!existsSync(second));
       assert.equal(digest(keeper), otherHash);

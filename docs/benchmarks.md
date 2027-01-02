@@ -156,6 +156,32 @@ An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,
 
 With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
+## QuireHut Computer Care checks on Linux
+
+The Linux desktop checked 4,500 generated Chromium cache entries split between native, Snap and Flatpak locations. Each build ran three times in a fresh profile, with three checks per launch. These are medians for stripped development builds with the same runtime files. The timings end when the desktop accessibility service sees the result. The filesystem cache was not cleared between runs.
+
+| Measurement | 1.8.0 | Earlier review | 1.9.0 candidate |
+| --- | ---: | ---: | ---: |
+| Launch to Home | 1.50 s | 1.38 s | 1.44 s |
+| First check | 1.14 s | 1.22 s | 1.17 s |
+| All nine checks, median | 1.07 s | 1.09 s | 1.07 s |
+| Peak memory | 378 MiB | 395 MiB | 387 MiB |
+| Computer Care open | 358 MiB | 368 MiB | 364 MiB |
+| Computer Care hidden | 367 MiB | 381 MiB | 370 MiB |
+| Computer Care closed | 364 MiB | 378 MiB | 368 MiB |
+| Home idle, one core | 0.3% | 0.2% | 0.4% |
+| Installed files | 442.5 MiB | 441.1 MiB | 441.1 MiB |
+
+Memory includes child processes, counting shared pages proportionally where permitted and using resident size otherwise. Samples were taken about every 50 ms. Settled readings cover seconds 12 to 22 after each change. Idle use on the candidate was 0.1% with Computer Care open, 0.2% hidden and 0.2% closed. Launch times varied from 1.36 to 6.83 seconds. The candidate acknowledged Stop in a median of 95 ms. These measurements do not cover installer sizes or other systems.
+
+Unlike 1.8.0, a full recheck measures the drive again. Classifying entries once reduced the separate drive measurement from 0.62 to 0.41 processor seconds. Both reviews counted 45,612 files and 5,191 folders and skipped 5,590 entries. Checking the browser cache alone took 0.42 processor seconds in both. Sharing identical advice reduced the original reply from 1,721,460 to 848,857 bytes without removing individual entries or their checks.
+
+Across the first 360 consecutive checks, median processor time per check was 1.38 seconds in 1.8.0, 1.91 in the earlier review and 1.70 in the candidate, summed across processes. The main application alone used 0.44, 1.07 and 0.85 seconds respectively.
+
+Memory did not reach a clear plateau. Comparing the first and last 30 of the first 120 checks, median memory rose by 8 MiB in 1.8.0 and 23 MiB in both review builds. Over 720 checks, the candidate rose from 422 to 462 MiB, compared with 412 to 443 MiB in 1.8.0. In the last 120 checks the main application stayed within 208 to 210 MiB by 30-check medians, but the web view continued to grow. One minute after closing, the candidate used 433 MiB against 411 MiB in 1.8.0.
+
+After 30 open, check and close cycles, no worker remained. Median memory immediately after the last five closes was 433 MiB in 1.8.0, 458 MiB in the earlier review and 415 MiB in the candidate. A separate allocator probe before the PDF Studio merge found 6.4 MiB of live allocations in the main application after 60 checks and closing, both before and after tuning. The allocator still held unused memory. This probe did not measure the web view.
+
 ## QuireHut Computer Care duplicate search on Linux
 
 The debug browser harness searched a made-up library of 60,800 files on a virtual Linux machine with four processors and 8 GB of memory. It held 400 pairs of equal files of about 200 KB. The version before and the new one ran by turns, twice each, with a warm filesystem cache.
@@ -272,7 +298,40 @@ A release build and Safari opened the same ten public pages one after another on
 
 The Browser process itself used 51 MB. Websites change, so the totals cannot be repeated exactly. With one still page in view, the process used between 0 and 2.4% of one core in samples of five seconds. The goal is below 1%.
 
-Without signatures, the program grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
+### Sleeping tabs on macOS
+
+Automatic sleep was an experiment. The download has no timer because the engine cannot reliably rule out unfinished work. The last row does not describe the installed app.
+
+Version 1.7.0, the new release build with its default settings and an experimental build with a 30-minute timer opened the same 25 public addresses in the same order on the virtual Mac described above, with eight seconds for each. Nobody signed in or touched a page. The list repeats the video site and the search site, and includes a design tool whose start page never stands still. After the tenth and the last page, each waited five minutes. Only the experiment ran for 30 more minutes. `footprint` gave the memory of Browser and its helpers. Processor time covers 20 seconds after opening and 60 seconds after a wait, in percent of one core.
+
+| One run each | 1.7.0 | New defaults | Timer experiment |
+| --- | ---: | ---: | ---: |
+| Empty window | 94 MB | 84 MB | 84 MB |
+| One page | 379 MB, 1.1% | 387 MB, 0.6% | 425 MB, 0.7% |
+| Five pages | 1,589 MB, 12.0% | 1,460 MB, 11.6% | 1,633 MB, 44.8% |
+| Ten pages | 4,200 MB, 56.8% | 4,115 MB, 57.2% | 4,357 MB, 60.2% |
+| Ten pages, five minutes later | 3,496 MB, 56.5% | 3,432 MB, 53.7% | 3,618 MB, 57.2% |
+| 25 pages | 7,675 MB, 29.6% | 7,633 MB, 28.4% | 7,495 MB, 29.9% |
+| 25 pages, five minutes later | 6,380 MB, 31.6% | 6,283 MB, 26.9% | 6,296 MB, 28.0% |
+| 25 pages, 30 more minutes later | Not measured | Not measured | 1,147 MB, 23.1% |
+
+With the new defaults, no tabs slept and there were 32 processes after five minutes. In the timer experiment the process count fell from 32 to 8. The goal of 10% of one core with ten tabs after five minutes was missed. With a still page in front instead of the last website, no process used more than 0.8% in a separate sample.
+
+We repeated the first five sites five times, alternating which went first, 1.7.0 or the experiment. The median processor readings over 20 seconds were 13.5% and 21.1% just after opening, then 8.9% and 11.6% a minute later. The worst later readings were 11.7% and 20.3%. The page in front changed between runs. These samples do not show a processor saving.
+
+In a separate run with the new defaults, we put 20 copies of the same small page to sleep by hand. Five other tabs stayed awake, including a form with an unfinished comment. Memory fell from 1,292 to 815 MB and rose to 824 MB after waking one tab. The comment stayed in the form. Processor use over 60 seconds rose from 1.5% to 5.8% of one core. These small pages are not comparable with the 25 websites above.
+
+### Downloads and long histories on Linux
+
+These are release builds on a virtual Linux machine with four processors and 8 GB of memory. A test of the guard alone moved 2 GiB between two ends on the same computer. It took 3.351 seconds before and 1.114 seconds after the change, as the median of nine rounds, and the processor time fell by 64%. A real connection is slower than both, so only the processor time helps there.
+
+With 20,000 recorded visits, the toolbar was ready after 402 ms before and 358 ms after the change, as the median of 25 starts. Without visits it took 357 and 358 ms.
+
+### Size of the program
+
+Against version 1.7.0, the trial program without signatures went from 44,389,120 to 40,561,008 bytes on macOS with Apple silicon, and from 54,598,888 to 50,791,016 bytes on Linux. The 15 pictures of Computer Care took 4,536,030 bytes in 1.7.0 and 2,698,075 bytes in 1.9.0. They now take 440,644 bytes. These are not installer sizes.
+
+Version 1.7.0 itself grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
 
 ### Linux project sessions
 

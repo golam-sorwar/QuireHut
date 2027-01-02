@@ -339,7 +339,10 @@ pub fn part_mask(img: &DynamicImage, spec: &ff_core::PartMask) -> Result<GrayIma
             return Err(FfError::invalid("this mask needs the subject model"));
         }
     };
-    // Softness for non-radial/luminance kinds: blur the base mask.
+    // A brush is the base mask. On other masks the strokes are corrections to the softened edge.
+    if matches!(spec.kind, PartKind::Brush) {
+        paint(&mut m, &spec.strokes)?;
+    }
     if !matches!(spec.kind, PartKind::Radial | PartKind::Luminance) {
         let soft = spec.soft.clamp(0.0, 100.0);
         if soft > 0.0 {
@@ -353,7 +356,9 @@ pub fn part_mask(img: &DynamicImage, spec: &ff_core::PartMask) -> Result<GrayIma
             }
         }
     }
-    paint(&mut m, &spec.strokes)?;
+    if !matches!(spec.kind, PartKind::Brush) {
+        paint(&mut m, &spec.strokes)?;
+    }
     if spec.invert {
         for v in m.iter_mut() {
             *v = 255 - *v;
@@ -394,6 +399,9 @@ pub fn blend(original: &DynamicImage, changed: &DynamicImage, mask: &GrayImage) 
     Ok(match (original, changed) {
         (DynamicImage::ImageRgba16(o), DynamicImage::ImageRgba16(c)) => {
             go!(o.clone(), c, u16, DynamicImage::ImageRgba16)
+        }
+        (DynamicImage::ImageRgba8(o), DynamicImage::ImageRgba8(c)) => {
+            go!(o.clone(), c, u8, DynamicImage::ImageRgba8)
         }
         (o, c) => {
             let o8 = o.to_rgba8();

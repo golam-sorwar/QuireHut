@@ -1323,7 +1323,7 @@ onUnmounted(() => {
       >
       <div class="note warn">
         <AppIcon name="shield" :size="18" /><span
-          >Only marked pages become pictures. Other pages usually keep their text. Check them for private information before
+          >Marked pages become pictures. Other pages usually keep their text. Check them for private information before
           sharing.</span
         >
       </div>

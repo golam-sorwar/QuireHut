@@ -1,14 +1,20 @@
 //! What the toolbar shows about a download, where files go, and which names they may get.
 use super::backend::public_destination;
-use std::path::PathBuf;
+use crate::browser_process::{encode_file, opens, unchanged};
+use ff_broker::Identity;
+use std::{io::Write, path::PathBuf};
 use tauri::Url;
 
 pub(super) const WRITE_ERROR: &str = "This file could not be saved. Check the free space of your Downloads folder.";
 pub(super) const NO_FOLDER: &str = "Your Downloads folder is not available. Nothing was saved.";
-const MOVED: &str = "This file is no longer where it was saved.";
+const MOVED: &str = "This download moved or changed. Check the file in Downloads.";
+const NOT_TAKEN: &str = "QuireHut can’t take this file from here. Open it from its folder.";
+const APP_GONE: &str = "QuireHut is not running any more. Start it again and open this file there.";
 /// A page could start any number of files. More than these at once, or in one list, are refused.
 const MOST_BUSY: usize = 10;
 const MOST_LISTED: usize = 100;
+pub(super) const NOT_MADE: &str =
+    "This page could not be saved as a file. Reload it and try again. A very long page may only fit in a PDF.";
 pub(super) const INCOMPLETE: &str = "The download was interrupted or could not be verified. No copy was saved.";
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
@@ -31,6 +37,8 @@ pub(super) enum Step {
     Cancel,
     Dismiss,
     Show,
+    /// In QuireHut.
+    Open,
 }
 
 impl Phase {
@@ -51,9 +59,9 @@ pub(super) struct Status {
     pub bytes: u64,
     pub total: Option<u64>,
     pub message: &'static str,
-    /// Where the finished file is. The toolbar never learns this.
-    #[serde(skip)]
-    pub path: Option<PathBuf>,
+    /// The final name and the file saved there. The toolbar learns only whether QuireHut opens it.
+    #[serde(rename = "opens", serialize_with = "known")]
+    pub path: Option<(PathBuf, Identity)>,
 }
 
 /// The toolbar could not hold every number exactly.
@@ -61,15 +69,43 @@ fn text<S: serde::Serializer>(id: &u64, to: S) -> Result<S::Ok, S::Error> {
     to.collect_str(id)
 }
 
+fn known<S: serde::Serializer>(file: &Option<(PathBuf, Identity)>, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_bool(file.as_ref().is_some_and(|(path, _)| opens(path)))
+}
+
 impl Status {
-    /// Shows a finished file in its folder. It never opens the file itself.
-    pub fn reveal(&mut self) {
-        let Some(path) = self.path.clone().filter(|_| self.phase == Phase::Done) else {
+    /// Gives a finished file to QuireHut, which looks at it again and comes to the front.
+    pub fn open(&mut self) {
+        self.give(std::io::stdout().lock());
+    }
+
+    fn give(&mut self, mut app: impl Write) {
+        let Some((path, saved)) = self
+            .path
+            .as_ref()
+            .filter(|(path, _)| self.phase == Phase::Done && opens(path))
+        else {
             return;
         };
-        if path.symlink_metadata().is_ok() {
+        self.message = if !unchanged(path, saved) {
+            MOVED
+        } else if let Some(line) = encode_file(path, saved) {
+            let sent = app.write_all(line.as_bytes()).and_then(|()| app.flush());
+            sent.map_or(APP_GONE, |()| "")
+        } else {
+            NOT_TAKEN
+        };
+    }
+
+    /// Shows a finished file in its folder. It never opens the file itself.
+    pub fn reveal(&mut self) {
+        let Some((path, saved)) = self.path.as_ref().filter(|_| self.phase == Phase::Done) else {
+            return;
+        };
+        if unchanged(path, saved) {
             self.message = "";
             // The file manager may take its time to answer.
+            let path = path.clone();
             std::thread::spawn(move || tauri_plugin_opener::reveal_item_in_dir(path));
         } else {
             self.message = MOVED;
@@ -173,4 +209,106 @@ pub(super) fn source(uri: &str, page: &str) -> Option<String> {
         url
     };
     public_destination(&site).then(|| site.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_finished_file_goes_to_quirehut_only_while_it_is_there() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().canonicalize().unwrap().join("Report.pdf");
+        let mut item = Status {
+            id: 1,
+            phase: Phase::Done,
+            origin: "https://example.org".into(),
+            name: "Report.pdf".into(),
+            #[cfg(target_os = "linux")]
+            pdf: true,
+            bytes: 1,
+            total: None,
+            message: "",
+            path: None,
+        };
+        let opens = |item: &Status| serde_json::to_value(item).unwrap()["opens"].clone();
+        assert_eq!(opens(&item), false);
+        std::fs::write(&path, "x").unwrap();
+        let saved = Identity::of(&path).unwrap();
+        item.path = Some((path.clone(), saved.clone()));
+        assert_eq!(opens(&item), true);
+        assert!(!serde_json::to_string(&item)
+            .unwrap()
+            .contains(home.path().to_str().unwrap()));
+
+        let mut line = Vec::new();
+        item.give(&mut line);
+        assert_eq!(item.message, "");
+        assert_eq!(line, encode_file(&path, &saved).unwrap().into_bytes());
+        item.give(Broken);
+        assert_eq!(item.message, APP_GONE);
+        line.clear();
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        item.give(&mut line);
+        assert_eq!((line.is_empty(), item.message), (true, MOVED));
+        std::fs::write(&path, "y").unwrap();
+        item.message = "";
+        item.give(&mut line);
+        assert_eq!((line.is_empty(), item.message), (true, MOVED));
+        assert_eq!(std::fs::read(&path).unwrap(), b"y");
+        // A program is never offered, whatever the toolbar asks for.
+        let program = path.with_extension("sh");
+        std::fs::write(&program, "x").unwrap();
+        item.path = Some((program.clone(), Identity::of(&program).unwrap()));
+        item.give(&mut line);
+        assert_eq!((opens(&item), line.is_empty()), (false.into(), true));
+    }
+
+    #[test]
+    fn the_name_of_a_saved_page_is_always_a_safe_one() {
+        use web_engine::Export;
+        let long = "ক".repeat(300);
+        for address in [
+            "https://example.org/",
+            "https://xn--p1ai.example.org/a/../b?c=%2F",
+            &format!("https://{}example.org/", "a234567890.".repeat(20)),
+        ] {
+            let url = Url::parse(address).unwrap();
+            for title in [
+                "",
+                "  ",
+                "A page",
+                "../../etc/passwd",
+                "..\\..\\start.lnk",
+                "C:\\Windows\\x.exe",
+                "-rf .",
+                ".hidden",
+                "CON",
+                "aux.js docs",
+                "con . x",
+                "COM1.txt",
+                "a\u{202e}fdp.exe\0\n\r",
+                "\u{feff}\u{200b}. -",
+                "x.desktop",
+                "Ends with a point.",
+                &long,
+            ] {
+                for what in [Export::Pdf, Export::View, Export::Page] {
+                    let name = what.name(title, &url);
+                    assert!(safe(&name), "{title:?} gives {name:?}");
+                    assert!(opens(name.as_ref()), "{name:?}");
+                }
+            }
+        }
+    }
 }

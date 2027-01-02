@@ -96,6 +96,13 @@ impl Source {
             return Err(damage());
         }
         let mut report: Value = serde_json::from_slice(&output.stdout).map_err(|_| damage())?;
+        if report["streams"].as_array().is_some_and(|v| v.len() > MOST_TRACKS)
+            || report["chapters"].as_array().is_some_and(|v| v.len() > MOST_CHAPTERS)
+        {
+            return Err(FfError::unsupported(
+                "there are too many tracks or chapters to keep them all",
+            ));
+        }
         // Matroska may omit the transfer function that the decoder sees on the pictures.
         // Probe only high-depth video without a known transfer, before choosing a codec.
         if let Some(video) = report["streams"].as_array_mut().and_then(|streams| {

@@ -1,29 +1,47 @@
 //! The view on the screen, and what the application can do with it.
-use super::{page::Page, profiles::Store, Shared};
-use crate::{Answer, Bounds, Closing, EngineView, Event, PageAction, PageState};
+use super::{
+    page::{Page, Slept},
+    profiles::Store,
+    Shared,
+};
+use crate::{Answer, Bounds, Closing, EngineView, Event, PageAction, PageState, Place};
 use block2::RcBlock;
 use objc2::{
     define_class, msg_send,
     rc::{Retained, Weak},
-    runtime::NSObjectProtocol,
+    runtime::{AnyObject, NSObjectProtocol},
     sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSPrintInfo, NSPrintOperation, NSResponder,
     NSUserInterfaceItemIdentification, NSView,
 };
-use objc2_foundation::{ns_string, NSArray, NSCopying, NSObject, NSRect, NSString};
+use objc2_foundation::{ns_string, NSArray, NSCopying, NSObject, NSPoint, NSRange, NSRect, NSString};
 use objc2_web_kit::{
-    WKFindConfiguration, WKFindResult, WKInactiveSchedulingPolicy, WKPreferences, WKWebView, WKWebViewConfiguration,
+    WKAudiovisualMediaTypes, WKFindConfiguration, WKFindResult, WKInactiveSchedulingPolicy, WKPreferences, WKWebView,
+    WKWebViewConfiguration,
 };
-use std::{path::PathBuf, ptr::null_mut, ptr::NonNull};
+use std::{cell::Cell, path::PathBuf, ptr::null_mut, ptr::NonNull, rc::Rc};
 use url::Url;
 
+/// What a person may have done in the page. It only ever errs towards yes.
+#[derive(Default)]
+pub(super) struct Hands {
+    /// A key, a click, a drop or a command of a menu reached the page since it loaded.
+    pub touched: Cell<bool>,
+    /// The same, since the next document may come.
+    pub since: Cell<bool>,
+    /// A screen reader or another helper looks into the page. It can then type there without this view, so this
+    /// stays for as long as the view does.
+    helped: Cell<bool>,
+}
+
 define_class!(
-    // SAFETY: WKWebView can have subclasses. All three methods are public ones of NSView and call the original. There
-    // is no Drop.
+    // SAFETY: WKWebView can have subclasses. All methods are public ones of NSView, NSResponder, NSTextInputClient,
+    // NSDraggingDestination and NSAccessibility that WKWebView has too, and call the original. There is no Drop.
     #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
+    #[ivars = Hands]
     pub(super) struct SiteView;
 
     impl SiteView {
@@ -33,9 +51,103 @@ define_class!(
         fn shortcut(&self, event: &NSEvent) -> bool {
             let own = self.has_keyboard() && kept_from_pages(event);
             let menu = if own { NSApplication::sharedApplication(self.mtm()).mainMenu() } else { None };
-            // SAFETY: The method of the class above, with its own types.
-            menu.is_some_and(|menu| menu.performKeyEquivalent(event))
-                || unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            menu.is_some_and(|menu| menu.performKeyEquivalent(event)) || {
+                if self.has_keyboard() {
+                    self.touch();
+                }
+                // SAFETY: The method of the class above, with its own types.
+                unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key(&self, event: &NSEvent) {
+            self.touch();
+            // SAFETY: The method of the class above, with its own types. The same for all of these below.
+            unsafe { msg_send![super(self), keyDown: event] }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn left(&self, event: &NSEvent) {
+            self.touch();
+            unsafe { msg_send![super(self), mouseDown: event] }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right(&self, event: &NSEvent) {
+            self.touch();
+            unsafe { msg_send![super(self), rightMouseDown: event] }
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn middle(&self, event: &NSEvent) {
+            self.touch();
+            unsafe { msg_send![super(self), otherMouseDown: event] }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn dropped(&self, what: &AnyObject) -> bool {
+            self.touch();
+            unsafe { msg_send![super(self), performDragOperation: what] }
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, from: Option<&AnyObject>) {
+            self.touch();
+            unsafe { msg_send![super(self), paste: from] }
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, from: Option<&AnyObject>) {
+            self.touch();
+            unsafe { msg_send![super(self), cut: from] }
+        }
+
+        /// Dictation, the window with emoji and input methods write without a key.
+        #[unsafe(method(insertText:replacementRange:))]
+        fn write(&self, text: &AnyObject, place: NSRange) {
+            self.touch();
+            unsafe { msg_send![super(self), insertText: text, replacementRange: place] }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn compose(&self, text: &AnyObject, chosen: NSRange, place: NSRange) {
+            self.touch();
+            unsafe { msg_send![super(self), setMarkedText: text, selectedRange: chosen, replacementRange: place] }
+        }
+
+        /// The services of other programs, and pictures drawn as letters.
+        #[unsafe(method(readSelectionFromPasteboard:))]
+        fn serve(&self, from: &AnyObject) -> bool {
+            self.touch();
+            unsafe { msg_send![super(self), readSelectionFromPasteboard: from] }
+        }
+
+        #[unsafe(method(insertAdaptiveImageGlyph:replacementRange:))]
+        fn draw_letter(&self, letter: &AnyObject, place: NSRange) {
+            self.touch();
+            unsafe { msg_send![super(self), insertAdaptiveImageGlyph: letter, replacementRange: place] }
+        }
+
+        // A helper reaches the content of the page only through one of these three.
+        #[unsafe(method_id(accessibilityFocusedUIElement))]
+        fn helper_focus(&self) -> Option<Retained<AnyObject>> {
+            self.ivars().helped.set(true);
+            unsafe { msg_send![super(self), accessibilityFocusedUIElement] }
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn helper_finds(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+            self.ivars().helped.set(true);
+            unsafe { msg_send![super(self), accessibilityHitTest: point] }
+        }
+
+        #[unsafe(method_id(accessibilityAttributeValue:))]
+        fn helper_reads(&self, name: &NSString) -> Option<Retained<AnyObject>> {
+            if name.to_string() == "AXChildren" {
+                self.ivars().helped.set(true);
+            }
+            unsafe { msg_send![super(self), accessibilityAttributeValue: name] }
         }
 
         /// The content view of the window takes every command and does nothing with it. WebKit then believes that a
@@ -97,9 +209,18 @@ fn kept_from_pages(event: &NSEvent) -> bool {
 
 impl SiteView {
     pub fn new(mtm: MainThreadMarker, config: &WKWebViewConfiguration) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(());
+        let this = mtm.alloc::<Self>().set_ivars(Hands::default());
         // SAFETY: The first initialiser of WKWebView, with its own types.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: config] }
+    }
+
+    pub fn touch(&self) {
+        self.ivars().touched.set(true);
+        self.ivars().since.set(true);
+    }
+
+    pub fn untouched(&self) -> bool {
+        !self.ivars().touched.get() && !self.ivars().helped.get()
     }
 
     fn has_keyboard(&self) -> bool {
@@ -148,6 +269,8 @@ pub(super) fn configuration(shared: &Shared, store: &Store) -> Retained<WKWebVie
         let () = msg_send![&config, setProcessPool: &*shared.pool];
         config.setWebsiteDataStore(&store.data);
         config.setApplicationNameForUserAgent(Some(&shared.agent));
+        // A page starts its sound only after a click or a key. Silent films play.
+        config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::Audio);
         let preferences = config.preferences();
         preferences.setElementFullscreenEnabled(true);
         // The application decides about windows that open without a click, and can say that one was blocked.
@@ -229,6 +352,7 @@ impl MacView {
             }
             this.missed.set(false);
             this.upgrades.set(0);
+            this.returns.take();
             if back {
                 this.view.goBack();
             } else {
@@ -297,12 +421,14 @@ impl EngineView for MacView {
             PageAction::ReloadFresh => self.reload(true),
             PageAction::Stop => {
                 self.page.ivars().held.take();
+                self.page.ivars().returns.take();
                 self.page.ivars().upgrades.set(0);
                 // SAFETY: Called on the main thread.
                 unsafe { self.view().stopLoading() };
                 self.page.touch();
             }
             PageAction::Print => self.print(),
+            PageAction::Export(what) => self.page.export(what, self),
             PageAction::Focus => {
                 if let Some(window) = self.view().window() {
                     window.makeFirstResponder(Some(self.view()));
@@ -360,6 +486,10 @@ impl EngineView for MacView {
         self.page.answer(question, answer);
     }
 
+    fn pending_downloads(&self) -> Vec<u64> {
+        self.page.pending_downloads()
+    }
+
     fn save_download(&self, id: u64, to: Option<PathBuf>) {
         self.page.save_download(id, to);
     }
@@ -378,6 +508,26 @@ impl EngineView for MacView {
 
     fn darken(&self, hosts: &[String]) {
         self.page.darken(hosts);
+    }
+
+    fn untouched(&self) -> bool {
+        self.page.untouched()
+    }
+
+    fn occupied(&self) -> bool {
+        self.page.occupied()
+    }
+
+    fn place(&self) -> Option<Place> {
+        if self.page.ivars().sent.get() {
+            return None;
+        }
+        // SAFETY: A public method of WKWebView on the main thread. The object is only ever given back to another view.
+        let state: Option<Retained<AnyObject>> = unsafe { msg_send![self.view(), interactionState] };
+        Some(Rc::new(Slept {
+            state: state?,
+            worked: !self.page.untouched(),
+        }))
     }
 
     fn source(&self, done: Box<dyn FnOnce(Option<String>)>) {

@@ -254,6 +254,8 @@ BLANK = "(QuireHut Browser · New tab · 0 loaded · 0 unloaded|New tab · Quire
 def check_window(process, page, count, unloaded=0):
     title = BLANK if (page, count, unloaded) == ("New tab", 0, 0) else \
         f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
+    if count is None:
+        title = f"{page} · QuireHut Browser"
     deadline = monotonic() + 10
     while monotonic() < deadline:
         if process.poll() is not None:
@@ -298,10 +300,12 @@ def check_exit(cycle, delays, scope="standalone-helper", tracked=None, app_pid=N
 
 def production_check(process, window, cycle, sample):
     """Prove the toolbar handles input, including a return to the correct neighbour."""
+    count = 0 if x("getwindowname", window).startswith("QuireHut Browser · ") else None
+
     def transition(key, page):
         begin = monotonic()
         x("key", key)
-        check_window(process, page, 0)
+        check_window(process, page, count)
         return round((monotonic() - begin) * 1000)
 
     transition("ctrl+h", "Library")

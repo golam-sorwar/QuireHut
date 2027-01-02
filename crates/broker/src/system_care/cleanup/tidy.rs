@@ -315,6 +315,7 @@ impl Position {
             parent: root.clone(),
             leaf: self.leaf.clone(),
             identity: self.identity.clone(),
+            thumbnail_of: None,
             dir: None,
             bytes: None,
         };

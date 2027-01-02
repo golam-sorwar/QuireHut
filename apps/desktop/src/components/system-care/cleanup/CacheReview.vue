@@ -83,7 +83,10 @@ const impact = computed(() => {
   const fixed = new Set(kept.value);
   for (const item of plan.value?.items ?? []) if (protectedSource(item.source, settings.careIgnored)) fixed.add(item.source);
   const impact = cacheImpact(copies.value ? [] : (plan.value?.items ?? []), fixed, offline.value, age.value, started.value);
-  if (copies.value && settings.careIgnored.includes('Exact copy')) plan.value?.items.forEach((_, i) => impact.blocked.add(i));
+  if (copies.value)
+    plan.value?.items.forEach((item, i) => {
+      if (!item.decision?.eligible || fixed.has(item.source)) impact.blocked.add(i);
+    });
   return impact;
 });
 const shared = useCarePlan();
@@ -159,6 +162,7 @@ function canDiscard(batch: Batch) {
     batch.cache &&
     !batch.leftover &&
     !batch.project &&
+    batch.items.every((item) => item.decision?.discardable ?? item.discardable) &&
     !batch.items.some((item) => protectedSource(item.source, settings.careIgnored))
   );
 }
@@ -836,7 +840,9 @@ const releasing = computed(() =>
                 <strong
                   ><bdi>{{ copies ? item.name : item.source }}</bdi></strong
                 >
-                <span v-if="impact.blocked.has(index)" class="hint">Protected in this review</span>
+                <span v-if="impact.blocked.has(index)" class="hint">{{
+                  (!item.decision?.eligible && item.decision?.reason) || 'Protected in this review'
+                }}</span>
                 <span v-if="item.keeper"
                   >Keep <bdi>{{ item.keeper }}</bdi></span
                 >
@@ -1138,7 +1144,7 @@ const releasing = computed(() =>
           This permanently deletes the listed cache items. You cannot undo this.
           {{
             discardNeedsWord
-              ? 'Apps may need to download these files again, and an older version may no longer be available.'
+              ? 'Some files cannot be recreated. You may lose unsaved work, diagnostic records or downloads needed offline.'
               : 'These files rebuild themselves when the app or browser runs again.'
           }}
         </p>

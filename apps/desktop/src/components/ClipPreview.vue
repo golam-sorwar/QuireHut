@@ -15,6 +15,7 @@ import AppIcon from './AppIcon.vue';
 const props = defineProps<{
   file: OpenedFile;
   output?: OutputFile;
+  saving?: boolean;
   video: boolean;
   locked: boolean;
   batch: boolean;
@@ -42,10 +43,11 @@ function unload({ el }: VNode) {
   player.load();
 }
 watch(
-  () => [props.output?.handle, props.output?.saved],
+  () => [props.output?.handle, props.output?.saved, props.saving],
   async (_, __, cleanup) => {
     result.value = '';
-    if (!props.output) return;
+    // Saving can remove the draft before the page learns where the result is now.
+    if (!props.output || props.saving) return;
     let live = true;
     let h = '';
     // The player goes first. One that is still loading would ask for a file that is gone.

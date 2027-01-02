@@ -106,6 +106,8 @@ fn decode_raster_jpeg(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     Ok(())
 }
 
+const MAX_DIRS: usize = 256;
+
 fn tiff_longs(bytes: &[u8], directory: u32, tag: u16) -> Vec<u32> {
     let le = bytes.starts_with(b"II");
     let num = |i: usize, n: usize| -> Option<u64> {
@@ -117,35 +119,32 @@ fn tiff_longs(bytes: &[u8], directory: u32, tag: u16) -> Vec<u32> {
         })
     };
     let at = directory as usize;
-    let Some((ty, count, data)) = (0..num(at, 2).unwrap_or(0) as usize)
+    let Some((width, count, data)) = (0..num(at, 2).unwrap_or(0) as usize)
         .map(|i| at + 2 + i * 12)
         .find(|e| num(*e, 2) == Some(tag as u64))
         .and_then(|e| {
             let ty = num(e + 2, 2)? as u16;
             let count = num(e + 4, 4)? as usize;
-            let size = match ty {
-                3 => count.checked_mul(2)?,
-                4 => count.checked_mul(4)?,
-                _ => count,
+            let width = match ty {
+                3 => 2,
+                4 => 4,
+                _ => return None,
             };
+            let size = count.checked_mul(width)?;
             let data = if size <= 4 { e + 8 } else { num(e + 8, 4)? as usize };
-            Some((ty, count, data))
+            bytes.get(data..data.checked_add(size)?)?;
+            Some((width, count.min(MAX_DIRS), data))
         })
     else {
         return vec![];
     };
     (0..count)
-        .filter_map(|i| match ty {
-            3 => num(data + i * 2, 2).map(|v| v as u32),
-            4 => num(data + i * 4, 4).map(|v| v as u32),
-            _ => None,
-        })
+        .filter_map(|i| num(data + i * width, width).map(|v| v as u32))
         .collect()
 }
 
 /// Finds the largest JPEG preview inside a TIFF-based camera file.
 fn embedded_jpeg(bytes: &[u8]) -> Result<&[u8]> {
-    const MAX_DIRS: usize = 256;
     const MAX_JPEG: usize = 256 * 1024 * 1024;
     // Collect candidate directories: main chain + SubIFD pointers from each.
     let mut dirs: Vec<u32> = Vec::new();

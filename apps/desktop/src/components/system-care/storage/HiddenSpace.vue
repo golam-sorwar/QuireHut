@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { CareFolder } from '@/bindings/CareFolder';
 import { bytes, exact } from '@/lib/format';
 import { call } from '@/lib/bridge';
 import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import {
   answers,
@@ -29,8 +30,9 @@ const props = defineProps<{
   remaining: number;
   loading: boolean;
 }>();
-const emit = defineEmits<{ back: []; large: []; navigate: [section: 'apps' | 'cleanup' | 'privacy', task: string] }>();
+const emit = defineEmits<{ back: []; large: []; navigate: [section: 'apps' | 'cleanup', task: string] }>();
 const plan = useCarePlan();
+const permissions = inject(reviewAccess, null);
 const web = computed(() => props.context.snapshot?.platform ?? '');
 const mac = computed(() => web.value === 'macos');
 const labels = computed(() => ({
@@ -52,7 +54,8 @@ function artwork(row: Place) {
   return icons.value(row.name.split(' · ')[0] ?? row.name);
 }
 const rows = computed(() => {
-  const all = places(props.drive, plan?.groups.value ?? [], web.value);
+  const groups = plan && ['results', 'review'].includes(plan.run.stage.value) ? plan.groups.value : [];
+  const all = places(props.drive, groups, web.value);
   const scope = props.drive?.rows.find((r) => r.name === props.initial);
   if (!scope || !chart.value?.reliable) return all;
   const matching = all.filter((p) => p.category === scope.name);
@@ -69,6 +72,7 @@ const rows = computed(() => {
 });
 const scoped = computed(() => !!props.drive?.rows.some((r) => r.name === props.initial));
 const sum = (list: Place[]) => list.reduce((n, r) => n + r.allocated, 0);
+const actionable = computed(() => rows.value.reduce((n, row) => n + (row.review?.bytes ?? 0), 0));
 const amounts = computed(() =>
   answers.map((id) => ({ id, amount: sum(rows.value.filter((p) => p.kind !== 'unknown' && p.answer === id)) })),
 );
@@ -91,6 +95,7 @@ const active = computed(
 );
 const access = computed(
   () =>
+    !!permissions &&
     !!chart.value &&
     chart.value.unknown > chart.value.used * 0.1 &&
     !props.loading &&
@@ -120,16 +125,8 @@ function choose(id: Answer) {
 async function act(row: Place) {
   if (busy.value || !props.context.visible || props.context.busy) return;
   const action = row.action;
-  if (row.kind === 'unknown' && access.value) {
-    return emit('navigate', 'privacy', 'permissions');
-  }
-  if (action === 'review' && row.group) {
-    const group = plan?.groups.value.find((g) => g.key === row.group);
-    if (!plan || !group || group.safety !== 'Rebuilds itself' || group.kind !== 'cleanup') return;
-    if (!group.selected) plan.toggle(group.key);
-    plan.review();
-    return;
-  }
+  if (row.kind === 'unknown' && access.value) return permissions?.('protected');
+  if (action === 'review' && row.review) return plan?.review(row.review.ids);
   if (action === 'apps') return emit('navigate', 'apps', 'app');
   if (action === 'project') return emit('navigate', 'cleanup', 'extra');
   if (action === 'large') return emit('large');
@@ -174,8 +171,8 @@ async function invoke(action: 'settings' | 'folder' | 'systemApp', kind = '') {
         </p>
         <p v-else>Couldn’t match these amounts to the drive. Check again.</p>
       </div>
-      <div class="chosen">
-        <strong>{{ plan?.amount.value ? bytes(plan.amount.value) : '0 GB' }}</strong>chosen by you
+      <div class="chosen" role="status">
+        <strong>{{ bytes(actionable) }}</strong>in files to review
       </div>
     </div>
     <div class="bars" aria-label="Filter by action">
@@ -219,9 +216,12 @@ async function invoke(action: 'settings' | 'folder' | 'systemApp', kind = '') {
           <CareIcon v-else :key="active.key" :name="active.icon" />
           <div>
             <h3>{{ active.name }}</h3>
-            <strong>{{ bytes(active.allocated) }}</strong><span class="tag">{{ labels[active.answer] }}</span>
+            <strong>{{ bytes(active.allocated) }}</strong> on disk<span class="tag">{{ labels[active.answer] }}</span>
           </div>
         </header>
+        <p v-if="active.review">
+          <strong>{{ bytes(active.review.bytes) }}</strong> in files to review. File size can differ from space on disk.
+        </p>
         <dl>
           <dt>What is it?</dt>
           <dd>{{ active.what }}</dd>
@@ -269,7 +269,7 @@ async function invoke(action: 'settings' | 'folder' | 'systemApp', kind = '') {
         >
           {{ active.kind === 'unknown' && access ? 'Review permissions' : active.button }}
         </button>
-        <small>{{ active.answer === 'safe' ? 'You confirm everything at the end.' : 'Nothing is deleted here.' }}</small>
+        <small>{{ active.review ? 'Opening the review keeps your choices.' : 'Nothing is deleted here.' }}</small>
       </article>
     </div>
   </section>
