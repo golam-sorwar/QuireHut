@@ -11,6 +11,7 @@
 - When you wake a tab, Browser tries to return to the same place. Save your work before putting a tab to sleep. Tabs do not go to sleep on a timer.
 - Erasing all site data for all time in a profile also removes its recently closed tabs and kept groups.
 - On Linux, downloads used less processor time and Browser started faster with a long history in our tests.
+- The audio and video tools stop playing the result while you save it. This prevents a playback error when the temporary copy goes away.
 
 ## 1.9.0 · Review a cleanup and see what changed
 

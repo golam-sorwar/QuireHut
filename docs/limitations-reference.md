@@ -246,6 +246,8 @@ An installer never replaces a newer version on a Mac. On other systems a person 
 
 ## Browser and writing preview
 
+On Linux, Orca 48 announced the search field but did not consistently read the selected result in either the command bar or the open tab search.
+
 On a Mac, the right-click menu offers downloads only when WebKit identifies the link or image. Browser checks that address before downloading. On Linux, Browser downloads PDFs instead of displaying them in a tab.
 
 **Save page as PDF** uses the system print layout. On macOS, Quartz can give unused objects an offset of zero in the PDF cross-reference table. A checker such as qpdf can warn about these entries even when the page opens. Browser keeps the system’s PDF without rewriting it. Saving a page or picture on a Mac needs a Downloads folder that supports hard links and the internet origin mark.
