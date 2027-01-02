@@ -1023,22 +1023,27 @@ fn real_font_streams(doc: &Doc) -> HashSet<ObjectId> {
     out
 }
 
-fn obj_contains_piece(doc: &Doc, obj: &Object, utf8: &[u8], utf16: &[u16], skip_stream: bool) -> bool {
+fn obj_contains_piece(doc: &Doc, obj: &Object, utf8: &[u8], utf16: &[u16], skip_stream: bool, packed: bool) -> bool {
     let hit = |b: &[u8]| {
         bytes_contain_fold(b, utf8)
             || bytes_contain_utf16_fold(b, utf16, true)
             || bytes_contain_utf16_fold(b, utf16, false)
     };
-    fn strings(o: &Object, hit: &dyn Fn(&[u8]) -> bool) -> bool {
+    fn strings(o: &Object, hit: &dyn Fn(&[u8]) -> bool, packed: bool) -> bool {
         match o {
             Object::String(b, _) => hit(b),
-            Object::Array(a) => a.iter().any(|o| strings(o, hit)),
-            Object::Dictionary(d) => d.iter().any(|(_, o)| strings(o, hit)),
-            Object::Stream(s) => s.dict.iter().any(|(_, o)| strings(o, hit)),
+            Object::Name(b) => packed && hit(b),
+            Object::Array(a) => a.iter().any(|o| strings(o, hit, packed)),
+            Object::Dictionary(d) => d.iter().any(|(key, value)| {
+                let page_type = key == b"Type" && matches!(value, Object::Name(n) if n == b"Page" || n == b"Pages");
+                let page_tree = key == b"Pages" && d.has_type(b"Catalog") && value.as_reference().is_ok();
+                (packed && !page_tree && hit(key)) || (!page_type && strings(value, hit, packed))
+            }),
+            Object::Stream(s) => s.dict.iter().any(|(_, o)| strings(o, hit, false)),
             _ => false,
         }
     }
-    strings(obj, &hit)
+    strings(obj, &hit, packed)
         || (!skip_stream && matches!(obj, Object::Stream(s) if doc.stream_data(s).is_ok_and(|b| hit(&b))))
 }
 
@@ -1198,6 +1203,10 @@ fn verify(
         for piece in &pieces {
             let utf8 = piece.as_bytes();
             let utf16: Vec<u16> = piece.encode_utf16().collect();
+            // Every file contains /Type /Page, /Type /Pages and the catalog's /Pages.
+            // Only for words matching that syntax, inspect the decoded objects instead
+            // of also matching the writer's packed representation.
+            let page_syntax = bytes_contain_fold(b"Pages", utf8);
             for (&p, vis) in &kept_visible {
                 if vis.contains(piece.as_str()) {
                     elsewhere_pages.insert(p);
@@ -1205,13 +1214,21 @@ fn verify(
             }
             for (&id, obj) in &d.d.objects {
                 let skip_stream = font_streams.contains(&id)
+                    || matches!(obj, Object::Stream(s) if page_syntax && !reachable.contains(&id) && s.dict.has_type(b"ObjStm"))
                     || matches!(obj, Object::Stream(s) if s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image"));
-                if obj_contains_piece(&d, obj, utf8, &utf16, skip_stream) {
-                    let ok_on_kept = kept_owners.get(&id).is_some_and(|owners| {
-                        owners
-                            .iter()
-                            .any(|p| kept_visible.get(p).is_some_and(|vis| vis.contains(piece.as_str())))
-                    });
+                let packed = page_syntax
+                    && matches!(
+                        d.d.reference_table.get(id.0),
+                        Some(lopdf::xref::XrefEntry::Compressed { .. })
+                    );
+                if obj_contains_piece(&d, obj, utf8, &utf16, skip_stream, packed) {
+                    // Packed objects cannot be page content streams.
+                    let ok_on_kept = !packed
+                        && kept_owners.get(&id).is_some_and(|owners| {
+                            owners
+                                .iter()
+                                .any(|p| kept_visible.get(p).is_some_and(|vis| vis.contains(piece.as_str())))
+                        });
                     if !ok_on_kept {
                         return Err(FfError::verify("redacted text was found in the saved file"));
                     }
