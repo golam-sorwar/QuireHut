@@ -1471,28 +1471,6 @@ fn apple_presets_reduce_a_moving_picture_in_order() {
     }
 }
 
-fn frame_times(file: &Path) -> Vec<f64> {
-    let out = independent("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_frames",
-            "-show_entries",
-            "frame=pts_time",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(file)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
-        .collect()
-}
-
 #[test]
 fn hevc_from_system_decoder_can_be_trimmed_and_converted() {
     let Some(b) = bench() else { return };
@@ -1528,14 +1506,14 @@ fn hevc_from_system_decoder_can_be_trimmed_and_converted() {
         return;
     }
     // Uneven frame times survive trimming within 1 ms.
-    let source_times = frame_times(&hevc);
+    let source_times = times(&hevc);
     let uneven = source_times
         .windows(2)
         .any(|w| (w[1] - w[0] - 1.0 / 24.0).abs() > 0.002);
     let trimmed = b.one(&[&hevc], "mp4", json!({"start": 0.2, "duration": 0.8, "codec": "h264"}));
     let info = show(&trimmed.file);
     assert_eq!(of_kind(&info, "video")[0]["codec_name"], "h264");
-    let out_times = frame_times(&trimmed.file);
+    let out_times = times(&trimmed.file);
     assert!(!out_times.is_empty());
     if uneven {
         let expected: Vec<f64> = source_times
