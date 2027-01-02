@@ -160,23 +160,27 @@ With debug builds, the map of the whole drive of that Mac, about 640,000 files, 
 
 The Linux desktop checked 4,500 generated Chromium cache entries split between native, Snap and Flatpak locations. Each build ran three times in a fresh profile, with three checks per launch. These are medians for stripped development builds with the same runtime files. The timings end when the desktop accessibility service sees the result. The filesystem cache was not cleared between runs.
 
-| Measurement | Earlier main | First review build | Main before merge | Optimised review |
-| --- | ---: | ---: | ---: | ---: |
-| Launch to Home | 1.62 s | 1.51 s | 1.90 s | 1.38 s |
-| First check | 1.18 s | 1.30 s | 1.25 s | 1.22 s |
-| All nine checks, median | 1.08 s | 1.23 s | 1.08 s | 1.09 s |
-| Peak memory | 383 MiB | 409 MiB | 388 MiB | 395 MiB |
-| Computer Care open | 363 MiB | 376 MiB | 362 MiB | 368 MiB |
-| Computer Care hidden | 365 MiB | 388 MiB | 377 MiB | 381 MiB |
-| Computer Care closed | 341 MiB | 365 MiB | 353 MiB | 378 MiB |
-| Home idle, one core | 0.2% | 0.3% | 0.4% | 0.2% |
-| Installed files | 442.5 MiB | 442.9 MiB | 442.5 MiB | 441.1 MiB |
+| Measurement | 1.8.0 | Earlier review | 1.9.0 candidate |
+| --- | ---: | ---: | ---: |
+| Launch to Home | 1.50 s | 1.38 s | 1.44 s |
+| First check | 1.14 s | 1.22 s | 1.17 s |
+| All nine checks, median | 1.07 s | 1.09 s | 1.07 s |
+| Peak memory | 378 MiB | 395 MiB | 387 MiB |
+| Computer Care open | 358 MiB | 368 MiB | 364 MiB |
+| Computer Care hidden | 367 MiB | 381 MiB | 370 MiB |
+| Computer Care closed | 364 MiB | 378 MiB | 368 MiB |
+| Home idle, one core | 0.3% | 0.2% | 0.4% |
+| Installed files | 442.5 MiB | 441.1 MiB | 441.1 MiB |
 
-Memory includes child processes, counting shared pages proportionally where permitted and using resident size otherwise. Samples were taken about every 50 ms. Settled readings cover seconds 12 to 22 after each change. With the optimised build, idle use was 0.1% with Computer Care open, 0.2% hidden and 0.3% closed. Installer sizes, cold disk launches and other systems were not measured here.
+Memory includes child processes, counting shared pages proportionally where permitted and using resident size otherwise. Samples were taken about every 50 ms. Settled readings cover seconds 12 to 22 after each change. Idle use on the candidate was 0.1% with Computer Care open, 0.2% hidden and 0.2% closed. Launch times varied from 1.36 to 6.83 seconds. The candidate acknowledged Stop in a median of 95 ms. These measurements do not cover installer sizes or other systems.
 
-In a separate sequence of 30 checks per build, median processor time per check was 1.37, 2.28, 1.39 and 2.05 seconds respectively, summed across processes. A full recheck now measures the drive again. Earlier builds of main reused the map. Measuring 45,612 files separately took about 0.75 processor seconds. Checking the browser cache alone fell from 0.64 to 0.49 processor seconds between review builds. Reusing identical advice cut the reply from 1,721,460 to 848,857 bytes without removing individual entries or their checks.
+Unlike 1.8.0, a full recheck measures the drive again. Classifying entries once reduced the separate drive measurement from 0.62 to 0.41 processor seconds. Both reviews counted 45,612 files and 5,191 folders and skipped 5,590 entries. Checking the browser cache alone took 0.42 processor seconds in both. Sharing identical advice reduced the original reply from 1,721,460 to 848,857 bytes without removing individual entries or their checks.
 
-In one longer run of 120 checks, median memory at the end of each check rose from 431 MiB in the first 30 to 444 MiB in the last 30. On main before merge it rose from 417 to 426 MiB. The peaks were 462 and 442 MiB respectively. These readings do not establish whether memory levels off over longer sessions.
+Across the first 360 consecutive checks, median processor time per check was 1.38 seconds in 1.8.0, 1.91 in the earlier review and 1.70 in the candidate, summed across processes. The main application alone used 0.44, 1.07 and 0.85 seconds respectively.
+
+Memory did not reach a clear plateau. Comparing the first and last 30 of the first 120 checks, median memory rose by 8 MiB in 1.8.0 and 23 MiB in both review builds. Over 720 checks, the candidate rose from 422 to 462 MiB, compared with 412 to 443 MiB in 1.8.0. In the last 120 checks the main application stayed within 208 to 210 MiB by 30-check medians, but the web view continued to grow. One minute after closing, the candidate used 433 MiB against 411 MiB in 1.8.0.
+
+After 30 open, check and close cycles, no worker remained. Median memory immediately after the last five closes was 433 MiB in 1.8.0, 458 MiB in the earlier review and 415 MiB in the candidate. A separate allocator probe before the PDF Studio merge found 6.4 MiB of live allocations in the main application after 60 checks and closing, both before and after tuning. The allocator still held unused memory. This probe did not measure the web view.
 
 ## QuireHut Computer Care duplicate search on Linux
 
