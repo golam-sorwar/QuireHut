@@ -294,7 +294,7 @@ Private tabs share temporary theme and search engine choices until the last priv
 | Memory | Live tabs stay loaded until they sleep or are closed. There is no automatic sleep timer. |
 | Split view | Two tabs with the same privacy, side by side, from 25% to 75% of the width. The place of the line lasts until Browser closes. On macOS, choose the tab to use the toolbar for the other page. |
 | Tabs at the side | macOS and Linux. In a narrow window the strip shrinks to symbols. |
-| Saved pages | PDF in the paper size of the system, or PNG of the visible part or the whole page with up to 40 million pixels and 30,000 on a side. |
+| Saved pages | PDF in the paper size of the system, or PNG of the visible part with up to 40 million pixels and 30,000 on a side. Only macOS can also save the whole page as a PNG. WebKitGTK cannot report the size before allocating the whole picture. |
 | Darken | A colour filter for each saved host. Pictures are turned back, so dark marks on a transparent ground can vanish. Off in forced colours and in the contrast theme. |
 | Keyboard | On macOS, the native menu bar handles Command shortcuts. WebKitGTK pages forward a fixed set of shortcuts, including Ctrl+Shift+Tab for the previous tab and zoom keys that need Shift on some layouts. Screen readers were not tried on websites. |
 | Name of the browser | The system engine’s name followed by QuireHut and its version. Some sites, including WhatsApp Web on a Mac, may reject an unfamiliar browser. |

@@ -444,12 +444,22 @@ function renderTabs(next) {
 }
 // Keep the tab strip and session controls accurate through a background
 // redirect without refreshing the foreground page, review or address field.
-window.updateTab = ({id, origin, title = null, audible = false, failed = false, groups}) => {
+window.updateTab = ({id, origin, title = null, audible = false, failed = false, groups, canSuspend}) => {
   // How many addresses of a group are shortened changes with its pages.
   if (state && groups) state.groups = groups;
   const page = state?.readers?.find(reader => reader.id === id);
-  if (!page?.live || !origin || (page.private && !page.current)) return;
-  if (origin === page.origin && title === (page.pageTitle ?? null) && audible === !!page.audible && failed === !!page.failed) return;
+  if (!page?.live || !origin) return;
+  if (page.private && !page.current) {
+    if (state.active === 'Web' && state.split === id) {
+      page.origin = origin;
+      renderSplit();
+      reportChrome();
+    }
+    return;
+  }
+  if (origin === page.origin && title === (page.pageTitle ?? null) && audible === !!page.audible && failed === !!page.failed &&
+    (canSuspend === undefined || canSuspend === page.canSuspend)) return;
+  if (canSuspend !== undefined) page.canSuspend = canSuspend;
   page.origin = page.title = origin;
   page.pageTitle = title;
   page.audible = audible;

@@ -586,7 +586,7 @@ impl Session {
     }
 
     /// Waits a moment for a tab that takes this view.
-    fn offer(self, opener: u64, split: bool, empty: bool) {
+    fn offer(self, opener: u64, empty: bool) {
         let (id, channel) = (self.id, self.maker.channel.clone());
         WAITING.set(Some(self));
         let _ = channel.send_event(Action::Engine(Event::Popup {
@@ -594,7 +594,6 @@ impl Session {
             view: ViewId(id),
             by_click: true,
             background: false,
-            split,
             empty,
         }));
         gtk::glib::timeout_add_local_once(Duration::from_secs(5), move || {
@@ -708,7 +707,7 @@ impl Session {
             let files = files.as_ref().filter(|_| wanted.starts_with("http"));
             let session = Self::dress(opener.clone(), WebView::with_related_view(page), id, files).ok()?;
             let widget = session.view.clone().upcast();
-            session.offer(source, false, !wanted.starts_with("http"));
+            session.offer(source, !wanted.starts_with("http"));
             Some(widget)
         });
         let closes = channel.clone();
@@ -721,22 +720,7 @@ impl Session {
             }
         };
         let left = close.clone();
-        let opener = maker.clone();
-        let page = view.downgrade();
-        let beside = move |url: &Url| {
-            let Some(context) = page.upgrade().and_then(|page| page.context()) else {
-                return;
-            };
-            let other = NEXT.replace(NEXT.get() + 1);
-            // A page of its own in the same profile. The two never know of each other.
-            if let Ok(session) = Self::dress(opener.clone(), WebView::with_context(&context), other, None) {
-                // The tab comes first. Nobody would hear of a load that begins before it.
-                let view = session.view.clone();
-                session.offer(id, true, false);
-                view.load_uri(url.as_str());
-            }
-        };
-        let links = live.then(|| Links::install(&view, id, channel.clone(), beside));
+        let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         let questions = Rc::new(Questions {
             channel: channel.clone(),

@@ -202,7 +202,7 @@ impl Page {
         );
         if let (true, Some(background), Verdict::Open | Verdict::Secure(_)) = (link, new_tab(action), &verdict) {
             if matches!(url.scheme(), "https" | "http") {
-                self.open_tab(&url, click, background, false);
+                self.open_tab(&url, click, background);
                 return WKNavigationActionPolicy::Cancel;
             }
         }
@@ -319,25 +319,28 @@ impl Page {
             return None;
         }
         let view = Retained::into_super(page.ivars().view.clone());
-        self.hand_over(page, click, new_tab(action).unwrap_or(false), false, empty);
+        self.hand_over(page, click, new_tab(action).unwrap_or(false), empty);
         Some(view)
     }
 
     /// A link of the menu, beside this page.
     pub(super) fn open_beside(&self, url: &Url) {
-        if may_open(url) {
-            self.open_tab(url, true, false, true);
+        if !self.closed() && may_open(url) {
+            self.send(Event::SplitLink {
+                view: self.id(),
+                url: url.clone(),
+            });
         }
     }
 
-    fn open_tab(&self, url: &Url, by_click: bool, background: bool, split: bool) {
+    fn open_tab(&self, url: &Url, by_click: bool, background: bool) {
         let this = self.ivars();
         let config = view::configuration(&this.shared, &this.store);
         if let Some(page) = self.sibling(&config, false) {
             // A pop-up shares the sheet of this page through its controller; a new tab has a controller of its own.
             page.darken(&self.darkened());
             page.load(url);
-            self.hand_over(page, by_click, background, split, false);
+            self.hand_over(page, by_click, background, false);
         }
     }
 
@@ -359,7 +362,7 @@ impl Page {
         Some(Page::new(&this.shared, config, seat))
     }
 
-    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool, split: bool, empty: bool) {
+    fn hand_over(&self, page: Retained<Page>, by_click: bool, background: bool, empty: bool) {
         let view = page.id();
         self.ivars().shared.wait_for_adoption(page);
         self.send(Event::Popup {
@@ -367,7 +370,6 @@ impl Page {
             view,
             by_click,
             background,
-            split,
             empty,
         });
     }

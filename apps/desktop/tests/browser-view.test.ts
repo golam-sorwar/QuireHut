@@ -48,14 +48,16 @@ const base = {
   closed: [],
 };
 
-function setup(overrides: object = {}) {
+function setup(overrides: object = {}, platform = 'Linux') {
   const dom = new Window({ url: 'qhcontrols://localhost/browser' }) as Window & {
     render(snapshot: object, failed: boolean): void;
     updatePage(update: object): void;
+    updateTab(update: object): void;
     pressKey(key: string, shift: boolean): void;
   };
   onTestFinished(() => dom.close());
   const sent: string[] = [];
+  Object.defineProperty(dom.navigator, 'platform', { value: platform });
   Object.assign(dom, { ipc: { postMessage: (command: string) => sent.push(command) } });
   dom.document.write(toolbar.replace('<!--WRITING-->', () => writing));
   for (const script of dom.document.querySelectorAll('script')) dom.eval(script.textContent);
@@ -247,8 +249,34 @@ it('always names the site in the compact line, and only in words of the program'
   expect(el('#line').hidden).toBe(false);
 });
 
+it('keeps both private origins in view while focus and the other page change', () => {
+  const first = { ...readers[0], private: true };
+  const second = { ...readers[1]!, private: true, split: true };
+  const { dom, el, render } = setup({ readers: [first, second], split: '2', splitLeft: '1', view: { ...view, compact: true } });
+  expect(el('#line .front').textContent).toContain('one.example');
+  render({
+    readers: [
+      { ...first, current: false, split: true },
+      { ...second, current: true, split: false },
+    ],
+    split: '1',
+    nav: { ...nav, current: second.origin },
+  });
+  expect(el('#line .front').textContent).toContain('two.example');
+  dom.updateTab({ id: '1', origin: 'https://two.example:8443' });
+  expect(el('#line').textContent).toContain('two.example:8443');
+  expect(el('#splitBar').hidden).toBe(false);
+  expect(el('#splitStatus').textContent).toBe('Split view: two.example:8443 and two.example');
+});
+
+it('offers only visible pictures on Linux', () => {
+  const { el } = setup();
+  expect(el('[data-action="capture-page"]')).toBeNull();
+  expect(el('[data-action="capture-view"]').closest('[hidden]')).toBeNull();
+});
+
 it('makes a file only of a website that has loaded, from More and from the command bar', () => {
-  const { dom, el, press, type, sent, render } = setup();
+  const { dom, el, press, type, sent, render } = setup({}, 'MacIntel');
   const buttons = ['save-pdf', 'capture-view', 'capture-page'].map((name) => el('[data-action="' + name + '"]'));
   const off = () => buttons.map((button) => button.hasAttribute('disabled') || !!button.closest('[hidden]'));
   for (const button of buttons) button.click();

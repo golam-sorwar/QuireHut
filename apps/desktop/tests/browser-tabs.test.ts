@@ -22,7 +22,7 @@ function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
     ownerDisconnected(): void;
     updateTab(snapshot: object): void;
     askPage(question: object): void;
-    downloadChanged(event: { id: string; downloads: object[] }): void;
+    downloadChanged(event: { id: string; downloads: object[]; canSuspend?: boolean }): void;
     pressKey(key: string, shift: boolean): void;
     findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
@@ -1426,7 +1426,9 @@ describe('Browser tabs and library', () => {
 
   it('keeps focus on the same tab in Resources after unloading it', () => {
     const { dom, render, readers, action, el, sent } = setup();
-    render({ resources: true, readers: [readers[0], { ...readers[1], canSuspend: true }] });
+    render({ resources: true, readers: [readers[0], { ...readers[1], live: true, canSuspend: false }] });
+    expect(el(action('suspend-tab:52'))).toBeNull();
+    dom.downloadChanged({ id: '52', downloads: [], canSuspend: true });
     const unload = el(action('suspend-tab:52'));
     unload.focus();
     unload.click();

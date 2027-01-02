@@ -11,14 +11,17 @@ use tauri::Url;
 use web_engine::Failure;
 use wry::WebView;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Current,
+    Background,
+    Split,
+}
+
 pub enum Request {
     Submit(String, String),
     #[cfg(feature = "project-preview")]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(dead_code, reason = "The other engines open the new tab themselves")
-    )]
-    Link(u64, u64, Url),
+    Link(u64, u64, Url, Target),
     ReviewSearch(u64),
     Outside(u64),
     Local(u64),
@@ -77,6 +80,7 @@ fn trouble(reason: Failure) -> &'static str {
 struct Review {
     source: u64,
     url: Url,
+    target: Target,
     handoff: Option<Url>,
     sensitive_search: bool,
     external: bool,
@@ -100,8 +104,7 @@ impl Review {
 /// A website that opens as soon as the current command is done.
 struct Next {
     url: Url,
-    /// A link that the person opened beside the page, which stays in front.
-    beside: bool,
+    target: Target,
 }
 
 #[derive(Default)]
@@ -146,15 +149,18 @@ impl Navigation {
                     || self.pending.is_some()
             }
             #[cfg(feature = "project-preview")]
-            Request::Link(id, revision, _) => {
-                let tab = tabs.readers.active();
-                tabs.selected != Some(Page::Web)
-                    || tabs.resources
-                    || tabs.library_open
+            Request::Link(id, revision, _, target) => {
+                !tabs.in_view(*id)
                     || tabs.dialog
-                    || *id != tab.id
+                    || (*target != Target::Split && *id != tabs.readers.active().id)
                     || self.reviewing()
-                    || !tab.project.as_ref().is_some_and(|p| p.link_revision_current(*revision))
+                    || !tabs
+                        .readers
+                        .slots
+                        .iter()
+                        .find(|t| t.id == *id)
+                        .and_then(|t| t.project.as_ref())
+                        .is_some_and(|p| p.link_revision_current(*revision))
             }
             _ => false,
         }
@@ -265,17 +271,26 @@ impl Navigation {
         if url.scheme() == "http" {
             self.review(Intent::External(url), tabs.readers.active());
         } else {
-            self.go(url, tabs.readers.active());
+            self.go(url, tabs.readers.active(), Target::Current);
         }
         tabs.show_controls();
     }
-    fn go(&mut self, url: Url, source: &Tab) {
+    fn go(&mut self, url: Url, source: &Tab, target: Target) {
         if self.live {
             self.cancel();
-            self.next = Some(Next { url, beside: false });
+            self.next = Some(Next { url, target });
         } else {
             self.review(Intent::External(url), source);
         }
+    }
+
+    #[cfg(any(test, feature = "project-preview"))]
+    fn link<V>(&mut self, id: u64, url: Url, target: Target, tabs: &mut Tabs<V>) {
+        // A native menu can be opened in the other pane without selecting it first.
+        if id != tabs.readers.active().id {
+            tabs.tab("select-tab", id);
+        }
+        self.go(url, tabs.readers.active(), target);
     }
 
     /// Opens the website that the last command asked for. A site that the person always opens elsewhere is
@@ -287,35 +302,8 @@ impl Navigation {
         proxy: &EventLoopProxy<Action>,
         elsewhere: impl FnOnce(&Url) -> bool,
     ) -> bool {
-        let Some(Next { url, beside }) = self.next.take() else {
-            return false;
-        };
-        if elsewhere(&url) {
-            self.review(Intent::Open(url), tabs.readers.active());
-            if let Some(review) = &mut self.pending {
-                review.remembered = true;
-                // Whoever gets here has already agreed to send these words.
-                review.sensitive_search = false;
-            }
-            tabs.show_controls();
-            return false;
-        }
-        if !beside && tabs.readers.active().project.as_ref().is_some_and(|p| p.browse(&url)) {
-            tabs.reveal();
-            return true;
-        }
-        let source = tabs.readers.active().id;
-        if beside || tabs.readers.active().loaded() {
-            tabs.start(tabs.private());
-        }
-        match open(tabs, host, &url, proxy) {
-            Ok(()) => {
-                tabs.reveal();
-                if beside {
-                    tabs.tab("select-tab", source);
-                }
-                !beside
-            }
+        match self.route(tabs, elsewhere, |tabs, url| open(tabs, host, url, proxy)) {
+            Ok(focus) => focus,
             Err(_) => {
                 self.message = "Websites can’t open here because the system web engine or its protection is missing.";
                 // The profile says what is wrong with it. The words of an engine are not for people.
@@ -327,6 +315,51 @@ impl Navigation {
                 false
             }
         }
+    }
+
+    fn route<V>(
+        &mut self,
+        tabs: &mut Tabs<V>,
+        elsewhere: impl FnOnce(&Url) -> bool,
+        open: impl FnOnce(&mut Tabs<V>, &Url) -> super::Result<()>,
+    ) -> super::Result<bool> {
+        let Some(Next { url, target }) = self.next.take() else {
+            return Ok(false);
+        };
+        if elsewhere(&url) {
+            self.review(Intent::Open(url), tabs.readers.active());
+            if let Some(review) = &mut self.pending {
+                review.target = target;
+                review.remembered = true;
+                // Whoever gets here has already agreed to send these words.
+                review.sensitive_search = false;
+            }
+            tabs.show_controls();
+            return Ok(false);
+        }
+        if target == Target::Current && tabs.readers.active().project.as_ref().is_some_and(|p| p.browse(&url)) {
+            tabs.reveal();
+            return Ok(true);
+        }
+        let source = tabs.readers.active().id;
+        if target != Target::Current || tabs.readers.active().loaded() {
+            tabs.start(tabs.private());
+        }
+        let id = tabs.readers.active().id;
+        if let Err(error) = open(tabs, &url) {
+            if target == Target::Split {
+                tabs.tab("select-tab", source);
+                tabs.tab("close-tab", id);
+            }
+            return Err(error);
+        }
+        if target == Target::Split {
+            tabs.readers.beside(source, id);
+        } else if target == Target::Background {
+            tabs.tab("select-tab", source);
+        }
+        tabs.reveal();
+        Ok(target == Target::Current)
     }
 
     /// Wakes the other half of a split view. The tab in front stays in front. Without a page there is no split view.
@@ -359,14 +392,15 @@ impl Navigation {
     /// Applies the saved choice for the site under review. Taking the choice back opens the site here.
     pub fn remember(&mut self, always_external: bool, source: &Tab) {
         let Some(pending) = &mut self.pending else { return };
-        if pending.remembered == always_external {
+        if pending.source != source.id || pending.remembered == always_external {
             return;
         }
         pending.remembered = always_external;
         self.serial = self.serial.wrapping_add(1);
         if !pending.outside() && !pending.sensitive_search {
             let url = pending.url.clone();
-            self.go(url, source);
+            let target = pending.target;
+            self.go(url, source, target);
         }
     }
     pub fn pending_url(&self) -> Option<&Url> {
@@ -449,6 +483,7 @@ impl Navigation {
         };
         self.pending = Some(Review {
             source: source.id,
+            target: Target::Current,
             handoff: super::project::handoff(&url, source),
             sensitive_search: !external && super::address::search_needs_confirmation(&url),
             url,
@@ -479,14 +514,14 @@ impl Navigation {
             Request::ReviewSearch(id) => {
                 if !self.stale(&Request::ReviewSearch(id), tabs) {
                     if let Some(review) = self.pending.take() {
-                        self.go(review.url, tabs.readers.active());
+                        self.go(review.url, tabs.readers.active(), Target::Current);
                     }
                 }
             }
             Request::Submit(input, engine) => {
                 let intent = match super::address::browse(&input, &engine) {
                     Intent::Open(url) => {
-                        self.go(url, tabs.readers.active());
+                        self.go(url, tabs.readers.active(), Target::Current);
                         if self.reviewing() {
                             tabs.show_controls();
                         }
@@ -505,10 +540,7 @@ impl Navigation {
                 }
             }
             #[cfg(feature = "project-preview")]
-            Request::Link(_, _, url) => {
-                self.cancel();
-                self.next = Some(Next { url, beside: true });
-            }
+            Request::Link(id, _, url, target) => self.link(id, url, target, tabs),
             Request::External(_) => {
                 let tab = tabs.readers.active();
                 if let Some(url) = tab.url() {
@@ -725,6 +757,54 @@ mod tests {
             assert!(nav.stale(&Request::Outside(nav.serial), &tabs));
             assert!(!nav.stale(&Request::ReviewSearch(nav.serial), &tabs));
         }
+    }
+
+    #[test]
+    fn a_split_link_reviews_the_saved_choice_before_opening_a_page_in_the_source_profile() {
+        let mut tabs = Tabs::<()>::default();
+        let mut nav = Navigation::new(true);
+        let source = Url::parse("https://first.example.org/class").unwrap();
+        tabs.readers.active_mut().visit(source.clone());
+        tabs.readers.active_mut().profile = Some([7; 16]);
+        tabs.start(false);
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("https://other.example.org/").unwrap());
+        tabs.readers.active_mut().profile = Some([9; 16]);
+        tabs.reveal();
+        assert!(tabs.readers.toggle_split());
+        let sides = |tabs: &Tabs<()>| tabs.readers.panes().map(|(left, right)| (left.id, right.id));
+        let home = tempfile::tempdir().unwrap();
+        let mut prefs = super::super::site_prefs::SitePrefs::new(Some(home.path().canonicalize().unwrap()));
+        let link = Url::parse("https://example.org/signin?next=elsewhere").unwrap();
+        prefs.set_always_external("example.org", true).unwrap();
+        nav.link(1, link.clone(), Target::Split, &mut tabs);
+        nav.route(
+            &mut tabs,
+            |url| prefs.is_always_external(url),
+            |_, _| panic!("a remembered site must not load"),
+        )
+        .unwrap();
+        assert_eq!(nav.snapshot(&tabs)["review"], "https://first.example.org/");
+        assert_eq!(nav.snapshot(&tabs)["remembered"], true);
+        assert_eq!((sides(&tabs), tabs.readers.slots.len()), (Some((2, 1)), 2));
+
+        prefs.set_always_external("example.org", false).unwrap();
+        nav.remember(prefs.is_always_external(&link), tabs.readers.active());
+        nav.route(
+            &mut tabs,
+            |url| prefs.is_always_external(url),
+            |tabs, url| {
+                assert_eq!(tabs.readers.active().profile, Some([7; 16]));
+                assert_eq!(url, &link);
+                tabs.readers.active_mut().visit(url.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((sides(&tabs), tabs.readers.slots.len()), (Some((1, 3)), 3));
+        assert_eq!(tabs.readers.active().url(), Some(source));
+        assert_eq!(tabs.readers.split_tab().unwrap().url(), Some(link));
     }
 
     #[test]

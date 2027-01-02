@@ -1,7 +1,7 @@
 //! Tab selection, draft prompts and the state shown in the toolbar.
 use super::{
     choices::{Choice, Choices},
-    readers,
+    groups, readers,
     studio::Sent,
     Action, Result,
 };
@@ -183,6 +183,9 @@ impl<V> Tabs<V> {
 
     pub fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
+            // A site need not tell us about text in a form. Keeping a group saves only its addresses.
+            Action::Reader(readers::Command::Group(groups::Command::Keep(_))) => Some("keep-group"),
+            Action::Reader(readers::Command::Group(groups::Command::Close(_))) => Some("close-group"),
             Action::Reader(readers::Command::Tab("suspend-tab", _)) => Some("sleep"),
             Action::Reader(readers::Command::Tab("reset-tab", id)) if self.can_reset_session(*id) => {
                 Some("reset-session")
@@ -366,6 +369,10 @@ mod tests {
         assert_eq!(tabs.prompt(&Action::Exit), Some("all"));
         tabs.close(Page::Admin);
         assert_eq!(tabs.prompt(&Action::Exit), Some("window"));
+        for (command, warning) in [("group-keep:1", "keep-group"), ("group-close:1", "close-group")] {
+            let action = super::super::actions::command(command).unwrap();
+            assert_eq!(tabs.prompt(&action), Some(warning));
+        }
     }
 
     #[cfg(feature = "project-preview")]
@@ -379,10 +386,13 @@ mod tests {
         for (text, what) in [
             ("save-pdf", Export::Pdf),
             ("capture-view", Export::View),
+            #[cfg(target_os = "macos")]
             ("capture-page", Export::Page),
         ] {
             assert!(matches!(command(text), Some(Action::Move(Movement::Export(found))) if found == what));
         }
+        #[cfg(not(target_os = "macos"))]
+        assert!(command("capture-page").is_none());
         let can = |address: &str, loading, failed| {
             let mut tabs = Tabs::<()>::default();
             let state = Pretend {

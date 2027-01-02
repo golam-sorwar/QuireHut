@@ -967,7 +967,7 @@ To give a website a file, use its own upload button. Your system’s file window
 
 ### Keep a page as a file
 
-Choose **More → Save page as PDF** to keep the page in your Downloads folder. The PDF has pages of paper and can look different from the website. For a picture, choose **What you see** or **Whole page** beside **Capture** in the same menu. A very long page may only fit in a PDF.
+Choose **More → Save page as PDF** to keep the page in your Downloads folder. The PDF has pages of paper and can look different from the website. For a picture, choose **What you see** beside **Capture** in the same menu. On a Mac you can also choose **Whole page**. A very long page may only fit in a PDF.
 
 When the file is ready, open the list of downloads and choose **Open in QuireHut** to work on it in the PDF or picture tools. The same button appears for every finished download that QuireHut can open. Browser never opens a file by itself.
 
@@ -999,7 +999,7 @@ If Browser says the saved tabs changed elsewhere, copy any new addresses you nee
 
 Right-click a tab and choose **Tabs at the side**, or use **Browser settings**. Drag the edge to change the width. A narrow strip shows only symbols. On Windows the tabs stay on top.
 
-To make a group, drop a tab on the middle of another one, or right-click a tab and choose **New group with this tab**. Give the group a name and a colour. Click its name to fold it, and drag it to move all its tabs. **Close and keep** closes the tabs and puts the group on the new tab page. One click there brings it back. Only the first tab loads, and the others load when you select them.
+To make a group, drop a tab on the middle of another one, or right-click a tab and choose **New group with this tab**. Give the group a name and a colour. Click its name to fold it, and drag it to move all its tabs. **Close and keep** asks before closing the tabs and putting the group on the new tab page. Save your work first. Browser keeps the addresses, not what you typed on the pages. One click brings the group back. Only the first tab loads, and the others load when you select them.
 
 A group holds tabs of one profile. Private tabs, pinned tabs and local projects cannot join. A kept group saves shortened addresses, like bookmarks. The menu says so before you close the group, and Browser leaves a tab open when its address can’t be kept. Kept groups stay when you clear history. They go when you erase all site data of their profile for all time.
 

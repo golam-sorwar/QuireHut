@@ -1,6 +1,6 @@
 //! A real pointer gesture or a native menu action may propose a link. Never
 //! hand WebKit an opener, a second view or the source request's credentials.
-use super::{link, Action, Request};
+use super::{link, navigation::Target, Action, Request};
 use gtk::{gdk::ModifierType, gio, glib::Propagation, prelude::*};
 use std::{
     cell::Cell,
@@ -24,8 +24,6 @@ pub(super) struct Links {
     events: EventLoopProxy<Action>,
     revision: Cell<u64>,
     press: Cell<Option<(u32, Instant)>>,
-    /// Opens a page beside this one.
-    beside: Box<dyn Fn(&Url)>,
 }
 
 fn new_tab(button: u32, mods: u32) -> bool {
@@ -33,18 +31,12 @@ fn new_tab(button: u32, mods: u32) -> bool {
 }
 
 impl Links {
-    pub fn install(
-        view: &WebView,
-        tab: u64,
-        events: EventLoopProxy<Action>,
-        beside: impl Fn(&Url) + 'static,
-    ) -> Rc<Self> {
+    pub fn install(view: &WebView, tab: u64, events: EventLoopProxy<Action>) -> Rc<Self> {
         let links = Rc::new(Self {
             tab,
             events,
             revision: Cell::new(0),
             press: Cell::new(None),
-            beside: Box::new(beside),
         });
         let source = links.clone();
         view.connect_button_press_event(move |_, event| {
@@ -73,10 +65,10 @@ impl Links {
         self.revision.get() == revision
     }
 
-    fn propose(&self, revision: u64, url: Url) {
+    fn propose(&self, revision: u64, url: Url, target: Target) {
         let _ = self
             .events
-            .send_event(Action::Navigate(Request::Link(self.tab, revision, url)));
+            .send_event(Action::Navigate(Request::Link(self.tab, revision, url, target)));
     }
 
     pub fn menu(self: &Rc<Self>, menu: &ContextMenu, hit: &HitTestResult) -> bool {
@@ -87,21 +79,19 @@ impl Links {
             return false;
         };
         let revision = self.revision.get();
-        let add = |name, label, open: Box<dyn Fn(&Self)>| {
+        let add = |name, label, target| {
             let item = gio::SimpleAction::new(name, None);
             let source = self.clone();
+            let url = url.clone();
             item.connect_activate(move |_, _| {
                 if source.current(revision) {
-                    open(&source);
+                    source.propose(revision, url.clone(), target);
                 }
             });
             menu.append(&ContextMenuItem::from_gaction(&item, label, None));
         };
-        let other = url.clone();
-        let tab = Box::new(move |links: &Self| links.propose(revision, url.clone()));
-        add("open-link-tab", "Open link in new tab", tab);
-        let split = Box::new(move |links: &Self| (links.beside)(&other));
-        add("open-link-split", "Open link in split view", split);
+        add("open-link-tab", "Open link in new tab", Target::Background);
+        add("open-link-split", "Open link in split view", Target::Split);
         true
     }
 
@@ -128,7 +118,7 @@ impl Links {
         let Some(url) = url else {
             return Some(LinkDecision::Block);
         };
-        self.propose(self.revision.get(), url);
+        self.propose(self.revision.get(), url, Target::Background);
         Some(LinkDecision::Review)
     }
 }

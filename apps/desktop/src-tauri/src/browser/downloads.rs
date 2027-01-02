@@ -5,7 +5,10 @@ use super::{
     download_item::{folder, room, source, suggested, Phase, Status, INCOMPLETE, NOT_MADE, NO_FOLDER, WRITE_ERROR},
     Action,
 };
-use gtk::cairo::{Format, ImageSurface};
+use gtk::{
+    cairo::{Format, ImageSurface},
+    prelude::WidgetExt,
+};
 use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
     ExtendedColorType, ImageEncoder,
@@ -55,15 +58,20 @@ pub(super) struct Downloads {
     opener: RefCell<Weak<Downloads>>,
 }
 
-/// The colours of a picture that is small enough to keep, row by row.
-fn pixels(picture: &ImageSurface) -> Option<(u32, u32, Vec<u8>)> {
+fn dimensions(width: i32, height: i32, scale: i32) -> Option<(usize, usize)> {
     let side = |length: i32| {
-        usize::try_from(length)
+        usize::try_from(length.checked_mul(scale)?)
             .ok()
             .filter(|side| (1..=LONGEST_SIDE).contains(side))
     };
-    let (width, height) = (side(picture.width())?, side(picture.height())?);
-    if width * height > MOST_PIXELS || !matches!(picture.format(), Format::ARgb32 | Format::Rgb24) {
+    let (width, height) = (side(width)?, side(height)?);
+    (width * height <= MOST_PIXELS).then_some((width, height))
+}
+
+/// The colours of a picture that is small enough to keep, row by row.
+fn pixels(picture: &ImageSurface) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height) = dimensions(picture.width(), picture.height(), 1)?;
+    if !matches!(picture.format(), Format::ARgb32 | Format::Rgb24) {
         return None;
     }
     let row = usize::try_from(picture.stride()).ok()?;
@@ -293,18 +301,22 @@ impl Downloads {
         let Some((id, uri)) = self.list(name, what == Export::Pdf, origin, None, NOT_MADE, None) else {
             return;
         };
-        let region = match what {
-            Export::Pdf => return self.paper(id, &view, &uri),
-            Export::View => SnapshotRegion::Visible,
-            Export::Page => SnapshotRegion::FullDocument,
-        };
+        if what == Export::Pdf {
+            return self.paper(id, &view, &uri);
+        }
+        // A whole-document snapshot allocates the surface before WebKit tells us its dimensions.
+        if what != Export::View
+            || dimensions(view.allocated_width(), view.allocated_height(), view.scale_factor()).is_none()
+        {
+            return self.end(id, Phase::Failed, NOT_MADE);
+        }
         let weak = Rc::downgrade(self);
         let cancel = None::<&gtk::gio::Cancellable>;
-        view.snapshot(region, SnapshotOptions::NONE, cancel, move |picture| {
+        view.snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, cancel, move |picture| {
             let Some(owner) = weak.upgrade().filter(|owner| owner.receives(id)) else {
                 return;
             };
-            // WebKit makes no picture of more than 32,767 pixels on a side. Its size is known only now.
+            // The window may have changed size or display since the request.
             let picture = picture.ok().and_then(|picture| ImageSurface::try_from(picture).ok());
             match picture.as_ref().and_then(pixels) {
                 Some((width, height, colours)) => owner.publish(id, move |file| {
@@ -516,6 +528,8 @@ mod tests {
         paper.set_source_rgb(1.0, 0.2, 0.0);
         paper.paint().unwrap();
         assert_eq!(pixels(&picture), Some((3, 2, [255, 51, 0].repeat(6))));
+        assert_eq!(dimensions(4_000, 2_500, 2), Some((8_000, 5_000)));
+        assert!(dimensions(4_000, 2_501, 2).is_none());
         assert!(pixels(&blank(30_000, 1)).is_some());
         assert!(pixels(&blank(30_001, 1)).is_none());
         assert!(pixels(&blank(8_000, 5_001)).is_none());

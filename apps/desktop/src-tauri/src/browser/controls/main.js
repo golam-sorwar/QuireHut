@@ -63,7 +63,9 @@ function renderLine() {
   lastSites = sites;
   const words = [root.classList.contains('private') && 'Private', ...panes.map(pane => [pane.site, pane.word].filter(Boolean).join(', '))].filter(Boolean);
   const label = words.join(' · ') + '. Show the bars (' + modKey + 'L)';
-  if (line.title === label) return;
+  const front = String(panes.findIndex(pane => pane.inFront));
+  if (line.title === label && line.dataset.front === front) return;
+  line.dataset.front = front;
   line.title = label;
   line.setAttribute('aria-label', label);
   line.replaceChildren(...(words[0] === 'Private' ? [element('b', 'Private')] : []), ...panes.map(pane => {
@@ -378,6 +380,7 @@ function render(next, failed) {
   }
   reportChrome();
 }
+if (!mac) byId('capture').querySelector('[data-action="capture-page"]').remove();
 // A page becomes a file only when it is there. One that loads or did not open would leave an empty file.
 function renderExports() {
   const ready = state.nav.complete;

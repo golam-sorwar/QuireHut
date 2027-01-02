@@ -485,6 +485,14 @@
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
     discard.textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
     discard.disabled = exiting && !draft.value && !!pendingVersion;
+    const group = mode === 'keep-group' || mode === 'close-group';
+    if (group) {
+      const keep = mode === 'keep-group';
+      get('closeDraftTitle').textContent = keep ? 'Close and keep this group?' : 'Close this group?';
+      get('closeDraftMessage').textContent = (keep ? 'Browser keeps only the page addresses. ' : '') +
+        'Closing these tabs may discard unsaved work. Save your changes first.';
+      discard.textContent = keep ? 'Close and keep' : 'Close group';
+    }
     if (mode === 'sleep') {
       get('closeDraftTitle').textContent = 'Put this tab to sleep?';
       get('closeDraftMessage').textContent = session + ' will reload when you select it. You may lose unsaved work.';
@@ -536,7 +544,7 @@
     sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting && transfer !== 'pending' && transfer !== 'closed') finishClose('send'); };
     discard.onclick = () => finishClose('discard');
     closeDraft.showModal();
-    if (mode === 'sleep' || mode === 'studio' || unfinishedPage) get('keepDraft').focus();
+    if (group || mode === 'sleep' || mode === 'studio' || unfinishedPage) get('keepDraft').focus();
     if (watch) {
       const asking = () => {
         if (activePrompt === prompt && closeDraft.open) emit('asking-draft:' + prompt);

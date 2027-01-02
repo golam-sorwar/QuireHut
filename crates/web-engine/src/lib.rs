@@ -286,14 +286,17 @@ pub struct PageState {
 pub enum Event {
     /// Ask for `state` again. At most ten times a second while a page loads.
     Changed(ViewId),
+    /// A native menu request. The application must decide where to open it before it loads.
+    SplitLink {
+        view: ViewId,
+        url: Url,
+    },
     /// The engine made this view while the page waited. Take it with `adopt`.
     Popup {
         opener: ViewId,
         view: ViewId,
         by_click: bool,
         background: bool,
-        /// The person wants it beside the page that opened it.
-        split: bool,
         /// It has no address of a website: the page that opened it fills it.
         empty: bool,
     },

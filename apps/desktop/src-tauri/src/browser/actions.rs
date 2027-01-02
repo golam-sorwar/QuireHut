@@ -285,7 +285,7 @@ pub(super) fn command(s: &str) -> Option<Action> {
         "save-pdf" => Action::Move(Movement::Export(web_engine::Export::Pdf)),
         #[cfg(feature = "project-preview")]
         "capture-view" => Action::Move(Movement::Export(web_engine::Export::View)),
-        #[cfg(feature = "project-preview")]
+        #[cfg(all(feature = "project-preview", target_os = "macos"))]
         "capture-page" => Action::Move(Movement::Export(web_engine::Export::Page)),
         "resources" => Action::Resources,
         "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,

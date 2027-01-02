@@ -10,14 +10,14 @@ use objc2::{
     sel, AnyThread, DefinedClass,
 };
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSPDFImageRep,
-    NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
+    NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageRep,
+    NSPDFImageRep, NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
 };
 use objc2_foundation::{NSCopying, NSData, NSDictionary, NSError, NSPoint, NSRect, NSSize, NSURL};
 use std::{
     ffi::{c_void, CStr, CString},
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     os::fd::{AsRawFd, FromRawFd},
     os::unix::ffi::OsStrExt,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -242,19 +242,20 @@ impl Page {
     }
 
     fn screen(&self, id: u64) {
+        let view = &self.ivars().view;
+        let size = view.convertRectToBacking(view.bounds()).size;
+        if !fits(size.width.ceil(), size.height.ceil()) {
+            return self.end_export(id, None);
+        }
         let page = Weak::new(self);
         let drawn = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
             let Some(page) = page.load() else { return };
             // SAFETY: WebKit passes a picture that is alive during this call, or nothing.
-            let data = unsafe { image.as_ref() }.and_then(NSImage::TIFFRepresentation);
-            page.draw(id, data);
+            let data = unsafe { image.as_ref() }.and_then(snapshot);
+            page.draw(id, data, picture);
         });
         // SAFETY: Called on the main thread. The block is copied.
-        unsafe {
-            self.ivars()
-                .view
-                .takeSnapshotWithConfiguration_completionHandler(None, &drawn)
-        };
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &drawn) };
     }
 
     fn whole(&self, id: u64) {
@@ -262,7 +263,7 @@ impl Page {
         let drawn = RcBlock::new(move |data: *mut NSData, _: *mut NSError| {
             let Some(page) = page.load() else { return };
             // SAFETY: WebKit passes data that is alive during this call, or nothing.
-            page.draw(id, unsafe { Retained::retain(data) });
+            page.draw(id, unsafe { Retained::retain(data) }, paint);
         });
         // SAFETY: Called on the main thread. The block is copied.
         unsafe {
@@ -273,12 +274,12 @@ impl Page {
     }
 
     /// Writes the picture beside the window, because a long page takes a moment.
-    fn draw(&self, id: u64, data: Option<Retained<NSData>>) {
+    fn draw(&self, id: u64, data: Option<Retained<NSData>>, encode: fn(&[u8]) -> Option<Vec<u8>>) {
         let (Some(data), Some(to)) = (data, self.place_of(id)) else {
             return self.end_export(id, None);
         };
         let data = data.to_vec();
-        let work = std::thread::spawn(move || stage(to, &picture(&data)?));
+        let work = std::thread::spawn(move || stage(to, &encode(&data)?));
         wait(Weak::new(self), id, work);
     }
 }
@@ -339,7 +340,7 @@ fn stage(to: Arc<Destination>, bytes: &[u8]) -> Option<Rendered> {
     );
     file.0.write_all(bytes).ok()?;
     file.0.sync_all().ok()?;
-    Some(Rendered::Ready(file))
+    file.verified(bytes)
 }
 
 fn open_in(parent: &fs::File, name: &CStr, flags: i32) -> Option<fs::File> {
@@ -404,6 +405,19 @@ fn same_entry(parent: &fs::File, name: &CStr, file: &fs::File) -> bool {
 }
 
 impl Output {
+    fn verified(mut self, bytes: &[u8]) -> Option<Rendered> {
+        self.0.rewind().ok()?;
+        let mut buffer = [0; 64 * 1024];
+        for expected in bytes.chunks(buffer.len()) {
+            let actual = &mut buffer[..expected.len()];
+            self.0.read_exact(actual).ok()?;
+            if actual != expected {
+                return None;
+            }
+        }
+        (self.0.read(&mut buffer[..1]).ok()? == 0).then_some(Rendered::Ready(self))
+    }
+
     pub fn file(&self) -> &fs::File {
         &self.0
     }
@@ -485,18 +499,46 @@ fn wait(page: Weak<Page>, id: u64, work: JoinHandle<Option<Rendered>>) {
     });
 }
 
-/// A PNG of a picture, or of a page in a PDF. None when it would be too large to read anything on it.
+fn fits(width: f64, height: f64) -> bool {
+    (1.0..=LONGEST_SIDE).contains(&width) && (1.0..=LONGEST_SIDE).contains(&height) && width * height <= MOST_PIXELS
+}
+
+fn fits_rep(rep: &NSImageRep) -> bool {
+    fits(rep.pixelsWide() as f64, rep.pixelsHigh() as f64)
+}
+
+fn snapshot(image: &NSImage) -> Option<Retained<NSData>> {
+    // The view may have moved to another display. TIFF includes all resolutions, not just the size in points.
+    let reps = image.representations();
+    if reps.is_empty() || !(0..reps.len()).all(|i| fits_rep(&reps.objectAtIndex(i))) {
+        return None;
+    }
+    image.TIFFRepresentation()
+}
+
 fn picture(data: &[u8]) -> Option<Vec<u8>> {
-    let data = NSData::with_bytes(data);
-    let drawn = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).or_else(|| paint(&data))?;
+    let drawn = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &NSData::with_bytes(data))?;
+    png(&drawn)
+}
+
+fn png(drawn: &NSBitmapImageRep) -> Option<Vec<u8>> {
+    if !fits_rep(drawn) {
+        return None;
+    }
     // SAFETY: PNG needs no properties.
     let png = unsafe { drawn.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
     Some(png?.to_vec())
 }
 
-fn paint(data: &NSData) -> Option<Retained<NSBitmapImageRep>> {
-    let image = NSImage::initWithData(NSImage::alloc(), data)?;
-    let NSSize { width, height } = image.size();
+/// Whole pages arrive as PDF. Choose the scale before asking for a bitmap.
+fn paint(data: &[u8]) -> Option<Vec<u8>> {
+    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(data))?;
+    let (width, height) = scaled_size(image.size())?;
+    let drawn = canvas(width, height, |all| image.drawInRect(all))?;
+    png(&drawn)
+}
+
+fn scaled_size(NSSize { width, height }: NSSize) -> Option<(usize, usize)> {
     if !(width >= 1.0 && height >= 1.0) {
         return None;
     }
@@ -507,9 +549,9 @@ fn paint(data: &NSData) -> Option<Retained<NSBitmapImageRep>> {
     if scale < 0.5 {
         return None;
     }
-    canvas((width * scale) as usize, (height * scale) as usize, |all| {
-        image.drawInRect(all);
-    })
+    let width = (width * scale).floor();
+    let height = (height * scale).floor();
+    fits(width, height).then_some((width as usize, height as usize))
 }
 
 /// False when every page of a PDF is one even colour.
@@ -553,6 +595,54 @@ fn canvas(width: usize, height: usize, draw: impl FnOnce(NSRect)) -> Option<Reta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visible_picture_cannot_exceed_the_side_limit_even_at_low_resolution() {
+        let edge = canvas(30_000, 1, |_| {}).unwrap();
+        let too_wide = canvas(30_001, 1, |_| {}).unwrap();
+        assert!(picture(&edge.TIFFRepresentation().unwrap().to_vec()).is_some());
+        assert!(picture(&too_wide.TIFFRepresentation().unwrap().to_vec()).is_none());
+    }
+
+    #[test]
+    fn every_resolution_must_fit_before_a_snapshot_becomes_a_tiff() {
+        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(1.0, 1.0));
+        image.addRepresentation(&canvas(1, 1, |_| {}).unwrap());
+        assert!(snapshot(&image).is_some());
+        image.addRepresentation(&canvas(1, 30_001, |_| {}).unwrap());
+        assert!(snapshot(&image).is_none());
+    }
+
+    #[test]
+    fn whole_pages_are_scaled_to_fit_without_making_an_empty_bitmap() {
+        assert!(fits(8_000.0, 5_000.0));
+        assert!(!fits(8_000.0, 5_001.0));
+        assert_eq!(scaled_size(NSSize::new(800.0, 600.0)), Some((1600, 1200)));
+        assert_eq!(scaled_size(NSSize::new(16_000.0, 10_000.0)), Some((8000, 5000)));
+        assert_eq!(scaled_size(NSSize::new(100.0, 60_000.0)), Some((50, 30_000)));
+        assert_eq!(scaled_size(NSSize::new(100.0, 60_001.0)), None);
+        assert_eq!(scaled_size(NSSize::new(1.0, 60_000.0)), None);
+    }
+
+    #[test]
+    fn a_short_long_or_changed_copy_is_discarded_before_publication() {
+        let folder = tempfile::tempdir().unwrap();
+        let expected = vec![7; 64 * 1024 + 1];
+        let len = expected.len() as u64;
+        for size in [len - 1, len + 1, len] {
+            let Some(Rendered::Ready(mut output)) = stage(Destination::open(folder.path()).unwrap(), &expected) else {
+                panic!()
+            };
+            output.0.set_len(size).unwrap();
+            if size == len {
+                output.0.seek(io::SeekFrom::End(-1)).unwrap();
+                output.0.write_all(&[8]).unwrap();
+            }
+            output.0.sync_all().unwrap();
+            assert!(output.verified(&expected).is_none());
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        }
+    }
 
     #[test]
     fn a_replacement_is_neither_published_nor_removed_when_an_export_finishes() {

@@ -8,10 +8,12 @@ use crate::browser::{
         folder, numbered, room, source, suggested, Phase, Status as Item, Step, INCOMPLETE, NOT_MADE, NO_FOLDER,
         WRITE_ERROR,
     },
+    link,
+    navigation::Target,
     profiles,
     project::{Movement, Status},
     readers::Command,
-    Action, Host,
+    Action, Host, Request,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -206,13 +208,22 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
                 page.notify();
             }
         }
+        Event::SplitLink { view, url } => {
+            let Some(page) = page(view).filter(|p| p.shown.get() && !p.closed.get()) else {
+                return;
+            };
+            let Some(url) = link::destination(url.as_str()) else {
+                return page.refuse();
+            };
+            let request = Request::Link(view.0, page.link_revision.get(), url, Target::Split);
+            let _ = channel.send_event(Action::Navigate(request));
+        }
         Event::Popup {
             opener,
             view,
             by_click,
-            background,
-            split,
             empty,
+            ..
         } => {
             let Some(page) = page(opener) else { return };
             // Nobody takes over a window that came by itself, and the engine ends it.
@@ -221,14 +232,7 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             }
             page.popup.set(view.0);
             page.popup_empty.set(empty);
-            let _ = channel.send_event(Action::Engine(Event::Popup {
-                opener,
-                view,
-                by_click,
-                background,
-                split,
-                empty,
-            }));
+            let _ = channel.send_event(Action::Engine(event));
         }
         Event::Outside { view, .. } => {
             if let Some(page) = page(view) {
@@ -349,6 +353,8 @@ struct Page {
     quiet: Cell<bool>,
     asked: RefCell<Vec<u64>>,
     loading: Cell<bool>,
+    /// A queued menu request belongs only to the page that was in view.
+    link_revision: Cell<u64>,
     /// The address as it was last reported.
     last: RefCell<Option<Url>>,
     /// A page arrived since the last look.
@@ -394,6 +400,7 @@ impl Page {
             quiet: Cell::default(),
             asked: RefCell::default(),
             loading: Cell::new(true),
+            link_revision: Cell::default(),
             last: RefCell::default(),
             visited: Cell::default(),
             pending: Cell::default(),
@@ -417,6 +424,7 @@ impl Page {
         let before = self.loading.replace(now.loading);
         let moved = *self.last.borrow() != now.url;
         if moved || (now.loading && !before) {
+            self.link_revision.set(self.link_revision.get().wrapping_add(1));
             self.failed.set(None);
             self.blocked.set(false);
         }
@@ -739,6 +747,9 @@ impl NativeSession for Session {
     }
     fn show(&self, visible: bool) {
         if self.0.shown.replace(visible) != visible {
+            if !visible {
+                self.0.link_revision.set(self.0.link_revision.get().wrapping_add(1));
+            }
             self.0.view.show(visible);
         }
     }
@@ -856,8 +867,8 @@ impl NativeSession for Session {
     fn focus_content(&self) {
         self.0.view.act(PageAction::Focus);
     }
-    fn link_revision_current(&self, _revision: u64) -> bool {
-        false
+    fn link_revision_current(&self, revision: u64) -> bool {
+        self.0.shown.get() && !self.0.closed.get() && self.0.link_revision.get() == revision
     }
     fn close(&self) -> Closing {
         if self.0.closed.get() {

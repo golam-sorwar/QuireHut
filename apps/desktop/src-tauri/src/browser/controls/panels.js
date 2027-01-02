@@ -244,10 +244,14 @@ function toggleDownloads() {
   openPopup(downloadPanel, downloadButton.hidden ? moreTools : downloadButton);
 }
 downloadButton.onclick = toggleDownloads;
-window.downloadChanged = ({id, downloads}) => {
+window.downloadChanged = ({id, downloads, canSuspend}) => {
   const owner = state?.readers?.find(reader => reader.id === id);
   if (!owner?.live || (owner.private && !owner.current)) return;
   owner.downloads = Array.isArray(downloads) ? downloads : [];
+  if (canSuspend !== undefined && owner.canSuspend !== canSuspend) {
+    owner.canSuspend = canSuspend;
+    if (state.resources) renderTabs(state);
+  }
   if (sessionEditor.dataset.id === id) syncSession();
   renderDownloads();
 };
@@ -292,7 +296,8 @@ function renderSplit() {
   const other = state.split && readers.find(reader => reader.id === state.split);
   const visible = Boolean(other) && state.active === 'Web' && !state.resources && !state.libraryOpen;
   byId('splitBar').hidden = !visible;
-  const names = visible ? [hostOf(current?.title) || 'Current tab', hostOf(other.title) || 'Other tab'] : [];
+  const site = tab => /^https?:/.test(tab?.origin) ? new URL(tab.origin).host : hostOf(tab?.title);
+  const names = visible ? [site(current) || 'Current tab', site(other) || 'Other tab'] : [];
   if (state.splitLeft === state.split) names.reverse();
   placeSplitLine(visible);
   const text = visible ? 'Split view: ' + names.join(' and ') : '';

@@ -22,7 +22,7 @@ mod keys_gtk;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod leave;
 mod library;
-#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
+#[cfg(any(test, feature = "project-preview"))]
 mod link;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod link_gtk;
@@ -495,7 +495,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 } else {
                     project.acknowledge_download();
                     if !hidden {
-                        let update = serde_json::json!({"id":id.to_string(),"downloads":project.downloads()});
+                        let update = serde_json::json!({"id":id.to_string(),"downloads":project.downloads(),
+                            "canSuspend":tab.can_sleep(current.id, tabs.readers.split)});
                         let _ = toolbar.evaluate_script(&format!("window.downloadChanged?.({update})"));
                     }
                 }
@@ -591,7 +592,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let Some(project) = &t.project else { return };
                 let title = Some(status.title.as_str()).filter(|title| !title.trim().is_empty());
                 let origin = project.origin();
-                let visible = project.live() && (!t.private || (tabs.in_reader() && tabs.readers.active().id == id));
+                let private_pane = t.private && tabs.selected == Some(Page::Web) && tabs.readers.split == Some(id);
+                let visible = project.live() && (!t.private || private_pane || (tabs.in_reader() && tabs.readers.active().id == id));
+                let can_suspend = t.can_sleep(tabs.readers.active().id, tabs.readers.split);
                 if visited && !t.private && project.live() && project.arrived() && status.failure.is_none() {
                     if let Some(url) = &status.url {
                         library.select(host.profile_id(t.profile));
@@ -610,14 +613,14 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     tabs.reveal();
                     let _ = host.layout(&toolbar, &tabs);
                 }
-                if tabs.selected != Some(Page::Web)
-                    || tabs.readers.active().id != id
-                    || tabs.dialog
-                    || tabs.library_open
-                    || tabs.resources
-                {
+                // A redirect can finish behind a question. Keep the address current even if the person cancels.
+                if tabs.selected != Some(Page::Web) || tabs.readers.active().id != id || tabs.library_open || tabs.resources {
                     if visible {
-                        let update = serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing,"failed":status.failure.is_some(),"groups":tabs.readers.describe_groups()});
+                        let update = if private_pane {
+                            serde_json::json!({"id":id.to_string(),"origin":origin})
+                        } else {
+                            serde_json::json!({"id":id.to_string(),"origin":origin,"title":title,"audible":status.playing,"failed":status.failure.is_some(),"groups":tabs.readers.describe_groups(),"canSuspend":can_suspend})
+                        };
                         let _ = toolbar.evaluate_script(&format!("window.updateTab?.({update})"));
                     }
                     return;
@@ -1001,12 +1004,12 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }));
             }
             #[cfg(feature = "project-preview")]
-            Action::Engine(web_engine::Event::Popup { opener, view, background, split, .. }) => {
+            Action::Engine(web_engine::Event::Popup { opener, view, background, .. }) => {
                 nav.cancel();
-                if !tabs.adopt(opener.0, view.0, background, split) {
+                if !tabs.adopt(opener.0, view.0, background) {
                     return;
                 }
-                to_page = !background && !split;
+                to_page = !background;
             }
             #[cfg(feature = "project-preview")]
             Action::Engine(_) | Action::Answer(..) => return,

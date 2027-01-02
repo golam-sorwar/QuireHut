@@ -340,11 +340,13 @@ impl Readers {
         }
     }
     /// Puts a tab to the right of the page that opened it, which stays in front. A tab that was there stays open.
-    #[cfg(any(test, feature = "project-preview"))]
-    fn beside(&mut self, opener: u64, id: u64) {
+    pub fn beside(&mut self, opener: u64, id: u64) {
         self.focus(opener);
         if self.set_split(id) {
             self.flipped = false;
+            if let Some(tab) = self.slots.iter_mut().find(|t| t.id == id) {
+                tab.opener = Some(opener);
+            }
         }
     }
     pub fn swap_split(&mut self) -> bool {
@@ -431,7 +433,9 @@ impl Readers {
                 let hidden = t.private && !current;
                 let shared = current || (!private && !t.private);
                 let label = if shared { t.label.as_str() } else { "" };
-                let origin = t.project.as_ref().filter(|_| !hidden).map(|p| p.origin());
+                // Both panes need a trusted site name. Only the focused private tab shares its page title.
+                let split_member = self.split == Some(t.id);
+                let origin = t.project.as_ref().filter(|_| !hidden || focused && split_member).map(|p| p.origin());
                 let live = t.project.as_ref().is_some_and(|p| p.live());
                 let muted = t.project.as_ref().is_some_and(|p| p.muted());
                 let status = t.project.as_ref().filter(|_| live && !hidden).map(|p| p.status());
@@ -446,7 +450,6 @@ impl Readers {
                     t.address.as_ref().and_then(Url::host_str).unwrap_or("New tab").to_owned()
                 };
                 let slept = (!t.loaded() && !hidden).then_some(t.title.as_str());
-                let split_member = self.split == Some(t.id);
                 let suspended = t.suspended || t.address.is_some() && !t.loaded();
                 let profile = t.profile.filter(|_| t.loaded() || !t.private).map(spell);
                 serde_json::json!({"id":t.id.to_string(),"title":title,"label":label,"local":origin.is_some()&&!live,"origin":origin,
@@ -727,10 +730,9 @@ impl<V> Tabs<V> {
             self.selected = None;
         }
     }
-    /// Gives a pop-up a tab. Its page stays connected to the one that opened it. With `split` it stands beside that
-    /// one, as long as a person still sees it, and in the background otherwise.
+    /// Gives a pop-up a tab. Its page stays connected to the one that opened it.
     #[cfg(feature = "project-preview")]
-    pub fn adopt(&mut self, opener: u64, view: u64, background: bool, split: bool) -> bool {
+    pub fn adopt(&mut self, opener: u64, view: u64, background: bool) -> bool {
         let Some(source) = self.readers.slots.iter().find(|t| t.id == opener) else {
             return false;
         };
@@ -741,11 +743,7 @@ impl<V> Tabs<V> {
         tab.opener = Some(opener);
         tab.project = Some(project);
         self.readers.slots.push(tab);
-        if split {
-            if self.in_view(opener) {
-                self.readers.beside(opener, view);
-            }
-        } else if !background {
+        if !background {
             self.readers.focus(view);
             self.reveal();
         }
@@ -1409,6 +1407,20 @@ mod tests {
         assert_eq!(tabs.readers.split, None);
         assert!(!tabs.readers.set_split(1));
         assert_eq!(tabs.readers.split, None);
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("https://example.org/private").unwrap());
+        tabs.start(true);
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("https://example.net/").unwrap());
+        tabs.reveal();
+        assert!(tabs.readers.set_split(priv_id));
+        let pane = &tabs.readers.describe(true)[2];
+        assert_eq!(pane["origin"], "https://example.org");
+        assert!(pane["pageTitle"].is_null());
+        tabs.readers.close_split();
+        assert!(tabs.readers.describe(true)[2]["origin"].is_null());
 
         // Re-enter split on normal tabs and verify closing secondary exits split cleanly.
         tabs.tab("select-tab", 1);
@@ -1416,7 +1428,6 @@ mod tests {
         tabs.tab("close-tab", 2);
         assert_eq!(tabs.readers.split, None);
         assert_eq!(tabs.readers.active().id, 1);
-        let _ = priv_id;
     }
 
     #[test]

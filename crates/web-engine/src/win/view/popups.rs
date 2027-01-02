@@ -63,7 +63,6 @@ impl View {
                 view: self.id,
                 by_click: false,
                 background: false,
-                split: false,
                 empty,
             });
             // SAFETY: a COM call on the UI thread on arguments of this event.
@@ -112,7 +111,6 @@ impl View {
                             view: id,
                             by_click,
                             background: false,
-                            split: false,
                             empty,
                         });
                         let weak_shared = Rc::downgrade(&shared);

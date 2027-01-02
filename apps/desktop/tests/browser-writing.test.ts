@@ -53,6 +53,8 @@ function setup(writingEnabled = true, local = true) {
         | 'downloads'
         | 'studio'
         | 'sleep'
+        | 'keep-group'
+        | 'close-group'
         | 'reset-session',
       session?: string,
       prompt?: string,
@@ -958,6 +960,15 @@ describe('Browser Writing Assistant', () => {
     expect(el('discardDraft').textContent).toBe('Put to sleep');
     click('discardDraft');
     expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
+  });
+
+  it('keeps the group open by default and explains what will be saved', () => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft('keep-group');
+    expect(el('closeDraftMessage').textContent).toMatch(/addresses.*unsaved/);
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    click('keepDraft');
+    expect(sent).toEqual(['ready', 'keep-draft:1']);
   });
 
   it('explains the scope of a session reset and defaults to keeping the tab', async () => {
