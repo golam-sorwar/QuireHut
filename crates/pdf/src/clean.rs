@@ -1113,8 +1113,12 @@ fn resource_roles(doc: &Doc) -> Result<HashMap<ObjectId, Role>> {
                 match roles.insert(*id, role) {
                     None => todo.push((value, role)),
                     Some(previous) if previous != role => {
-                        return Err(FfError::damaged(
-                            "a resource dictionary is also used for another purpose",
+                        // An empty dictionary has no keys to interpret in either role.
+                        if doc.get(value).as_dict().is_ok_and(Dictionary::is_empty) {
+                            continue;
+                        }
+                        return Err(FfError::verify(
+                            "this PDF can't be cleaned safely because a resource dictionary also serves another purpose",
                         ));
                     }
                     _ => {}

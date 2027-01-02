@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Finds text to remove, lets a person review every place, and builds a new document from cleaned pictures. */
+/** Finds text to remove, lets a person review each match and saves a redacted copy. */
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
 import type { Area } from '@/bindings/Area';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -222,11 +222,12 @@ function redact() {
             <option :value="300">300 DPI, sharper</option>
           </select></label
         >
-        <ToggleSwitch v-model="search" label="Make the copy searchable" hint="Reads the text again from the cleaned pictures" />
+        <ToggleSwitch v-model="search" label="Make the copy searchable" hint="Recognises text on pages without searchable text" />
         <LanguageField v-if="search" v-model="languages" label="Languages in the document" />
         <div class="note">
           <AppIcon name="shield" :size="18" /><span
-            >Every page is rebuilt as a picture, and the copy is checked. Links, fields and comments go too.</span
+            >Normally, only marked pages become pictures. Check the other pages before sharing. They usually keep their text and
+            may keep links. Form answers and comments may still be visible.</span
           >
         </div>
         <button

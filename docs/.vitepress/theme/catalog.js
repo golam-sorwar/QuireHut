@@ -136,10 +136,10 @@ export const capabilities = [
       ['Redact PDF', 'Redact'],
       'Find and redact'
     ),
-    summary: 'Permanently remove sensitive words or areas by rebuilding every page as a picture and checking that the text is gone.',
+    summary: 'Permanently remove sensitive words or areas from a PDF. QuireHut checks the redacted copy.',
     inputsOutputs: 'PDF → permanently redacted PDF copy',
     offlineNote: 'On this computer',
-    limitation: 'Every page of the copy becomes a picture. You can run text recognition again afterwards.',
+    limitation: 'Normally, only marked pages become pictures. Check the other pages for private information before sharing. They usually keep their text.',
     keywords: ['redact text', 'redact', 'redact pdf', 'redaction', 'find and redact', 'black out', 'remove sensitive text', 'censor pdf'],
     link: '/guides/pdfs#redact-a-pdf'
   },
