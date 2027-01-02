@@ -25,7 +25,7 @@ import * as lists from '@/lib/markdown/lists';
 import * as links from '@/lib/markdown/links';
 import * as paste from '@/lib/markdown/paste';
 import * as repair from '@/lib/markdown/repair';
-import { snippets, tableActs } from '@/lib/markdown/snippets';
+import { keepLayout, snippets, tableActs } from '@/lib/markdown/snippets';
 import * as table from '@/lib/markdown/table';
 import { put, type Span } from '@/lib/markdown/text';
 import { beside as letter, several, tidied, wordAt } from '@/lib/markdown/typing';
@@ -378,14 +378,14 @@ function offer(slash: boolean) {
   if (!b || d.locked) return;
   adding.value = { at: d.selection.value.end - (slash ? 1 : 0), slash, x: b.left, y: b.top, below: b.height };
 }
-watch([d.selection, d.version], () => {
+watch([d.selection, d.version], ([selection, version], [previous, was]) => {
   const a = adding.value;
   if (!a) return;
   const n = d.selection.value.end;
   if (
     a.slash
       ? n <= a.at || l.slice(a.at, a.at + 1) !== '/' || /\s/.test(typedWords.value) || typedWords.value.length > 24
-      : n !== a.at
+      : n !== a.at || selection.start !== previous.start || version !== was
   )
     adding.value = null;
 });
@@ -707,8 +707,21 @@ const troubles = computed(() =>
   d.diagnostics.value.slice(0, 2000).map((x) => ({ start: d.ahead(x.range.start), end: d.ahead(x.range.end) })),
 );
 
+const hasSelection = computed(() => d.selection.value.start !== d.selection.value.end);
 const acts = computed<Act[]>(() => {
   const write: Act[] = [
+    ...(hasSelection.value
+      ? [
+          {
+            id: 'keep-layout',
+            group: 'Blocks',
+            label: 'Keep text layout',
+            words: 'preserve spaces line breaks diagram columns code block',
+            icon: 'code',
+            run: () => apply(keepLayout(d)),
+          } as Act,
+        ]
+      : []),
     ...[1, 2, 3, 4, 5, 6].map((n): Act => ({
       id: `h${n}`,
       group: 'Blocks',

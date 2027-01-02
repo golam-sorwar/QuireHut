@@ -1,8 +1,9 @@
 /** Where a tool opens. Pure decisions so Home, search and the palette share one route. */
 
+import { pageList, requestText, takeSize } from './requestValues';
 import { sections, type Section } from './system-care/contract';
 
-export type RouteValues = Record<string, string>;
+export type RouteValues = Record<string, string | number | boolean>;
 
 /** Shortcuts that were always in the sidebar. Missing settings keep this order. */
 export const WORKSPACE_PINS = ['markdown-studio', 'data-studio', 'capture', 'files', 'developer-tools'] as const;
@@ -21,34 +22,22 @@ export const KEPT_HOME = [
 
 /** Home shortcuts for a profile created after this navigation change. */
 export const FRESH_HOME = [
+  'pdf-studio',
   'edit-pdf',
-  'merge',
+  'fill-form',
   'compress-pdf',
-  'pdf-to-word',
-  'adjust-image',
-  'remove-background',
-  'compress-image',
-  'convert-video',
-  'merge-video',
-  'capture',
+  'convert',
+  'merge',
+  'scan',
+  'resize-image',
   'data-studio',
-  'notes',
+  'markdown-studio',
+  'adjust-image',
+  'convert-video',
 ] as const;
 
 /** The places on All tools, in the order they are shown. */
-export const shelves = [
-  'Studios',
-  'Edit PDF',
-  'Organise pages',
-  'Convert to PDF',
-  'Convert from PDF',
-  'Scan and read',
-  'Protect and review',
-  'Images',
-  'Video Tools',
-  'Audio Tools',
-  'Automate',
-] as const;
+export const shelves = ['Studios', 'PDF', 'Images', 'Video Tools', 'Audio Tools', 'Automate'] as const;
 export type Shelf = (typeof shelves)[number];
 
 const PDF_MODES = new Set(['view', 'edit', 'add', 'annotate', 'form', 'redact', 'pages']);
@@ -59,6 +48,7 @@ export function isPdfMode(mode: string): boolean {
 
 /** Whole workspaces, which a person looks for by name and not by what they do to a file. */
 const STUDIOS = new Set([
+  'pdf-studio',
   'data-studio',
   'document-studio',
   'markdown-studio',
@@ -73,11 +63,7 @@ const STUDIOS = new Set([
 /** Where a tool stands on All tools. The original eight groups stay on each tool for lookup. */
 export function shelfOf(id: string, group: string): Shelf {
   if (STUDIOS.has(id)) return 'Studios';
-  if (group === 'Convert') {
-    if (id.endsWith('-to-pdf') || id === 'archive-pdf') return 'Convert to PDF';
-    if (id.startsWith('pdf-to-') || id === 'tables' || id === 'extract-images') return 'Convert from PDF';
-    return 'Scan and read';
-  }
+  if (['Edit PDF', 'Organise pages', 'Convert', 'Protect and review'].includes(group)) return 'PDF';
   return shelves.find((name) => name === group) ?? 'Automate';
 }
 
@@ -194,8 +180,20 @@ const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
 
 /** A search that names a panel inside a workspace, rather than a whole tool. */
 export function directAction(query: string): { tool: string; values: RouteValues } | null {
-  const q = query.trim().toLowerCase();
+  const q = requestText(query);
   if (!q) return null;
+  if (/^find (?:text|words?) in (?:a |the )?pdf$|^find in document$/.test(q)) return { tool: 'view-pdf', values: { find: true } };
+  if (/^check (?:pdf )?signatures?$/.test(q)) return { tool: 'check', values: { section: 'signatures' } };
+  const page = /^(save|keep|extract|take|remove|delete|drop)(?: just| only)? (.+)$/.exec(q);
+  if (page) {
+    const pages = pageList(page[2]!);
+    if (pages) return { tool: /^(remove|delete|drop)$/.test(page[1]!) ? 'remove-pages' : 'extract', values: { pages } };
+  }
+  const compress = /^(?:compress|shrink|reduce) (?:a |the )?pdfs? (.+)$/.exec(q);
+  if (compress) {
+    const size = takeSize(compress[1]!);
+    if (size?.limit && !size.rest) return { tool: 'compress-pdf', values: { preset: 'target', limit: size.limit } };
+  }
   const hits = DIRECT.filter(
     (d) =>
       q === d.phrase ||

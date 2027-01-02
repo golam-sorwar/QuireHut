@@ -20,16 +20,16 @@ import HomeView from '@/views/HomeView.vue';
 import ToolsView from '@/views/ToolsView.vue';
 
 const keptNames = [
-  'Edit PDF',
+  'Edit PDF text or pictures',
   'Compress PDF',
-  'Merge',
-  'Split',
+  'Merge PDFs',
+  'Split PDF',
   'Organise pages',
   'PDF to Word',
   'PDF to Excel',
-  'Compare documents',
+  'Compare PDFs',
 ];
-const freshNames = ['Light and colour', 'Remove background', 'Compress PDF', 'Merge'];
+const freshNames = ['Fill & Sign', 'Scan from a device', 'Resize image', 'Markdown Studio'];
 
 function pinButton(root: ReturnType<typeof mount>, tool: string) {
   const row = root.findAll('li').find((el) => el.text().includes(tool));
@@ -57,8 +57,8 @@ describe('Home', () => {
     const text = w.text();
     for (const name of keptNames) expect(text, name).toContain(name);
     const cards = w.findAll('button.card');
-    expect(cards.filter((c) => c.text().includes('Edit PDF'))).toHaveLength(1);
-    expect(cards.filter((c) => c.text().includes('Compare documents'))).toHaveLength(1);
+    expect(cards.filter((c) => c.text().includes('Edit PDF text or pictures'))).toHaveLength(1);
+    expect(cards.filter((c) => c.text().includes('Compare PDFs'))).toHaveLength(1);
   });
 
   it('shows the fresh home set once each when favourites are empty', async () => {
@@ -93,12 +93,12 @@ describe('All tools', () => {
   it('pins a tool and leaves its name on the page', async () => {
     const before = [...settings.pins];
     const w = mount(ToolsView);
-    const pin = pinButton(w, 'Split');
+    const pin = pinButton(w, 'Split PDF');
     expect(pin, 'Pin button').toBeTruthy();
     await pin!.trigger('click');
     await flushPromises();
     expect(settings.pins).not.toEqual(before);
-    expect(w.text()).toContain('Split');
+    expect(w.text()).toContain('Split PDF');
   });
 
   const pressed = (w: ReturnType<typeof mount>) =>
@@ -117,13 +117,17 @@ describe('All tools', () => {
     const w = mount(ToolsView);
     const names = () => w.findAll('.tool-item strong').map((n) => n.text());
     const total = Number(place(w, 'All').get('.count').text());
-    expect(names()).toHaveLength(total);
-    expect(new Set(names()).size).toBe(total);
-    await place(w, 'Organise pages').trigger('click');
-    expect(pressed(w)).toEqual(['Organise pages']);
-    expect(names()).toHaveLength(Number(place(w, 'Organise pages').get('.count').text()));
-    expect(names()).toContain('Split');
-    expect(w.text()).not.toContain('Watermark PDF');
+    const brief = names();
+    expect(new Set(brief).size).toBe(brief.length);
+    expect(brief).toEqual(expect.arrayContaining(['PDF Studio', 'Compress PDF', 'Merge PDFs', 'Split PDF', 'Convert PDF']));
+    await w.get('.all-pdf').trigger('click');
+    expect(pressed(w)).toEqual(['PDF']);
+    expect(names()).toHaveLength(Number(place(w, 'PDF').get('.count').text()));
+    expect(new Set(names()).size).toBe(names().length);
+    expect(new Set([...brief, ...names()]).size).toBe(total);
+    expect(names()).toContain('Split PDF');
+    expect(names()).toContain('Add text watermark');
+    expect(w.text()).not.toContain('Convert image');
     w.unmount();
   });
 
@@ -132,7 +136,7 @@ describe('All tools', () => {
     await place(w, 'Audio Tools').trigger('click');
     await w.get('input[type="search"]').setValue('merge');
     expect(pressed(w)).toEqual([]);
-    expect(w.get('.card strong').text()).toBe('Merge');
+    expect(w.get('.card strong').text()).toBe('Merge PDFs');
     expect(w.get('[role="status"]').text()).toContain('all categories');
     await place(w, 'Images').trigger('click');
     expect((w.get('input[type="search"]').element as HTMLInputElement).value).toBe('');

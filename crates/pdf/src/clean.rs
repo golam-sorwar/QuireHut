@@ -988,9 +988,10 @@ fn content(doc: &mut Doc, parts: &[CleanPart], note: &mut dyn FnMut(bool, &'stat
         note(!l.hidden.is_empty(), "hidden layers");
         let root = doc.root_id()?;
         doc.dict_mut(root)?.remove(b"OCProperties");
-        for o in doc.d.objects.values_mut() {
+        let roles = resource_roles(doc)?;
+        for (id, o) in &mut doc.d.objects {
             match o {
-                Object::Dictionary(d) => d.remove(b"OC"),
+                Object::Dictionary(d) if roles.get(id) != Some(&Role::Names) => d.remove(b"OC"),
                 Object::Stream(s) => s.dict.remove(b"OC"),
                 _ => None,
             };
@@ -1067,19 +1068,92 @@ fn active(d: &Dictionary) -> bool {
             | b"Named"
     )
 }
+
+/// A resource category maps arbitrary names to resources. Clean the values, but don't
+/// interpret names such as /AA or /Metadata as properties of the dictionary.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Role {
+    #[default]
+    Ordinary,
+    Resources,
+    Names,
+}
+
+fn type3_font(d: &Dictionary) -> bool {
+    d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| n == b"Type3")
+}
+
+impl Role {
+    fn child(self, type3: bool, key: &[u8]) -> Self {
+        match (self, key) {
+            (Self::Ordinary, b"Resources" | b"DR") => Self::Resources,
+            (Self::Ordinary, b"CharProcs") if type3 => Self::Names,
+            (
+                Self::Resources,
+                b"Font" | b"XObject" | b"ColorSpace" | b"ExtGState" | b"Pattern" | b"Shading" | b"Properties",
+            ) => Self::Names,
+            _ => Self::Ordinary,
+        }
+    }
+}
+
+/// Follow direct and indirect dictionaries alike. A name map must never hide an
+/// action or private data by doubling as an ordinary dictionary elsewhere.
+fn resource_roles(doc: &Doc) -> Result<HashMap<ObjectId, Role>> {
+    let mut roles = HashMap::new();
+    let mut todo: Vec<_> = doc.d.trailer.iter().map(|(_, o)| (o, Role::Ordinary)).collect();
+    while let Some((obj, role)) = todo.pop() {
+        match obj {
+            Object::Reference(id) => {
+                let Some(value) = doc.d.objects.get(id) else { continue };
+                let role = match value {
+                    Object::Dictionary(_) | Object::Reference(_) => role,
+                    _ => Role::Ordinary,
+                };
+                match roles.insert(*id, role) {
+                    None => todo.push((value, role)),
+                    Some(previous) if previous != role => {
+                        return Err(FfError::damaged(
+                            "a resource dictionary is also used for another purpose",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Object::Array(a) => todo.extend(a.iter().map(|o| (o, Role::Ordinary))),
+            Object::Dictionary(d) => {
+                let type3 = type3_font(d);
+                todo.extend(d.iter().map(|(k, o)| (o, role.child(type3, k))));
+            }
+            Object::Stream(s) => todo.extend(s.dict.iter().map(|(k, o)| (o, Role::Ordinary.child(false, k)))),
+            _ => {}
+        }
+    }
+    Ok(roles)
+}
+
 /// Clears actions and private data wherever they are nested in one object.
-fn scrub(o: &mut Object, scripts: bool, details: bool, note: &mut dyn FnMut(bool, &'static str)) {
+fn scrub(o: &mut Object, role: Role, scripts: bool, details: bool, note: &mut dyn FnMut(bool, &'static str)) {
     let d = match o {
-        Object::Array(a) => return a.iter_mut().for_each(|o| scrub(o, scripts, details, note)),
+        Object::Array(a) => {
+            return a
+                .iter_mut()
+                .for_each(|o| scrub(o, Role::Ordinary, scripts, details, note))
+        }
         Object::Dictionary(d) => d,
         Object::Stream(s) => &mut s.dict,
         _ => return,
     };
+    if scripts && active(d) {
+        *d = Dictionary::new();
+        return note(true, "scripts and launch actions");
+    }
+    if role == Role::Names {
+        return d
+            .iter_mut()
+            .for_each(|(_, o)| scrub(o, Role::Ordinary, scripts, details, note));
+    }
     if scripts {
-        if active(d) {
-            *d = Dictionary::new();
-            return note(true, "scripts and launch actions");
-        }
         // A link may start a chain of further actions.
         if matches!(action(d), b"URI" | b"GoTo") {
             note(d.remove(b"Next").is_some(), "scripts and launch actions");
@@ -1096,7 +1170,9 @@ fn scrub(o: &mut Object, scripts: bool, details: bool, note: &mut dyn FnMut(bool
             note(d.remove(b"Metadata").is_some(), "embedded metadata");
         }
     }
-    d.iter_mut().for_each(|(_, o)| scrub(o, scripts, details, note));
+    let type3 = type3_font(d);
+    d.iter_mut()
+        .for_each(|(k, o)| scrub(o, role.child(type3, k), scripts, details, note));
     if scripts && d.get(b"A").and_then(Object::as_dict).is_ok_and(Dictionary::is_empty) {
         d.remove(b"A");
     }
@@ -1219,8 +1295,15 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
     let before = crate::forms::fields(doc).len();
     crate::forms::drop_orphans(doc)?;
     note(crate::forms::fields(doc).len() != before, "hidden form fields");
-    for o in doc.d.objects.values_mut() {
-        scrub(o, has(Scripts), has(Details), &mut note);
+    let roles = resource_roles(doc)?;
+    for (id, o) in &mut doc.d.objects {
+        scrub(
+            o,
+            roles.get(id).copied().unwrap_or_default(),
+            has(Scripts),
+            has(Details),
+            &mut note,
+        );
     }
     if has(PictureDetails) {
         let mut found = false;
@@ -1331,27 +1414,26 @@ pub fn find(source: &[u8], password: Option<&str>) -> Result<Vec<HiddenItem>> {
         }
     };
     let cat = doc.catalog()?;
+    let roles = resource_roles(&doc)?;
     let objects = || {
-        doc.d.objects.values().filter_map(|o| match o {
-            Object::Dictionary(d) => Some(d),
+        doc.d.objects.iter().filter_map(|(id, o)| match o {
+            Object::Dictionary(d) if roles.get(id) != Some(&Role::Names) => Some(d),
             Object::Stream(s) => Some(&s.dict),
             _ => None,
         })
     };
-    // Every dictionary, also those inside others.
-    fn each<'a>(o: &'a Object, f: &mut dyn FnMut(&'a Dictionary)) {
-        match o {
-            Object::Array(a) => a.iter().for_each(|o| each(o, f)),
-            Object::Dictionary(d) => {
-                f(d);
-                d.iter().for_each(|e| each(e.1, f));
-            }
-            Object::Stream(s) => {
-                f(&s.dict);
-                s.dict.iter().for_each(|e| each(e.1, f));
-            }
-            _ => {}
+    fn each(o: &Object, role: Role, f: &mut dyn FnMut(&Dictionary)) {
+        let d = match o {
+            Object::Array(a) => return a.iter().for_each(|o| each(o, Role::Ordinary, f)),
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &s.dict,
+            _ => return,
+        };
+        if role != Role::Names || active(d) {
+            f(d);
         }
+        let type3 = type3_font(d);
+        d.iter().for_each(|(k, o)| each(o, role.child(type3, k), f));
     }
 
     let mut details = Tally::default();
@@ -1392,8 +1474,8 @@ pub fn find(source: &[u8], password: Option<&str>) -> Result<Vec<HiddenItem>> {
     put(Attachments, true, files);
 
     let mut scripts = Tally::default();
-    for o in doc.d.objects.values() {
-        each(o, &mut |d| {
+    for (id, o) in &doc.d.objects {
+        each(o, roles.get(id).copied().unwrap_or_default(), &mut |d| {
             if active(d) {
                 scripts.add(String::from_utf8_lossy(action(d)), None);
             } else if d.has(b"JS") {

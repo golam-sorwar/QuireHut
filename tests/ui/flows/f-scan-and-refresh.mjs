@@ -33,7 +33,7 @@ export default async function scanAndRefresh({ page, view, home, post, tool, cho
   };
   const paper = join(home, 'Order list.pdf');
   execFileSync('python3', ['-I', '-c', scan, paper, JSON.stringify(table)]);
-  await tool('Check recognised text');
+  await tool('Review recognised text');
   await choose(paper);
   await press('Read the first page');
   const word = view().getByRole('textbox', { name: 'Text of this word' });

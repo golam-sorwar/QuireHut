@@ -42,8 +42,8 @@ import {
   showRunning,
   track,
 } from '@/lib/store';
-import { featuredStudios, findAnything, type SearchRow } from '@/lib/search';
-import { homeTools, suited, toolById } from '@/lib/tools';
+import { featuredStudios, findAnything, needsChoice, searchLabel, type SearchRow } from '@/lib/search';
+import { homeTools, pdfSections, quickPdfTools, suited, toolById } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 const query = ref('');
 watch(alertTarget, (target) => {
@@ -52,7 +52,14 @@ watch(alertTarget, (target) => {
 const searching = computed(() => query.value.trim().length > 0);
 const found = computed(() => findAnything(query.value, capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages));
 const home = computed(() => homeTools(settings.favourites, settings.homeSet));
-const toolsShown = computed(() => [...new Set([...featuredStudios(), ...home.value.chosen, ...home.value.popular])]);
+const allPdf = ref(false);
+const pdfGroups = computed(() => (allPdf.value ? pdfSections() : [{ name: 'PDF', list: quickPdfTools() }]));
+const toolGroups = computed(() => {
+  const studios = featuredStudios();
+  const shown = new Set([...studios, ...pdfGroups.value.flatMap((g) => g.list)]);
+  const other = [...home.value.chosen, ...home.value.popular].filter((t) => !shown.has(t));
+  return [{ name: 'Studios', list: studios }, ...pdfGroups.value, { name: 'Tools', list: other }].filter((g) => g.list.length);
+});
 const suggestions = computed(() => {
   const f = offeredFiles()[0];
   if (searching.value || f?.info?.type !== 'image' || (!f.info.hasGps && f.bytes <= 1_000_000)) return [];
@@ -93,7 +100,7 @@ function openRow(r: SearchRow) {
 /** What a result says, whichever kind of row it is. */
 const said = (r: SearchRow) =>
   'tool' in r
-    ? { icon: r.tool.icon, name: r.phrase ?? r.tool.name, summary: r.summary ?? r.tool.summary }
+    ? { icon: r.tool.icon, name: r.phrase ?? searchLabel(query.value, r.tool), summary: r.summary ?? r.tool.summary }
     : 'place' in r
       ? { icon: r.place === 'history' ? ('history' as const) : ('settings' as const), name: r.name, summary: r.summary }
       : { icon: 'play' as const, name: r.command.title, summary: `${r.command.steps.join(', then ')}. ${r.command.output}.` };
@@ -106,7 +113,10 @@ function clearSearch() {
 function searchKey(e: KeyboardEvent, index = -1) {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !searching.value) return;
   if (e.key === 'Escape') clearSearch();
-  else if (e.key === 'ArrowDown' || (e.key === 'ArrowUp' && index >= 0)) {
+  else if (e.key === 'Enter' && index < 0 && found.value.rows[0]) {
+    if (needsChoice(query.value)) results.value?.querySelector<HTMLButtonElement>('.card')?.focus();
+    else openRow(found.value.rows[0]);
+  } else if (e.key === 'ArrowDown' || (e.key === 'ArrowUp' && index >= 0)) {
     const next = index + (e.key === 'ArrowDown' ? 1 : -1);
     if (next < 0) field.value?.focus();
     else results.value?.querySelectorAll<HTMLButtonElement>('.card')[next]?.focus();
@@ -152,6 +162,7 @@ const FEW = 6;
 const everyTab = ref(false);
 const listedTabs = computed(() => (everyTab.value ? earlierTabs.value : earlierTabs.value.slice(0, FEW)));
 const present = computed(() => earlierTabs.value.filter((t) => !t.missing).length);
+const tabTitle = (t: EarlierTab) => (!t.file && t.tool ? toolById(t.tool)?.name : undefined) ?? t.title;
 const about = (t: EarlierTab) =>
   t.missing ? 'Moved, renamed or deleted since' : t.file && t.tool ? (toolById(t.tool)?.name ?? '') : '';
 const tabIcon = (t: EarlierTab) => (t.missing ? 'warning' : (t.tool && toolById(t.tool)?.icon) || 'page');
@@ -194,12 +205,6 @@ onMounted(refreshHistory);
               :aria-controls="searching ? 'home-results' : undefined"
               autocomplete="off"
               @keydown="searchKey($event)"
-              @keydown.enter.exact="
-                if (!$event.isComposing && searching && found.rows[0]) {
-                  $event.preventDefault();
-                  openRow(found.rows[0]);
-                }
-              "
             />
           </div>
           <button type="button" class="btn open" @click="openSearched('new note', 'notes')">
@@ -350,13 +355,14 @@ onMounted(refreshHistory);
         <ul class="recent">
           <li v-for="t in listedTabs" :key="t.id" :class="{ gone: t.missing }">
             <button v-if="!t.missing" type="button" class="recent-open" @click="openEarlierTabs([t])">
-              <span class="tab-icon"><AppIcon :name="tabIcon(t)" :size="20" /></span><span class="grow clip">{{ t.title }}</span
+              <span class="tab-icon"><AppIcon :name="tabIcon(t)" :size="20" /></span
+              ><span class="grow clip">{{ tabTitle(t) }}</span
               ><span class="muted clip">{{ about(t) }}</span>
             </button>
             <p v-else class="recent-open">
               <span class="tab-icon"><AppIcon :name="tabIcon(t)" :size="20" /></span
               ><span class="grow"
-                ><span class="clip">{{ t.title }}</span
+                ><span class="clip">{{ tabTitle(t) }}</span
                 ><span class="muted">{{ about(t) }}</span></span
               >
             </p>
@@ -387,22 +393,32 @@ onMounted(refreshHistory);
         </ul>
         <p v-else class="muted">These files are no longer available. Open a file to continue.</p>
       </section>
-      <section aria-labelledby="fav">
+      <section id="fav" aria-label="Tools">
         <header class="row">
-          <h2 id="fav" class="grow">Tools</h2>
+          <h2 class="grow">Studios</h2>
           <button type="button" class="link" @click="show('tools')">All tools</button>
         </header>
-        <ul class="favs">
-          <li v-for="t in toolsShown" :key="t.id">
-            <button type="button" class="card" @click="openTool(t.id)">
-              <span class="ic"><AppIcon :name="t.icon" :size="22" /></span
-              ><span class="grow"
-                ><strong>{{ t.name }}</strong
-                ><span>{{ t.summary }}</span></span
-              >
+        <template v-for="group in toolGroups" :key="group.name">
+          <header v-if="group.name === 'PDF' || group.name === 'File'" class="row">
+            <h2 class="grow">PDF</h2>
+            <button type="button" class="link" :aria-expanded="allPdf" @click="allPdf = !allPdf">
+              {{ allPdf ? 'Show shortcuts' : 'All PDF actions' }}
             </button>
-          </li>
-        </ul>
+          </header>
+          <h2 v-if="group.name === 'Tools'">Tools</h2>
+          <h3 v-else-if="group.name !== 'Studios' && group.name !== 'PDF'">{{ group.name }}</h3>
+          <ul class="favs">
+            <li v-for="t in group.list" :key="t.id">
+              <button type="button" class="card" @click="openTool(t.id)">
+                <span class="ic"><AppIcon :name="t.icon" :size="22" /></span
+                ><span class="grow"
+                  ><strong>{{ t.name }}</strong
+                  ><span>{{ t.summary }}</span></span
+                >
+              </button>
+            </li>
+          </ul>
+        </template>
       </section>
     </template>
     <ModalDialog
@@ -649,6 +665,13 @@ onMounted(refreshHistory);
 header.row {
   margin-bottom: 12px;
   gap: 18px;
+}
+#fav {
+  display: grid;
+  gap: 12px;
+}
+#fav header.row {
+  margin: 0;
 }
 .favs {
   display: grid;

@@ -55,7 +55,7 @@ it('names the pinned tools as a group and marks the open one', () => {
     const group = w.get('nav.side ul[aria-labelledby="pinned"]');
     expect(w.get('#pinned').text()).toBe('Pinned');
     expect(group.findAll('button')).toHaveLength(2);
-    expect(group.findAll('[aria-current="page"]').map((b) => b.attributes('aria-label'))).toEqual(['Merge']);
+    expect(group.findAll('[aria-current="page"]').map((b) => b.attributes('aria-label'))).toEqual(['Merge PDFs']);
     expect(w.get('nav.side .low').find('button[aria-label="Settings"]').exists()).toBe(true);
   } finally {
     w.unmount();

@@ -24,8 +24,8 @@ export default async function documentSearch({ page, home, openWord, shot, view 
   await reader.getByRole('heading', { name: 'Document Studio · letter.docx', exact: true }).waitFor({ timeout: 60000 });
   await reader.getByText('Preview', { exact: true }).waitFor();
   await reader.locator('header[data-studio="document"]').getByRole('button',{name:'File',exact:true}).waitFor();
-  assert.equal(await reader.getByRole('button',{name:'Note',exact:true}).count(),1);
-  assert.equal(await reader.getByRole('button',{name:'Add note',exact:true}).count(),0);
+  assert.equal(await reader.getByRole('button',{name:'Add note',exact:true}).count(),1);
+  assert.equal(await reader.getByRole('button',{name:'Add to note',exact:true}).count(),0);
   await reader.locator('.pages canvas').first().waitFor();
   const tab = page.getByRole('button', { name: 'Switch to letter.docx', exact: true });
   assert.equal(await tab.count(), 1);

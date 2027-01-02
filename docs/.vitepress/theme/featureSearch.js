@@ -75,6 +75,8 @@ function scoreCapability(item, qNorm, qCompact, tokens) {
 // The tool of an entry that the person seems to mean, such as Crop image among the picture tools.
 function matchingTool(item, qNorm, tokens) {
   const tools = item.appTools || []
+  const previous = item.renamed && item.legacyAliases.find(name => normalizeText(name) === qNorm)
+  if (previous) return item.renamed[previous]
   const words = tool => normalizeText(tool).split(' ')
   return tools.find(tool => normalizeText(tool) === qNorm) ??
     tools.find(tool => {
@@ -100,8 +102,9 @@ const LITTLE = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'from',
 export function searchCatalog({
   query = '', category = 'all', platform = 'all', releaseOnly = false, version = CURRENT_VERSION, items = capabilities
 } = {}) {
-  const qNorm = normalizeText(query)
-  const qCompact = compactText(query)
+  // The guide explains page selection for any page number.
+  const qNorm = normalizeText(query).replace(/^(save (?:just )?page|delete page) [0-9]+$/, '$1')
+  const qCompact = compactText(qNorm)
   const words = qNorm.split(' ').filter(Boolean)
   // “Compress a PDF to 500 KB” is about compress, PDF and 500 KB.
   const meant = words.filter(word => !LITTLE.has(word))

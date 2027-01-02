@@ -96,7 +96,7 @@ export default async function pageRecovery({
   await until(() => drafts().length === 2, 'both pictures are kept');
 
   // Ten new fields, and a field of the document with another name.
-  await tool('Build a form');
+  await tool('Create form fields');
   await choose(file('form.pdf'));
   const names = () => view().locator('.order .name').allInnerTexts();
   await view().getByRole('button', { name: /^news/ }).waitFor();
@@ -217,7 +217,7 @@ export default async function pageRecovery({
 
   // Nothing of a protected document is kept, and the page says so.
   execFileSync('qpdf', ['--encrypt', '', 'owner', '256', '--', file('form.pdf'), file('locked.pdf')]);
-  await tool('Build a form');
+  await tool('Create form fields');
   await choose(file('locked.pdf'));
   await view().getByRole('button', { name: /^news/ }).waitFor();
   await press('Add field');

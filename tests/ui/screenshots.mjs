@@ -123,9 +123,10 @@ await capture({}, async ({ page, answer, shot, tool }) => {
 });
 await capture({ width: 1440, height: 900 }, async ({ page, answer, shot }) => {
   await answer('survey.pdf');
-  await page.keyboard.press('Control+o');
+  await page.keyboard.press('ControlOrMeta+o');
   await page.locator('.pages canvas').first().waitFor();
-  await page.locator('.strip').getByRole('tab', { name: 'Edit', exact: true }).click();
+  const toolbar = page.getByRole('toolbar', { name: 'PDF tools' });
+  await toolbar.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByRole('radio', { name: 'Type', exact: true }).click();
   await page.getByRole('radio', { name: 'Flexible', exact: true }).click();
   await page.getByRole('button', { name: /^Edit paragraph: Fern cover/ }).click();

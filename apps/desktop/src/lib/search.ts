@@ -1,7 +1,7 @@
 /** What a search box finds: tools by name or need, places, and plain requests typed as words. */
 import { understand, type Command } from './commands';
 import { directAction } from './navigate';
-import { findTools, tools, toolById, type Tool } from './tools';
+import { findTools, pdfActions, tools, toolById, type Tool } from './tools';
 
 export type AppDestination = 'settings' | 'updates' | 'history' | 'features' | 'shortcuts';
 export type SearchRow =
@@ -17,7 +17,7 @@ export interface SearchResult {
 
 /** Start with the same workspaces on Home and in the empty palette. */
 export const featuredStudios = () =>
-  ['document-studio', 'data-studio', 'developer-tools', 'notes'].flatMap((id) => toolById(id) ?? []);
+  ['pdf-studio', 'document-studio', 'data-studio', 'developer-tools', 'notes'].flatMap((id) => toolById(id) ?? []);
 
 /** The words that carry the meaning, so “sign a contract” and “how do I sign my contract” read the same. */
 function plain(query: string): string {
@@ -40,6 +40,22 @@ const to = (from: string) =>
   new RegExp(`^(?:(?:convert|change|turn|save) )?(?:${from})(?: (?:file|files|document|documents))? (?:to|into|as) (?:a )?pdf$`);
 /** Everyday words for what a tool does, where its own words would not find it or would put another one first. */
 const meant: [RegExp, string[]][] = [
+  [/^pdf(?: studio)?$/, ['pdf-studio']],
+  [/^pdf editor$/, ['edit-pdf']],
+  [/^(?:open|view|read) pdf$/, ['view-pdf']],
+  [/^(?:type|write) on pdf$|^add name$/, ['add-content', 'fill-form', 'annotate']],
+  [/^fill (?:in )?pdf$|^fill and sign$/, ['fill-form']],
+  [/^extract (?:images|pictures)(?: from pdf)?$/, ['extract-images']],
+  [/^redact text$/, ['redact']],
+  [/^inspect pdf$/, ['check']],
+  [/^(?:make|create|convert to) pdf$/, ['create-pdf']],
+  [/^convert from pdf$/, ['convert-pdf']],
+  [/^scan pdf$/, ['scan', 'ocr']],
+  [/^add (?:pdf )?watermark$/, ['watermark-pdf', 'picture-watermark']],
+  [/^make (?:pdf )?form read[ -]only$/, ['flatten']],
+  [/^add page numbers$/, ['number-pages']],
+  [/^(?:save selected pages|one pdf)$/, ['extract']],
+  [/^(?:several|separate) files$/, ['split']],
   [/^(?:fill(?: in| out)?|complete) (?:pdf )?(?:application )?form$/, ['fill-form']],
   [/^(?:convert |turn )?pdf (?:to|into) (?:pictures|images|photos)$/, ['pdf-to-jpg', 'pdf-to-png', 'pdf-to-webp']],
   [/^(?:convert |turn )?pdf (?:to|into) word document$/, ['pdf-to-word']],
@@ -430,20 +446,48 @@ function closest(query: string): Tool[] {
     .sort((a, b) => b.score - a.score);
   return matches.slice(0, 3).map((r) => r.tool);
 }
-export function visualRequest(query: string) {
-  return /\b(signature|initials|autograph)\b/.test(plain(query)) && !/\b(digital|certificate|verify|check)\b/.test(plain(query));
+export function needsChoice(query: string) {
+  return /^(?:(?:e-?)?sign(?:ing)? (?:pdf|document|form|contract)|scan pdf|extract (?:images|pictures)|add watermark)$/.test(
+    plain(query),
+  );
 }
+
+export function visualRequest(query: string) {
+  const q = plain(query);
+  return /\b(signature|initials|autograph|sign|signing)\b/.test(q) && !/\b(digital|certificate|verify|check|fill)\b/.test(q);
+}
+
+export function searchLabel(query: string, tool: Tool) {
+  return tool.id === 'add-content' && visualRequest(query) ? 'Draw or type a visible signature' : tool.name;
+}
+
 export function runningRequest(query: string) {
   return /^(?:failed(?: jobs?)?|running|retry|whats running|recover failed operation)$/.test(plain(query));
 }
 /** Every tool a search means, in the order every search box shows them. */
-function ordinary(query: string): Tool[] {
+function ordinary(query: string, preferred = lead(query)): Tool[] {
   if (query.trim().toLowerCase() === 'data studio') return [toolById('data-studio')!];
   if (!query.trim()) return findTools('');
   let found = findTools(query);
   if (!found.length && plain(query)) found = findTools(plain(query));
-  const first = lead(query).flatMap((id) => toolById(id) ?? []);
-  const exact = found.filter((t) => t.name.toLowerCase() === query.trim().toLowerCase());
+  const first = preferred.flatMap((id) => toolById(id) ?? []);
+  const section = plain(query);
+  if (
+    ['convert to pdf', 'convert from pdf', 'scan and read', 'protect and review', 'edit pdf', 'organise pages'].includes(section)
+  ) {
+    const matches = pdfActions.filter(({ id, menu, path }) =>
+      section === 'convert to pdf'
+        ? path[0] === 'Create PDF' || id === 'archive-pdf'
+        : section === 'convert from pdf'
+          ? path[0] === 'Convert'
+          : section === 'scan and read'
+            ? menu === 'Scan & read'
+            : toolById(id)?.group.toLowerCase() === section,
+    );
+    first.push(...matches.flatMap(({ id }) => toolById(id) ?? []));
+  }
+  const typed = query.trim().toLowerCase();
+  const exact = found.filter((t) => t.name.toLowerCase() === typed || t.formerName?.toLowerCase() === typed);
   if (!exact.length && found.length && !first.length) {
     // All-words matches can put the same two formats in the opposite order.
     // Only override them for an explicit source and destination.
@@ -471,16 +515,44 @@ export function searchTools(query: string): Tool[] {
   return catalogue(query).tools;
 }
 
+export function pdfSearch(query: string): Tool[] {
+  const found = searchTools(query).filter((t) => t.pdf || ['pdf-studio', 'create-pdf', 'convert-pdf'].includes(t.id));
+  const q = query
+    .trim()
+    .toLowerCase()
+    .replace(/\s*›\s*/g, ' ');
+  if (!q) return found;
+  const local = pdfActions
+    .filter(
+      ({ menu, path }) =>
+        [menu, ...path]
+          .join(' ')
+          .toLowerCase()
+          .endsWith(' ' + q) || [menu, ...path].join(' ').toLowerCase() === q,
+    )
+    .flatMap(({ id }) => toolById(id) ?? []);
+  return [...new Set([...found, ...local])];
+}
+
 /** A tool whose name is being typed comes first, then what the words ask for. */
 export function findAnything(query: string, installed: string[] = [], usual: string[] = installed): SearchResult {
   const typed = query.trim().toLowerCase(),
-    led = new Set(lead(query)).size;
+    preferred = lead(query),
+    led = new Set(preferred).size;
   const q = plain(query);
   const task = studioTasks.find(({ ask }) => ask.test(q));
-  const tools: SearchRow[] = ordinary(query).map((tool) =>
+  const tools: SearchRow[] = ordinary(query, preferred).map((tool) =>
     task?.id === tool.id ? { key: tool.id, tool, phrase: task.phrase, summary: task.summary } : { key: tool.id, tool },
   );
-  const reading = understand(query, installed, usual);
+  // A single, fully specified PDF action already opens with its settings.
+  // Keep the command preview for multi-step instructions and other file kinds.
+  const top = tools[0];
+  const simplePdf =
+    top &&
+    'tool' in top &&
+    (top.tool.pdf || top.tool.id === 'create-pdf' || top.tool.id === 'convert-pdf') &&
+    (led || top.tool.formerName?.toLowerCase() === typed || top.tool.name.toLowerCase() === typed);
+  const reading = simplePdf ? { commands: [], missed: '' } : understand(query, installed, usual);
   const asked: SearchRow[] = reading.commands.map((command, option) => ({ key: `ask-${option}`, command, option }));
   const there: SearchRow[] = places
     .filter(([ask]) => ask.test(q))

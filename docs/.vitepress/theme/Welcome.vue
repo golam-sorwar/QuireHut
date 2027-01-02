@@ -19,7 +19,7 @@ import portrait from '../../screenshots/images-portrait.jpg'
 const DOWNLOAD_URL = 'https://quirehut.golamsorwar.com/start.html'
 
 const tools = [
-  ['pdf', 'PDF editor', 'pdf', '/guides/pdfs.html#edit-a-pdf'],
+  ['pdf', 'PDF Studio', 'pdf', '/guides/pdfs.html'],
   ['data', 'Spreadsheets', 'table', '/guides/spreadsheets.html'],
   ['docs', 'Documents', 'text', '/guides/documents.html'],
   ['notes', 'Notes', 'book', '/guides/notes.html'],
@@ -80,7 +80,7 @@ const promises = [
 ]
 
 const tasks = [
-  ['PDFs, forms & redaction', 'Change text on the page, make files smaller, remove private details, fill forms and convert Office files.', '/guides/pdfs.html', 'pdf'],
+  ['PDF Studio', 'Compress, merge, split or convert PDFs. Edit text, fill forms and remove private details.', '/guides/pdfs.html', 'pdf'],
   ['Spreadsheet Studio', 'Edit Excel workbooks with formulas and charts, or compare two lists.', '/guides/spreadsheets.html', 'table'],
   ['Document Studio & Notes', 'Write in Word copies page by page, make letters from a list, and keep notes with reminders.', '/guides/documents.html', 'text'],
   ['Pictures, scans & OCR', 'Search inside scans in 60 languages, resize ID photos and remove backgrounds.', '/guides/images-scans.html', 'scan'],
@@ -156,12 +156,12 @@ const help = [
 
         <div class="q-stage">
           <div id="scene-pdf" class="q-scene q-scene-pdf" :class="{ on: current === 'pdf' }" :inert="current !== 'pdf' ? '' : undefined" role="tabpanel" aria-labelledby="tab-pdf">
-            <a class="q-window" :href="pdf" target="_blank" rel="noopener" aria-label="Enlarge the PDF editor screenshot">
-              <img :src="pdf" alt="A report open in the PDF editor: page thumbnails, a paragraph being rewritten above a table, and font settings" width="2880" height="1800" fetchpriority="high">
+            <a class="q-window" :href="pdf" target="_blank" rel="noopener" aria-label="Enlarge the PDF Studio screenshot">
+              <img :src="pdf" alt="PDF Studio with page thumbnails, a document, task shortcuts and Save copy" width="1440" height="900" fetchpriority="high">
             </a>
-            <p class="q-note q-note-a"><strong>Type into the page</strong>Rewrite a paragraph where it stands</p>
-            <p class="q-note q-note-b"><strong>Keep the look</strong>Set font, size, colour and spacing</p>
-            <p class="q-note q-note-c"><strong>Manage pages</strong>Reorder, rotate, insert or delete</p>
+            <p class="q-note q-note-a"><strong>Choose a task</strong>Compress, merge, split or convert</p>
+            <p class="q-note q-note-b"><strong>Check the pages</strong>Review the order and layout</p>
+            <p class="q-note q-note-c"><strong>Save a copy</strong>Keep the original for later</p>
           </div>
 
           <div id="scene-data" class="q-scene q-scene-pdf" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">

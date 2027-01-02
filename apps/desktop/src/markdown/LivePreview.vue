@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** The document as readers see it, made from the parts of the tree that are on screen. It can't be written in. */
-import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import ModalDialog from '@/components/ModalDialog.vue';
 import type { MdPatch } from '@/bindings/MdPatch';
 import type { MdPiece } from '@/bindings/MdPiece';
 import { keyOf, type Desk } from '@/lib/markdown/desk';
@@ -84,6 +85,41 @@ function note() {
     if (h && x.piece && from + k < heights.length) heights[from + k] = h;
   });
 }
+const expanded = ref<string | null>(null);
+// A folded section can open or the reading width can change without resizing the pane.
+const codeSize = new ResizeObserver((entries) => {
+  const blocks = entries.map(({ target }) => target);
+  const wide = blocks.map((pre) => pre.scrollWidth > pre.clientWidth);
+  blocks.forEach((pre, i) => {
+    const figure = pre.parentElement!;
+    let caption = figure.querySelector('figcaption');
+    const button = caption?.querySelector('button');
+    if (!wide[i]) {
+      button?.remove();
+      if (caption && !caption.hasChildNodes()) caption.remove();
+      return;
+    }
+    if (button) return;
+    if (!caption) {
+      caption = document.createElement('figcaption');
+      figure.prepend(caption);
+    }
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'link';
+    open.textContent = 'Expand';
+    open.setAttribute('aria-label', 'Expand code block');
+    open.onclick = () => {
+      expanded.value = pre.textContent;
+    };
+    caption.append(open);
+  });
+  later();
+});
+function removePart(el: HTMLElement) {
+  el.querySelectorAll('figure.code > pre').forEach((pre) => codeSize.unobserve(pre));
+  el.remove();
+}
 function draw(a: number, z: number) {
   const now: typeof drawn = [],
     old = new Map(drawn.map((x) => [x.key, x]));
@@ -93,8 +129,23 @@ function draw(a: number, z: number) {
       own = old.get(key);
     // Until new contents arrive the old ones stay, so that nothing flickers.
     if (own && (own.piece === piece || !piece || resting)) now.push(own);
-    else if (piece) now.push({ key, piece, el: build(piece, shows) });
-    else {
+    else if (piece) {
+      const base = d.parts[i]![3];
+      const el = build(piece, shows, (a, z, limit) => {
+        const start = d.ahead(base + a),
+          end = d.ahead(base + z, false);
+        if (end - start !== z - a) return;
+        // The parser trims the beginning of the first row and the end of the last.
+        const [first, indent] = d.lines.place(start),
+          last = d.lines.line(end),
+          from = d.lines.start(first),
+          to = d.lines.start(last) + d.lines.text[last]!.length;
+        if (indent > 3 || to - from > limit || d.lines.slice(from, start).trim() || d.lines.slice(end, to).trim()) return;
+        return { text: d.lines.slice(from, to), indent };
+      });
+      el.querySelectorAll('figure.code > pre').forEach((pre) => codeSize.observe(pre));
+      now.push({ key, piece, el });
+    } else {
       const el = document.createElement('div');
       el.className = 'part waiting';
       el.style.height = `${heights[i]}px`;
@@ -103,7 +154,7 @@ function draw(a: number, z: number) {
   }
   const keep = new Set(now.map((x) => x.el)),
     box = host.value!;
-  for (const x of drawn) if (!keep.has(x.el)) x.el.remove();
+  for (const x of drawn) if (!keep.has(x.el)) removePart(x.el);
   now.forEach((x, k) => {
     if (box.children[k] !== x.el) box.insertBefore(x.el, box.children[k] ?? null);
   });
@@ -201,7 +252,7 @@ function rest() {
 }
 function patched(p: MdPatch | null) {
   if (!p) {
-    drawn.forEach((x) => x.el.remove());
+    drawn.forEach((x) => removePart(x.el));
     drawn = [];
     from = to = 0;
     heights = d.parts.map((_, i) => guess(i));
@@ -364,6 +415,7 @@ onBeforeUnmount(() => {
   d.patched.delete(patched);
   figures.tidy(true);
   watcher?.disconnect();
+  codeSize.disconnect();
   cancelAnimationFrame(frame);
   clearTimeout(quiet);
   clearTimeout(pause);
@@ -372,7 +424,7 @@ onBeforeUnmount(() => {
 function again() {
   figures.forget();
   note();
-  drawn.forEach((x) => x.el.remove());
+  drawn.forEach((x) => removePart(x.el));
   drawn = [];
   // At once, or the view would shrink and lose its place.
   redraw();
@@ -407,6 +459,14 @@ defineExpose({ top, lead, goTo, anchor, scroller: root, release: () => (hold = n
       <div ref="below" />
     </div>
   </div>
+  <ModalDialog v-if="expanded !== null" title="Code block" wide @close="expanded = null">
+    <div class="live expanded selectable" :style="{ fontSize: `${size}px` }">
+      <pre tabindex="0"><code>{{ expanded }}</code></pre>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" @click="expanded = null">Close</button>
+    </div>
+  </ModalDialog>
 </template>
 <style scoped>
 .live {
@@ -417,6 +477,12 @@ defineExpose({ top, lead, goTo, anchor, scroller: root, release: () => (hold = n
 }
 .live:focus-visible {
   outline-offset: -3px;
+}
+.expanded {
+  min-height: 0;
+}
+.expanded pre {
+  height: 100%;
 }
 .sheet {
   max-width: var(--reading);

@@ -338,9 +338,8 @@ import SegmentedControl from '@/components/SegmentedControl.vue';
 import SliderField from '@/components/SliderField.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import { call } from '@/lib/bridge';
-import { exportOnce } from '@/lib/candidate';
 import { editorKey, openPdfTool, moved, ranges, type AddTool, type NoteTool } from '@/lib/editor';
-import { bytes, explain, fromPt, plural, stem } from '@/lib/format';
+import { bytes, explain, fromPt, plural } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import { closing, locked, modeSetters, notify, report, settings } from '@/lib/store';
 import { suited, toolById } from '@/lib/tools';
@@ -792,24 +791,20 @@ async function insertFile() {
     report(e);
   }
 }
-async function extract() {
-  const pages = list.value;
-  if (await ed.ready()) await exportOnce(ed.id, [{ op: 'keep-pages', pages }], `${stem(ed.tab.file.name)}-pages.pdf`);
-}
 const toStart = () => act({ op: 'reorder-pages', order: moved(all.value, ed.chosen.value, 0) }),
   toEnd = () => act({ op: 'reorder-pages', order: moved(all.value, ed.chosen.value, all.value) });
 
 const readTools = [
-  ['compress-pdf', 'Compress', 'compress'],
-  ['protect', 'Protect', 'lock'],
-  ['number-pages', 'Number', 'hash'],
-  ['pdf-to-word', 'To Word', 'doc'],
-  ['pdf-details', 'Details', 'info'],
-  ['ocr', 'Recognise', 'scan-text'],
-  ['check', 'Check', 'checklist'],
-  ['sign', 'Sign', 'signature'],
-  ['page-labels', 'Labels', 'page'],
-] as [string, string, IconName][];
+  'compress-pdf',
+  'protect',
+  'number-pages',
+  'pdf-to-word',
+  'pdf-details',
+  'ocr',
+  'check',
+  'sign',
+  'page-labels',
+];
 const suggestions = computed(() => {
   const pdf = info.value;
   if (mode.value !== 'view' || locked.value || closing.value || ed.source.changed) return [];
@@ -817,15 +812,15 @@ const suggestions = computed(() => {
   const reasons = new Map([
     ['fill-form', ['Fill & Sign', plural(pdf.formFields, 'field')]],
     ['ocr', ['Recognise text', 'May be a scan']],
-    ['compress-pdf', ['Compress PDF', bytes(ed.tab.session.bytes)]],
-    ['organise', ['Organise', pageCount]],
+    ['compress-pdf', ['Compress', bytes(ed.tab.session.bytes)]],
+    ['organise', ['Organise pages', pageCount]],
     ['split', ['Split', pageCount]],
     ['merge', ['Merge', pageCount]],
   ]);
   if (pdf.signed)
     return [
-      { id: 'check', label: 'Check signatures', reason: 'Signed PDF' },
-      { id: 'pdf-details', label: 'Details', reason: 'Signed PDF' },
+      { id: 'check', label: 'Check document', reason: 'Signed PDF' },
+      { id: 'pdf-details', label: 'Title and details', reason: 'Signed PDF' },
     ];
   return suited(ed.tab.session)
     .flatMap(({ id }) => {
@@ -847,7 +842,12 @@ function leaveSuggestions(event: FocusEvent) {
 watch([mode, suggestions], () => {
   if (!offered.value.length) focusedOrder.value = null;
 });
-const otherTools = computed(() => readTools.filter(([id]) => !offered.value.some((x) => x.id === id)));
+const otherTools = computed(() =>
+  readTools.flatMap((id) => {
+    const tool = toolById(id);
+    return tool && !offered.value.some((x) => x.id === id) ? [tool] : [];
+  }),
+);
 function useSuggestion(id: string) {
   if (!suggestions.value.some((x) => x.id === id)) return;
   const tool = toolById(id);
@@ -983,7 +983,7 @@ onUnmounted(() => {
       <DocumentPanel />
       <h3>Use this document in</h3>
       <div class="tiles">
-        <button v-for="[id, name, icon] in otherTools" :key="id" type="button" @click="openWith(id)">
+        <button v-for="{ id, name, icon } in otherTools" :key="id" type="button" @click="openWith(id)">
           <AppIcon :name="icon" />{{ name }}
         </button>
       </div>
@@ -992,7 +992,7 @@ onUnmounted(() => {
     <EditPanel v-else-if="mode === 'edit'" @find="openWith('find-replace')" @recognise="openWith('ocr')" />
 
     <template v-else-if="mode === 'add'">
-      <h2>Add content</h2>
+      <h2>Add text or pictures</h2>
       <div class="tiles">
         <button
           v-for="t in adds"
@@ -1128,7 +1128,7 @@ onUnmounted(() => {
     </template>
 
     <template v-else-if="mode === 'form'">
-      <h2 ref="formHeading" tabindex="-1">Fill and sign</h2>
+      <h2 ref="formHeading" tabindex="-1">Fill &amp; Sign</h2>
       <div class="row wrap">
         <button type="button" class="btn" @click="visualMark">Add a visual signature or initials</button>
         <button type="button" class="btn" @click="openWith('sign')">Sign with a certificate</button>
@@ -1138,7 +1138,7 @@ onUnmounted(() => {
         A visual signature adds a mark. Use a certificate to sign the final document. Without trust information, verification can
         show unknown.
       </p>
-      <button type="button" class="link start" @click="openWith('build-form')">Design form</button>
+      <button type="button" class="link start" @click="openWith('build-form')">Create form fields</button>
       <SegmentedControl
         :model-value="ed.formTool.value === 'fill' ? 'fill' : 'build'"
         label="Form task"
@@ -1278,6 +1278,7 @@ onUnmounted(() => {
 
     <template v-else-if="mode === 'redact'">
       <h2>Redact</h2>
+      <button type="button" class="link start" @click="openWith('find-redact')">Find and redact</button>
       <p class="muted">Drag over anything that must be removed, or find it by its text.</p>
       <form class="row" @submit.prevent="findSecret">
         <input v-model="secret" class="input" aria-label="Text to remove" placeholder="Name, number or phrase" /><button
@@ -1322,8 +1323,8 @@ onUnmounted(() => {
       >
       <div class="note warn">
         <AppIcon name="shield" :size="18" /><span
-          >Every page is rebuilt as a picture, so nothing hidden can survive. Text, links, forms and comments are removed. Check
-          all pages before sharing.</span
+          >Only marked pages become pictures. Other pages usually keep their text. Check them for private information before
+          sharing.</span
         >
       </div>
       <button type="button" class="btn primary" :disabled="ed.busy.value || !ed.marks.value.length" @click="redact">
@@ -1332,7 +1333,7 @@ onUnmounted(() => {
     </template>
 
     <template v-else>
-      <h2>Pages</h2>
+      <h2>Organise pages</h2>
       <p class="muted" role="status">
         {{
           some
@@ -1391,10 +1392,11 @@ onUnmounted(() => {
         ><button type="button" class="btn" :disabled="!some || ed.busy.value" @click="toStart">To start</button
         ><button type="button" class="btn" :disabled="!some || ed.busy.value" @click="toEnd">To end</button>
       </div>
-      <button type="button" class="btn" :disabled="!some || ed.busy.value" @click="extract">
-        <AppIcon name="extract" :size="18" />Save selected as new PDF…
+      <button type="button" class="btn" :disabled="!some || ed.busy.value" @click="openWith('extract')">
+        <AppIcon name="extract" :size="18" />Save selected pages as PDF…
       </button>
-      <button type="button" class="btn" :disabled="ed.busy.value" @click="openWith('crop-pdf')">Crop pages…</button>
+      <button type="button" class="btn" :disabled="ed.busy.value" @click="openWith('crop-pdf')">Crop…</button>
+      <button type="button" class="btn" :disabled="ed.busy.value" @click="openWith('page-size')">Paper size…</button>
       <button type="button" class="btn" :disabled="ed.busy.value" @click="openWith('split')">Split…</button>
       <button type="button" class="btn" :disabled="ed.busy.value" @click="openWith('rotate-pdf')">Save a rotated copy…</button>
       <hr class="rule" />

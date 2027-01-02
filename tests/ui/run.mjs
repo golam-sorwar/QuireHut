@@ -30,6 +30,19 @@ import { prepareFixtures, runWorkflows } from './workflows.mjs';
 const shots = process.env.FF_SHOTS;
 const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
+async function pdfButton(page, name, key = false) {
+  const bar = page.locator('.host:visible .strip');
+  await bar.waitFor();
+  const button = bar.getByRole('button', { name: name === 'Pages' ? 'Organise pages' : name, exact: true });
+  const more = bar.getByRole('button', { name: 'Show all tools' });
+  if (!(await button.isVisible()) && await more.isVisible()) await more.press('Enter');
+  if (key) await button.press('Enter');
+  else await button.click();
+  const less = bar.getByRole('button', { name: 'Show fewer tools' });
+  // A mode change can remove the overflow button when the new row fits.
+  await less.evaluateAll(([button]) => button?.click());
+}
+
 const helpers = (app) => {
   const { page } = app;
   const view = () => page.locator('.host:visible');
@@ -1919,7 +1932,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.equal(await history.getAttribute('aria-checked'), 'false');
   },
   async document({ page, answer, shot, out }) {
-    const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
+    const mode = (name) => pdfButton(page, name);
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
@@ -1935,11 +1948,12 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     // Keep the save menu reachable while reviewing private notes in a small window.
     const size = page.viewportSize();
     await page.setViewportSize({ width: 900, height: 600 });
-    await page.getByRole('button', { name: 'Read aloud and reading tools' }).click();
+    await page.locator('.strip .more').waitFor();
+    await pdfButton(page, 'Read aloud and reading tools');
     const reader = page.getByRole('dialog', { name: 'Reading tools' });
     await reader.getByRole('region', { name: 'My places' }).waitFor();
     await page.getByRole('button', { name: 'More save options' }).click();
-    await page.getByRole('menuitem', { name: 'Replace original…' }).click();
+    await page.getByRole('button', { name: 'Replace original…' }).click();
     const replace = page.getByRole('dialog', { name: 'Replace the original file?' });
     await replace.waitFor();
     await page.keyboard.press('Escape');
@@ -1956,7 +1970,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.waitForTimeout(700);
     await shot('pages');
     await answer(join(out, 'edited.pdf'));
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(join(out, 'edited.pdf')), 'the redacted PDF copy', 150);
     const raw = readFileSync(join(out, 'edited.pdf'), 'latin1');
     assert.ok(!raw.includes('01 555 0100') && !/quirehut|sorwar/i.test(raw), 'the copy contains text it must not');
@@ -1964,11 +1978,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   // What is on screen is in the saved file, or the person is asked: nothing is dropped or left in silently.
   async unfinished({ page, answer, shot, out, tool, view }) {
-    const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
+    const mode = (name) => pdfButton(page, name);
     const read = (f) => execFileSync('pdftotext', [f, '-']).toString();
     const save = async (name) => {
       await answer(join(out, name));
-      await page.getByRole('button', { name: 'Save a copy' }).first().click();
+      await page.getByRole('button', { name: 'Save copy' }).first().click();
     };
     const written = async (name) => {
       const f = join(out, name);
@@ -1999,7 +2013,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByLabel('Text to remove').fill('01 555 0100');
     await page.getByRole('button', { name: 'Mark', exact: true }).click();
     await page.getByText('1 area marked').waitFor();
-    await page.getByRole('button', { name: 'Save a copy' }).first().click();
+    await page.getByRole('button', { name: 'Save copy' }).first().click();
     const asked = page.getByRole('dialog', { name: 'Marked content is not removed yet' });
     await asked.waitFor();
     await shot('ask-redaction');
@@ -2021,7 +2035,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
     // Page numbers are plain numbers unless Bates numbers are asked for.
     await page.getByRole('button', { name: 'Close survey.pdf' }).click();
-    await tool('Page numbers');
+    await tool('Add printed page numbers');
     await answer('survey.pdf');
     await view()
       .getByRole('button', { name: /^Choose/ })
@@ -2522,12 +2536,15 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   async edit({ page, answer, shot, out }) {
-    const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
+    const mode = (name) => pdfButton(page, name);
     const radio = (name) => page.getByRole('radio', { name, exact: true }).click();
     const panel = page.locator('.inspector');
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
+    // Keep the same width and zoom on both sides of the comparison.
+    await mode('Inspector');
+    await panel.waitFor();
     // The tiles of the first page as one text, whatever order they were drawn in.
     const pixels = `[...document.querySelector('.pages canvas').parentElement.querySelectorAll('canvas')]
       .map((c) => c.style.cssText + c.toDataURL()).sort().join()`;
@@ -2606,7 +2623,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       return e && e.offsetWidth > e.offsetHeight;
     });
     await answer(join(out, 'edited.pdf'));
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(join(out, 'edited.pdf')), 'the edited PDF copy', 150);
     const said = execFileSync('pdftotext', ['-layout', join(out, 'edited.pdf'), '-']).toString();
     assert.match(
@@ -2620,7 +2637,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
-    await page.locator('.strip').getByRole('tab', { name: 'Edit', exact: true }).click();
+    await pdfButton(page, 'Edit');
     await page.locator('.inspector').getByRole('radio', { name: 'Type', exact: true }).click();
     const wheel = async (sel) => {
       for (let i = 0; i < 20 && !(await page.getByRole('button', { name: sel }).isVisible()); i++) {
@@ -2655,7 +2672,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await typing.waitFor({ state: 'detached' });
     await page.getByRole('button', { name: /^Edit paragraph: .*Visit 50 found/ }).waitFor();
     await answer(join(out, 'onward.pdf'));
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(join(out, 'onward.pdf')), 'the copy is saved');
     const read = (n) =>
       execFileSync('pdftotext', ['-f', n, '-l', n, join(out, 'onward.pdf'), '-'])
@@ -2669,18 +2686,19 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   /** Changes laid over the original, and still there after the application was killed. */
   async recovery({ page, answer, shot, crash }) {
-    const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
+    const mode = (name) => pdfButton(page, name);
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
     const compare = page.getByRole('button', { name: 'Compare with the original' });
+    if (!(await compare.isVisible())) await page.getByRole('button', {name:'Show all tools'}).click();
     assert.ok(await compare.isDisabled(), 'nothing to compare yet');
     await mode('Edit');
     await page.getByRole('button', { name: /^Text: Annual report/ }).click();
     await page.keyboard.press('Delete');
     await page.getByRole('button', { name: /^Text: Annual report/ }).waitFor({ state: 'detached' });
     await mode('Read');
-    await compare.click();
+    await pdfButton(page, 'Compare with the original');
     const divider = page.getByRole('slider', { name: 'Original and edited' }).first();
     await page.locator('.was canvas').first().waitFor();
     await divider.focus();
@@ -2725,7 +2743,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   async rebuild({ page, answer, shot, out }) {
     await answer('scans.pdf');
     await page.keyboard.press('ControlOrMeta+o');
-    await page.locator('.strip').getByRole('tab', { name: 'Edit', exact: true }).click();
+    await pdfButton(page, 'Edit');
     await page.getByRole('button', { name: 'Turn into editable text…' }).click();
     await page.getByRole('button', { name: 'Find text' }).click();
     const parts = page.getByRole('button', { name: /^Scanned text/ });
@@ -2751,7 +2769,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await shot('rebuild-done');
     const to = join(out, 'rebuilt.pdf');
     await answer(to);
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(to), 'the copy is saved');
     const text = execFileSync('pdftotext', ['-l', '1', to, '-']).toString();
     assert.match(text, /Rebuilt/);
@@ -2761,7 +2779,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await answer(join(root, 'crates/pdf/tests/made/columns.pdf'));
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
-    await page.locator('.strip').getByRole('tab', { name: 'Edit', exact: true }).click();
+    await pdfButton(page, 'Edit');
     const text = (start) => page.getByRole('button', { name: new RegExp(`^Text: ${start}`) });
     // Chosen in any order; they are read by column.
     await text('northern').click();
@@ -2780,7 +2798,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await typing.waitFor({ state: 'detached' });
     await text('After a long').waitFor();
     await answer(join(out, 'columns.pdf'));
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(join(out, 'columns.pdf')), 'the copy is saved');
     const words = execFileSync('pdftotext', ['-raw', join(out, 'columns.pdf'), '-'])
       .toString()
@@ -2795,7 +2813,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
-    await page.locator('.strip').getByRole('tab', { name: 'Edit', exact: true }).click();
+    await pdfButton(page, 'Edit');
     const pic = page.getByRole('button', { name: 'Picture 1', exact: true });
     const title = page.getByRole('button', { name: /^Text: / }).first();
     await pic.waitFor();
@@ -2902,7 +2920,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       panel.getByRole('button', { name: `Replace ${n - 1}`, exact: true }).click(),
     ]);
     await answer(join(out, 'objects.pdf'));
-    await page.getByRole('button', { name: 'Save a copy' }).click();
+    await page.getByRole('button', { name: 'Save copy' }).click();
     await until(() => existsSync(join(out, 'objects.pdf')), 'saved');
     const text = execFileSync('pdftotext', [join(out, 'objects.pdf'), '-']).toString();
     assert.equal(text.match(/Moss/g)?.length, n - 1);
@@ -2932,7 +2950,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Add a certificate file…');
     await view().getByText('Yes, through a certificate you trust').waitFor();
     await shot('check');
-    await tool('Split');
+    await tool('Split PDF');
     await choose('survey.pdf');
     await press('Split');
     await view().getByText('Ready to save').waitFor();
@@ -3015,7 +3033,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await choose('survey.pdf');
     await press('Find key sentences');
     assert.match(readFileSync(await saveAs('key.md'), 'utf8'), /\(page \d+\)/);
-    await tool('Page labels');
+    await tool('Change page labels');
     await choose('survey.pdf');
     await press('Set labels');
     await saveAs('labels.pdf');
@@ -3086,14 +3104,14 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   /** Answers leave as a spreadsheet and come back as one finished form per row. */
   async forms({ tool, choose, answer, view, press, saveAs, shot, page, out, home, told }) {
-    await tool('Form data to a file');
+    await tool('Export form answers');
     await choose('form.pdf');
     await press('Save data');
     const csv = readFileSync(await saveAs('form.csv'), 'utf8');
     const heads = csv.replace('\uFEFF', '').split('\r\n')[0].split(',');
     assert.ok(heads.includes('name') && heads.includes('news'), csv);
     writeFileSync(join(home, 'people.csv'), 'name,news\nAna Ñandú,true\n"Bo, Li",false\n');
-    await tool('Fill many copies of a form');
+    await tool('Fill forms from a spreadsheet');
     await choose('form.pdf');
     await answer(join(home, 'people.csv'));
     await press('Choose…');
@@ -3127,7 +3145,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await choose(join(home, 'order.txt'));
     await press('Convert to PDF');
     const order = await saveAs('order.pdf');
-    await tool('Build a form');
+    await tool('Create form fields');
     await choose(order);
     await press('Suggest fields on this page');
     await view()
@@ -3150,7 +3168,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Make the form');
     const made = await saveAs('made.pdf');
     writeFileSync(join(home, 'one.csv'), 'full-name,price,postage\nAna,10.5,2\n');
-    await tool('Fill many copies of a form');
+    await tool('Fill forms from a spreadsheet');
     await choose(made);
     await answer(join(home, 'one.csv'));
     await press('Choose…');
@@ -3263,7 +3281,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await listed('after saving the recipe');
     await page.getByRole('button', { name: 'New batch' }).click();
     await good(4);
-    await tool('Compare documents');
+    await tool('Compare PDFs');
     await choose('survey.pdf', 'survey-revised.pdf');
     await press('Compare');
     await page.getByText('pages changed').waitFor();
@@ -3468,7 +3486,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(await below(), 'below Settings');
     await link.hover();
     await shot('credit-light');
-    await tool('Merge');
+    await tool('Merge PDFs');
     await choose('survey.pdf', 'hills.jpg');
     await press('Merge');
     const made = readFileSync(await saveAs('merged.pdf'), 'latin1');
@@ -3636,7 +3654,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     };
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
-    await page.getByRole('button', { name: 'Save a copy' }).waitFor();
+    await page.getByRole('button', { name: 'Save copy' }).waitFor();
     await ask('extract pages 2-3 then compress below 1 MB');
     const row = page.getByRole('option').first();
     assert.match(await row.innerText(), /Keep pages 2-3, then Compress below 1 MB\s+survey\.pdf/s);
@@ -3814,7 +3832,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('button', { name: 'Close scans.pdf' }).click();
     await tool('Compress PDF');
     await choose('survey.pdf');
-    await view().getByLabel('Compression').selectOption('reconstruct');
+    await view().getByLabel('Compression', { exact: true }).selectOption('reconstruct');
     await view().getByRole('heading', { name: 'What rebuilding removes' }).waitFor();
     await view()
       .getByText(/pages? with text to search and copy/)
@@ -3901,7 +3919,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       join(out, 'notice.md'),
       '# Notice\n\nThe contract ends on 31 March 2027. The rent is 1,250.50 euro.\n\n- Pay by bank transfer\n',
     );
-    await tool('Ask a document');
+    await tool('Find related passages');
     await choose('survey.pdf');
     await view().getByRole('textbox', { name: 'Question' }).fill('How was the survey made?');
     await shot('ask');
@@ -3947,7 +3965,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   /** Uncertain words are shown with their picture, and what was typed is what the PDF says. */
   async review({ page, shot, tool, choose, press, saveAs, view }) {
-    await tool('Check recognised text');
+    await tool('Review recognised text');
     await choose('scans.pdf');
     await press('Read the first page');
     const word = view().getByRole('textbox', { name: 'Text of this word' });
@@ -4001,7 +4019,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   /** Comments with answers and a decision, bookmarks, jumping, and pages carried to another PDF. */
   async reviewing({ page, answer, shot, out, told }) {
     const panel = page.locator('.host:visible .inspector'),
-      mode = (name) => page.locator('.host:visible .strip').getByRole('tab', { name, exact: true }).click();
+      mode = (name) => pdfButton(page, name);
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.pages canvas').first().waitFor();
@@ -4072,7 +4090,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   /** Changed words and numbers, the overlay and a report. */
   async comparing({ page, answer, shot, tool, choose, press, view, out }) {
-    await tool('Compare documents');
+    await tool('Compare PDFs');
     await choose('survey.pdf', 'survey-revised.pdf');
     await press('Compare');
     await view().getByRole('heading', { name: '2 pages changed' }).waitFor({ timeout: 60000 });
@@ -4152,15 +4170,15 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
   /** Splitting shows its files first, a picture goes on every page of several PDFs, and the structure of a document. */
   async assembling({ page, answer, shot, out, tool, choose, press, saveAs, view }) {
-    await tool('Split');
+    await tool('Split PDF');
     await choose('survey.pdf');
     await view().getByRole('heading', { name: '6 files' }).waitFor();
     await view().getByLabel('Split by').selectOption('bookmarks');
     await view().getByRole('heading', { name: '2 files' }).waitFor();
-    await view().getByText('page 3-6').waitFor();
+    await view().getByText('pages 3-6').waitFor();
     await shot('split-plan');
 
-    await tool('Picture watermark for PDF');
+    await tool('Add image watermark');
     await choose('survey.pdf');
     await answer('mark.png');
     await view().getByRole('button', { name: 'Choose…', exact: true }).click();
@@ -4174,6 +4192,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('ControlOrMeta+o');
     await page.locator('.host:visible .pages canvas').first().waitFor();
     const panel = page.locator('.host:visible .inspector');
+    await pdfButton(page, 'Inspector');
     await panel.getByText('Reading structure', { exact: true }).click();
     await panel.getByRole('button', { name: 'Make a structure' }).click();
     await panel.getByText('Valley Survey', { exact: true }).nth(1).waitFor({ timeout: 30000 });
@@ -4201,7 +4220,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     );
     await shot('area');
     await answer(join(out, 'whole.pdf'));
-    await page.getByRole('button', { name: 'Save a copy', exact: true }).click();
+    await page.getByRole('button', { name: 'Save copy', exact: true }).click();
     await until(() => existsSync(join(out, 'whole.pdf')), 'the copy is saved');
     const w = join(out, 'whole.pdf');
     assert.match(execFileSync('pdfinfo', [w]).toString(), /Tagged:\s+yes/);
@@ -4351,7 +4370,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** A Markdown document is opened, read, written, undone and saved, and both sides show the same place. */
-  async write({ page, answer, home, view, shot, told, crash }) {
+  async write({ page, answer, home, view, shot, told, crash, drop }) {
     const file = join(home, 'Größe.md'),
       first = readFileSync(join(root, 'crates/convert/tests/made/mixed.markdown'), 'utf8').replaceAll('\n', '\r\n');
     writeFileSync(
@@ -4482,6 +4501,44 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('button', { name: /^Close Größe/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
     await until(() => readFileSync(file, 'utf8').includes('Ünï 👩‍👩‍👧\r\n'), 'saved with its line ends');
+
+    // A wide text drawing keeps its columns, including spaces and literal markup.
+    await page.setViewportSize({ width: 1024, height: 640 });
+    const sketch = join(home, 'layout.md'),
+      drawing = `┌${'─'.repeat(69)}┐\n│  <title>  ${' '.repeat(58)}│`;
+    const layouts = [
+      '  ┌──────────────┐\n  │ [2]   Rotate │\n  └──────────────┘',
+      'folder\n├── one\n└── two',
+      'Name       Count\nApples     12\nPears       3',
+      'Read\n  ↓\nEdit',
+    ];
+    writeFileSync(sketch, `~~~text\n${drawing}\n~~~\n\n${layouts.join('\n\n')}\n\nFirst line\nsecond line\n`);
+    await drop(sketch);
+    await live.locator('pre').filter({ hasText: 'Rotate' }).waitFor();
+    assert.deepEqual((await live.locator('pre').allTextContents()).slice(1), layouts);
+    assert.equal(await live.locator('p').filter({ hasText: 'First line' }).textContent(), 'First line second line');
+    const expand = live.getByRole('button', { name: 'Expand code block' });
+    await expand.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Code block' });
+    assert.equal((await dialog.locator('pre').textContent()).trimEnd(), drawing);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await mode('Read');
+    await expand.waitFor({ state: 'hidden' });
+    await mode('Source and preview');
+    await expand.waitFor();
+    const plain = join(home, 'columns.md'),
+      words = '  First\r\n\r\n   Second   item\r\n';
+    writeFileSync(plain, words);
+    await drop(plain);
+    await live.getByText('First', { exact: true }).waitFor();
+    await text.selectText();
+    await view().getByRole('button', { name: 'Insert', exact: true }).click();
+    await view().getByRole('option', { name: 'Keep text layout' }).click();
+    await live.locator('pre').filter({ hasText: 'Second' }).waitFor();
+    assert.equal(await text.inputValue(), '```text\n  First\n\n   Second   item\n```\n');
+    await page.keyboard.press('ControlOrMeta+z');
+    await until(async () => (await text.inputValue()) === words.replaceAll('\r\n', '\n'), 'undo restores the original lines');
   },
 
   /** A file that another program changes, renames and deletes, and one that is saved to another folder. */
@@ -5747,18 +5804,30 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     };
     await answer('survey.pdf');
     await page.keyboard.press('ControlOrMeta+o');
-    await page.getByRole('toolbar', { name: 'PDF tools' }).getByRole('tab', { name: 'Edit', exact: true }).click();
-    const pdf = await check('pdf', 1);
-    assert.deepEqual(pdf.flat(), [false, false, true, true, true]);
-    await page.setViewportSize({ width: 1280, height: 800 });
-    const modes = page.getByRole('tablist', { name: 'Mode' });
-    await modes.waitFor();
-    assert.equal(await modes.locator('.bar-word:visible').count(), 6);
+    await pdfButton(page, 'Edit');
+    const pdf = view().getByRole('toolbar', {name:'PDF tools'});
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({width,height});
+      await page.evaluate(() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      const edge = await pdf.boundingBox();
+      assert.ok(edge.height <= 50, 'PDF tools use a single row');
+      for (const name of ['Compress','Merge','Split','Convert']) {
+        const button = pdf.getByRole('button',{name,exact:true});
+        const box = await button.boundingBox();
+        assert.ok(box && box.x >= edge.x && box.x + box.width <= edge.x + edge.width + 1, name+' fits at '+width);
+        assert.equal((await button.innerText()).trim(), name);
+        assert.ok(await button.getAttribute('title'));
+        assert.equal((await button.locator('svg').boundingBox()).width,18);
+      }
+      await shot('bar-pdf-'+width);
+    }
+    await page.setViewportSize({width:1280,height:800});
+    for (const name of ['Edit','Comment','Fill & Sign','Organise pages','Redact','Read']) await pdfButton(page,name,true);
     await answer('hills.jpg');
     await page.keyboard.press('ControlOrMeta+o');
     await page.getByRole('toolbar', { name: 'Image tools' }).waitFor();
     assert.equal((await check('image', 1))[0][0], false);
-    await tool('Compare documents');
+    await tool('Compare PDFs');
     await choose('survey.pdf', 'survey-revised.pdf');
     await press('Compare');
     await view().getByRole('radio', { name: 'Side by side' }).waitFor();
@@ -5912,10 +5981,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('toolbar', { name: 'PDF tools' }).waitFor();
     await page.getByText('Opening survey.pdf…').waitFor({ state: 'detached' });
     await page.unroute('**/call');
-    const mode = async (name) => {
-      await view().locator('.mode-picker .mode-trigger').press('Enter');
-      await view().getByRole('menuitemradio', { name, exact: true }).press('Enter');
-    };
+    const mode = (name) => pdfButton(page,name,true);
     await mode('Edit');
     const bar = await page.getByRole('toolbar', { name: 'PDF tools' }).boundingBox();
     assert.ok(bar.height <= 50, `the PDF tools take ${bar.height}px, a second row`);
@@ -5947,8 +6013,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       'Compress image',
       'Scan from a device',
       'Copy files safely',
-      'Build a form',
-      'Compare documents',
+      'Create form fields',
+      'Compare PDFs',
       'Prepare for upload',
       'Clean before sharing',
     ])
@@ -6291,7 +6357,7 @@ for (const file of readdirSync(new URL('./flows/', import.meta.url)).sort()) {
 }
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
-  images picture-studio upload wall history damaged-notes document unfinished capture edit onward recovery rebuild columns
+  images picture-studio upload wall history damaged-notes document pdf-studio unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write studio-retry outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox

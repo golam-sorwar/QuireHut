@@ -161,9 +161,12 @@ describe('search in ordinary words', () => {
     const w = mount(HomeView);
     await flushPromises();
     await w.get('input[type="search"]').setValue('remove pages 2-3');
-    await w.get('input[type="search"]').trigger('keydown.enter');
+    await w.get('input[type="search"]').trigger('keydown', { key: 'Enter' });
     await flushPromises();
-    expect(store.active.value).toMatchObject({ kind: 'tool', files: [{ name: 'report.pdf' }] });
+    expect(store.active.value).toMatchObject({
+      kind: 'document',
+      task: { tool: 'remove-pages', files: [{ name: 'report.pdf', handle: 's' }], values: { pages: '2-3' } },
+    });
     expect(bridge.calls.some(([name]) => name === 'pickFiles')).toBe(false);
   });
 });
@@ -402,7 +405,7 @@ describe('reviewing the current input', () => {
     store.activeId.value = 'b';
     expect(store.offeredFiles()).toEqual([]);
     store.openTool('compress-pdf');
-    expect(store.active.value).toMatchObject({ kind: 'tool', files: [{ handle: 'second' }] });
+    expect(store.active.value).toMatchObject({ kind: 'document', task: { tool: 'compress-pdf', files: [{ handle: 'second' }] } });
   });
   it('rejects new pending edits, changed versions and closed sources even after repeated tries', () => {
     offerDocument();
@@ -412,8 +415,8 @@ describe('reviewing the current input', () => {
     try {
       store.openTool('sign', store.offeredFiles(), {}, true);
       const tab = store.active.value;
-      if (tab.kind !== 'tool') throw Error('Expected the signing form');
-      const f = tab.files[0]!;
+      if (tab.kind !== 'document' || tab.task?.tool !== 'sign') throw Error('Expected the signing form');
+      const f = tab.task.files[0]!;
       expect(store.sourceProblem(f)).toBe('');
       marks = {};
       expect(store.sourceProblem(f)).toMatch(/pending edits/);

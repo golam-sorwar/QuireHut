@@ -3,6 +3,7 @@ import { useId } from 'vue';
 import type { WorkAction } from './action';
 const scenes = {
   sheet: ['Spreadsheet Studio', "See what's in your sheet", 'Find patterns, compare lists and make the numbers add up.'],
+  pdf: ['PDF Studio', 'Work on a PDF', 'Read, edit and organise a document. Keep the original.'],
   document: ['Document Studio', 'Read or write anything', 'Read a file, work on a copy or start with a blank page.'],
   notes: ['Notes & Reminders', "What's on your mind?", 'Keep your notes, tasks and reminders together in a folder you choose.'],
   api: ['API Studio', "Test it before it's built", 'Try requests, create sample data and run a server on this computer.'],
@@ -84,7 +85,7 @@ const fill = (part: string) => 'url(#' + id + part + ')';
             <rect x="150" y="35" width="52" height="223" rx="10" :fill="fill('gold')" />
           </g>
         </g>
-        <g v-else-if="kind === 'document'" transform="rotate(-10 260 250)">
+        <g v-else-if="kind === 'document' || kind === 'pdf'" transform="rotate(-10 260 250)">
           <rect x="136" y="81" width="276" height="355" rx="22" fill="#81acf9" transform="rotate(19 274 258)" />
           <rect x="130" y="72" width="276" height="355" rx="22" fill="#c3d9fc" transform="rotate(10 268 250)" />
           <path d="M144 58H325L397 130V393Q397 415 375 415H144Q122 415 122 393V80Q122 58 144 58" :fill="fill('page')" />
@@ -170,6 +171,7 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   --scene-shade: #0c6645;
   --scene-night: #06281d;
 }
+.studio-scene-pdf,
 .studio-scene-document {
   --scene-lit: #4b82f5;
   --scene-shade: #2350bd;

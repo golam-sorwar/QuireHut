@@ -470,11 +470,40 @@ describe('opening a tool on a document that is already open', () => {
   it('gives the form the edited session, and the same handle when the file is chosen again', () => {
     live();
     store.openTool('rotate-pdf');
-    const opened = store.tabs.find((t) => t.kind === 'tool' && t.tool === 'rotate-pdf');
-    expect(opened?.kind === 'tool' ? opened.files[0] : null).toMatchObject({ handle: 'live', bytes: 24, revision: '' });
+    const doc = store.documents.value[0]!;
+    expect(doc.task).toMatchObject({ tool: 'rotate-pdf', files: [{ handle: 'live', bytes: 24, revision: '' }] });
     store.openTool('crop-pdf', [file as unknown as OpenedFile]);
-    const crop = store.tabs.find((t) => t.kind === 'tool' && t.tool === 'crop-pdf');
-    expect(crop?.kind === 'tool' ? crop.files[0]?.handle : '').toBe('live');
+    expect(doc.task).toMatchObject({ tool: 'crop-pdf', files: [{ handle: 'live' }] });
+    expect(store.active.value).toBe(doc);
+  });
+  it('keeps explicit search pages and the active draft while switching PDF tasks', () => {
+    live();
+    const doc = store.documents.value[0]!;
+    store.handovers.set(doc.id, { unfinished: () => false, ready: async () => true, scope: () => ({ page: 4, chosen: [4, 0] }) });
+    try {
+      store.openTool('split');
+      expect(doc.task).toMatchObject({ tool: 'split', values: { by: 'ranges', ranges: '1; 5' } });
+      store.openSearched('save just page 2', 'extract');
+      expect(doc.task).toMatchObject({ tool: 'extract', values: { pages: '2' }, files: [{ handle: 'live' }] });
+      store.openSearched('compress PDF under 500 KB', 'compress-pdf');
+      expect(doc.task).toMatchObject({ tool: 'compress-pdf', values: { preset: 'target', limit: 499999 } });
+      expect(doc.task?.values.pages).toBeUndefined();
+      expect(store.active.value).toBe(doc);
+    } finally {
+      store.handovers.delete(doc.id);
+    }
+  });
+  it('keeps an active PDF job when the person declines to leave the task', () => {
+    live();
+    const doc = store.documents.value[0]!;
+    store.openTool('merge');
+    const task = doc.task!;
+    task.guard = vi.fn();
+    task.busy = () => true;
+    store.openTool('split');
+    expect(task.guard).toHaveBeenCalledOnce();
+    expect(doc.task).toBe(task);
+    expect(store.isRunning(doc)).toBe(true);
   });
   it('does not open another tool while a close question is waiting', () => {
     live();

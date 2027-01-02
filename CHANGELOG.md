@@ -3,13 +3,18 @@
 ## Unreleased
 
 - Photos now have **Auto**, new light sliders, ready-made **Looks**, one-colour changes and **Parts** for editing part of a picture. Hold **Compare** or press `\` to peek at the original.
-- The PDF bar has one **Note** button, and **Save a copy** stays in sight. Redaction now keeps unmarked pages as text while isolating them from redacted pages, and warns if the same words appear visibly elsewhere or if comments on kept pages were left out.
+- Redaction now usually keeps unmarked pages as text while isolating them from redacted pages, and warns if the same words appear visibly elsewhere or if comments on kept pages were left out.
 - Opening several files of one kind offers a short suggestion for what to do next.
 - Contact sheets support custom layouts, spacing, rounding and background colour.
 - Subtitles can be edited and styled before burning them into a video, and burned captions keep their full-height size, top placement and measured box width.
 - Editing one column of a multi-column PDF no longer shifts the neighbouring column when a paragraph grows.
 - Camera RAW files fall back to the camera's embedded JPEG preview when the system decoder is not available (not yet tried on real macOS or Windows computers).
 - On the video conversion page, choices appear in a clear two-column grid, keep your chosen range when switching presets, move focus to the start slider on **Cut**, and keep the track summary visible.
+
+## 1.8.0 · PDF Studio
+
+- Open a PDF in **PDF Studio** or start with **Compress**, **Merge**, **Split** or **Convert**. Use the same shortcuts above an open document to work on the draft. Check the result before saving a copy.
+- Search for the tool names you already know. **Extract pages** is now **Save selected pages as PDF**. Choose **Split → One PDF** to keep pages together or **Separate files** for several copies. For pictures, use **Convert image**.
 - Markdown Studio recognises text drawings, folder trees and aligned columns in the preview. Choose **Expand** above a wide block, or select lines in the source and choose **Insert → Keep text layout** to preserve their spacing in the file.
 - Setup has a new look. On Windows, and in the setup window for Linux, the logo comes together at the start, and your files move in on the last page. It rests after two seconds and stays still if your system is set to show less motion. On a Mac, the window for dragging is a still picture, now sharp on Retina displays, and the same scene welcomes you once when you first open QuireHut.
 - The setup window for Linux shows how far the copy is.

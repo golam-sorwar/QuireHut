@@ -14,7 +14,7 @@ const group = (text, pages) => ({
 const everydayPages = [
   group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features', 'tools'], ['What’s new', 'whats-new']]),
   group('Module guides', [
-    ['PDFs & forms', 'guides/pdfs'],
+    ['PDF Studio', 'guides/pdfs'],
     ['Spreadsheet Studio', 'guides/spreadsheets'],
     ['Document Studio', 'guides/documents'],
     ['Notes & Reminders', 'guides/notes'],
@@ -64,7 +64,7 @@ export default defineConfig({
     config(md) {
       md.options.html = false
       // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
-      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />', '<ReleaseSummary />'])
+      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PageCards />', '<PlatformMatrix />', '<ReleaseSummary />'])
       const isAllowedBlock = raw => allowedBlocks.has(raw) || /^<AvailabilityNotice(?:\s+[^<>]*)?\s*\/>$/.test(raw)
       md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
         const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
@@ -108,7 +108,7 @@ export default defineConfig({
         if (dimCache.has(src)) return dimCache.get(src)
         let dims = [2560, 1600]
         try {
-          const clean = src.replace(/^\.?\//, '')
+          const clean = src.slice(src.indexOf('screenshots/'))
           const buf = readFileSync(resolve(docsDir, clean))
           if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
             dims = [buf.readUInt32BE(16), buf.readUInt32BE(20)]

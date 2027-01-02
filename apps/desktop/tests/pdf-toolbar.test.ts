@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, nextTick, reactive, ref } from 'vue';
@@ -24,7 +21,8 @@ vi.mock('@/lib/bridge', async (real) => ({
 
 import PdfEditor from '@/views/PdfEditor.vue';
 
-const MODES = ['Read', 'Edit', 'Comment', 'Fill & Sign', 'Redact', 'Pages'] as const;
+const MODES = ['Edit', 'Comment', 'Fill & Sign', 'Organise pages', 'Redact', 'Read'] as const;
+const QUICK = ['Compress', 'Merge', 'Split', 'Convert'];
 
 function mountEditor(initialMode = 'view') {
   const info = {
@@ -79,6 +77,7 @@ function mountEditor(initialMode = 'view') {
 
 beforeEach(() => {
   tabs.splice(1);
+  localStorage.clear();
 });
 
 describe('PDF editor toolbar (ED-2)', () => {
@@ -175,88 +174,25 @@ describe('PDF editor toolbar (ED-2)', () => {
     }
   });
 
-  it('shows visible words beside every main mode button at a 1280 px window', async () => {
+  it('keeps the four shortcuts ahead of the labelled modes and moves between them by keyboard', async () => {
     const { w, tab, close } = mountEditor();
     try {
-      const strip = w.get('.strip[role="toolbar"]');
-      expect(strip.classes()).toContain('fit-900');
-      expect(strip.classes()).not.toContain('fit-1280');
-
-      const modeTabs = w.findAll('.strip .mode-tabs[role="tablist"] [role="tab"]');
-      expect(modeTabs).toHaveLength(MODES.length);
-      expect(modeTabs.map((b) => b.get('.bar-word').text())).toEqual([...MODES]);
-      expect(modeTabs.map((b) => b.attributes('aria-label'))).toEqual([...MODES]);
-      expect(modeTabs[0]!.attributes('aria-selected')).toBe('true');
-
-      // Keyboard navigation and selection on the tablist stay intact.
-      await modeTabs[0]!.trigger('keydown', { key: 'ArrowRight' });
-      expect(document.activeElement).toBe(modeTabs[1]!.element);
-      await modeTabs[1]!.trigger('click');
+      const strip = w.get('.strip[role="toolbar"][aria-label="PDF tools"]');
+      const buttons = strip.findAll('.tool');
+      expect(buttons.slice(0, 3).map((b) => b.attributes('aria-label'))).toEqual(['Show pages and bookmarks', 'Undo', 'Redo']);
+      const labelled = buttons.slice(3, 3 + QUICK.length + MODES.length);
+      expect(labelled.map((b) => b.text())).toEqual([...QUICK, ...MODES]);
+      expect(labelled.map((b) => b.attributes('aria-label'))).toEqual([...QUICK, ...MODES]);
+      expect(labelled.every((b) => b.get('svg').attributes('width') === '18')).toBe(true);
+      const edit = strip.get('[aria-label="Edit"]');
+      expect(strip.get('[aria-label="Read"]').attributes('aria-pressed')).toBe('true');
+      await strip.get('[aria-label="Convert"]').trigger('keydown', { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(edit.element);
+      await edit.trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('edit');
-      expect(modeTabs[1]!.attributes('aria-selected')).toBe('true');
-
-      // The stylesheet does not gate mode words on a 1280 px container (which hides words at a 1280 px window beside the 208 px sidebar).
-      const here = dirname(fileURLToPath(import.meta.url));
-      const editorSource = readFileSync(resolve(here, '../src/views/PdfEditor.vue'), 'utf8');
-      expect(editorSource).not.toContain('fit-1280');
-      expect(editorSource).toContain('@container fit-900 (min-width: 900px)');
-      expect(editorSource).toContain('@container fit-900 not (min-width: 1020px)');
-    } finally {
-      close();
-    }
-  });
-
-  it('merges note actions into one Note menu', async () => {
-    const { w, close } = mountEditor();
-    try {
-      const note = w.get('button[aria-label="Note"]');
-      expect(w.findAll('button[aria-label="Add note"]')).toHaveLength(0);
-      expect(w.findAll('button[aria-label="Add to note"]')).toHaveLength(0);
-
-      await note.trigger('click');
-      const items = w.findAll('[role="menuitem"]');
-      expect(items.map((b) => b.text().trim())).toEqual(['Private note on this page', 'Link in Notes & Reminders']);
-
-      // Private note action opens the private notes panel.
-      await items[0]!.trigger('click');
-      await flushPromises();
-      expect(w.findAll('.private-notes').length).toBeGreaterThan(0);
-    } finally {
-      close();
-    }
-  });
-
-  it('runs the link-in-notes action from the Note menu', async () => {
-    const { w, close } = mountEditor();
-    try {
-      await w.get('button[aria-label="Note"]').trigger('click');
-      const link = w.findAll('[role="menuitem"]').find((b) => b.text().includes('Link in Notes & Reminders'));
-      expect(link).toBeTruthy();
-      await link!.trigger('click');
-      await flushPromises();
-      // The AddToNote dialog opens (title "Add to note").
-      expect(document.body.textContent).toContain('Add to note');
-    } finally {
-      close();
-    }
-  });
-
-  it('keeps Save a copy at the right end of one toolbar row', async () => {
-    const { w, close } = mountEditor();
-    try {
-      const strip = w.get('.strip[role="toolbar"]');
-      expect(strip.classes()).toContain('fit-900');
-      // Save is the last main action group.
-      const save = strip.findAll('.save');
-      expect(save.length).toBe(1);
-      // The toolbar has no second row by structure (nowrap + rank groups).
-      const groups = strip.findAll('.tool-group[data-rank]');
-      expect(groups.length).toBeGreaterThan(0);
-      // Save button is present with its name.
-      expect(strip.findAll('button[aria-label="Save a copy"]').length).toBe(1);
-      // The Note menu button lives in the collapsible area.
-      expect(strip.findAll('.mid-tools button[aria-label="Note"]').length).toBe(1);
+      expect(edit.attributes('aria-pressed')).toBe('true');
+      expect(strip.get('[aria-label="Add"]').text()).toBe('Add');
     } finally {
       close();
     }
@@ -280,106 +216,94 @@ describe('PDF editor toolbar (ED-2)', () => {
     }
   });
 
-  it('places rare document actions including Protect PDF cleanly under More', async () => {
-    const { w, close } = mountEditor();
+  it('opens the current draft from each menu and keeps password changes separate from removing a password', async () => {
+    const { w, tab, close } = mountEditor();
     try {
-      // Protect is no longer duplicated as a standalone top-bar button.
-      expect(w.find('.strip button.protect').exists()).toBe(false);
-
-      const moreTrigger = w.get('.strip button[aria-label="More"]');
-      await moreTrigger.trigger('click');
+      expect(w.find('.strip [aria-label="Add a PDF password"]').exists()).toBe(false);
+      const contents = {
+        File: ['Title and details', 'Print', 'Repair PDF'],
+        Edit: ['Undo', 'Redo', 'Edit text or pictures', 'Add text or pictures', 'Watermark'],
+        Pages: ['Merge', 'Split', 'Organise pages', 'Page numbering'],
+        Forms: ['Fill & Sign', 'Create form fields', 'Sign with a certificate'],
+        'Scan & read': ['Read and search', 'Find in document', 'Recognise text'],
+        'Review & protect': ['Check document', 'Password', 'Clean before sharing'],
+        Export: ['Compress', 'Convert'],
+      };
+      expect(w.findAll('[data-title]').map((b) => b.text())).toEqual(Object.keys(contents));
+      for (const [title, names] of Object.entries(contents)) {
+        await w.get(`[data-title="${title}"]`).trigger('click');
+        await flushPromises();
+        const actions = w.findAll('.functions button');
+        expect(actions.map((b) => b.attributes('aria-label'))).toEqual(expect.arrayContaining(names));
+        expect(actions.every((b) => b.find('svg').exists())).toBe(true);
+        expect(w.findAll('.functions')).toHaveLength(1);
+      }
+      await w.get('[data-title="Review & protect"]').trigger('click');
+      await w.get('.functions [aria-label="Password"]').trigger('click');
+      const choices = w.findAll('.functions .menu-list .menu-list button');
+      expect(choices.map((b) => b.text())).toEqual(['Add', 'Remove']);
+      await choices[0]!.trigger('click');
       await flushPromises();
-
-      const items = w.findAll('.more [role="menu"] [role="menuitem"]');
-      const labels = items.map((item) => item.text().trim());
-      expect(labels).toContain('Compress PDF');
-      expect(labels).toContain('Protect PDF');
-      expect(labels).toContain('Recognise text');
-      expect(labels).toContain('Inspect');
-      expect(labels).toContain('Sign with a certificate');
-      expect(labels).toContain('Check signatures');
-      expect(labels).toContain('Remove hidden data');
-      expect(labels).toContain('Design form');
-
-      // Clicking Protect PDF closes the menu and opens the Protect tool.
-      const protectItem = items.find((item) => item.text().trim() === 'Protect PDF')!;
-      await protectItem.trigger('click');
-      await flushPromises();
-      expect(w.find('.more [role="menu"]').exists()).toBe(false);
-      expect(tabs.some((t) => t.kind === 'tool' && t.tool === 'protect')).toBe(true);
+      expect(w.find('.functions').exists()).toBe(false);
+      expect(tab.task?.tool).toBe('protect');
+      expect(tab.task?.files[0]?.handle).toBe(tab.session.session);
+      expect(tabs).toHaveLength(2);
     } finally {
       close();
     }
   });
 
-  it('exposes every mode with visible words in the compact mode menu for narrow windows', async () => {
+  it('folds the secondary modes in a narrow row and returns focus to the open menu title on Escape', async () => {
+    const room = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(760);
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
     const { w, tab, close } = mountEditor();
     try {
-      const trigger = w.get('.strip .mode-picker button.mode-trigger');
-      expect(trigger.attributes('aria-label')).toBe('Mode: Read');
-      expect(trigger.attributes('aria-haspopup')).toBe('menu');
-      expect(trigger.attributes('aria-expanded')).toBe('false');
-      // Uses .mode-word (not .bar-word) so the active mode word remains visible even below 900 px container width.
-      const word = trigger.get('.mode-word');
-      expect(word.text()).toBe('Read');
-      expect(word.classes()).not.toContain('bar-word');
-
-      // Opens with ArrowDown and focuses the checked mode.
+      await nextTick();
+      const strip = w.get('.strip');
+      const more = strip.get('[aria-label="Show all tools"]');
+      expect(more.attributes('aria-expanded')).toBe('false');
+      for (const name of QUICK) expect(strip.get(`[aria-label="${name}"]`).isVisible()).toBe(true);
+      expect(strip.get('[aria-label="Redact"]').isVisible()).toBe(false);
+      await more.trigger('click');
+      expect(more.attributes('aria-expanded')).toBe('true');
+      for (const name of MODES) {
+        const mode = strip.get(`[aria-label="${name}"]`);
+        expect(mode.isVisible()).toBe(true);
+        expect(mode.text()).toBe(name);
+      }
+      const trigger = w.get('[data-title="Forms"]');
       await trigger.trigger('keydown', { key: 'ArrowDown' });
       await flushPromises();
       expect(trigger.attributes('aria-expanded')).toBe('true');
-
-      const items = w.findAll('.mode-picker [role="menu"] [role="menuitemradio"]');
-      expect(items).toHaveLength(MODES.length);
-      expect(items.map((item) => item.text().trim())).toEqual([...MODES]);
-      expect(items[0]!.attributes('aria-checked')).toBe('true');
+      const items = w.findAll('.functions button');
       expect(document.activeElement).toBe(items[0]!.element);
-
-      // Keyboard navigation through the menu and Escape back to trigger.
       await items[0]!.trigger('keydown', { key: 'ArrowDown' });
       expect(document.activeElement).toBe(items[1]!.element);
       await items[1]!.trigger('keydown', { key: 'End' });
-      expect(document.activeElement).toBe(items[5]!.element);
-      await items[5]!.trigger('keydown', { key: 'Escape' });
-      await flushPromises();
-      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
+      expect(document.activeElement).toBe(items.at(-1)!.element);
+      await items.at(-1)!.trigger('keydown', { key: 'Escape' });
+      expect(w.find('.functions').exists()).toBe(false);
       expect(document.activeElement).toBe(trigger.element);
-
-      // Clicking a mode switches modes and updates the compact trigger label.
       await trigger.trigger('click');
-      await flushPromises();
-      const fillItem = w
-        .findAll('.mode-picker [role="menu"] [role="menuitemradio"]')
-        .find((item) => item.text().trim() === 'Fill & Sign')!;
-      await fillItem.trigger('click');
+      await w.get('.functions [aria-label="Fill & Sign"]').trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('form');
-      expect(trigger.attributes('aria-label')).toBe('Mode: Fill & Sign');
-      expect(trigger.get('.mode-word').text()).toBe('Fill & Sign');
-      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
-
-      // Switching to Redact applies the redact visual cue on the compact trigger too.
-      await trigger.trigger('click');
-      await flushPromises();
-      const redactItem = w
-        .findAll('.mode-picker [role="menu"] [role="menuitemradio"]')
-        .find((item) => item.text().trim() === 'Redact')!;
-      await redactItem.trigger('click');
+      expect(strip.get('[aria-label="Fill & Sign"]').attributes('aria-pressed')).toBe('true');
+      expect(w.find('.functions').exists()).toBe(false);
+      await strip.get('[aria-label="Redact"]').trigger('click');
       await flushPromises();
       expect(tab.mode).toBe('redact');
-      expect(trigger.classes()).toContain('redact');
-      expect(trigger.get('.mode-word').text()).toBe('Redact');
-
-      // Opening More closes the compact mode menu so dropdowns never overlap.
+      const redact = strip.get('[aria-label="Redact"]');
+      expect(redact.attributes('aria-pressed')).toBe('true');
+      expect(redact.classes()).toContain('redact');
       await trigger.trigger('click');
-      await flushPromises();
-      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(true);
-      await w.get('.strip button[aria-label="More"]').trigger('click');
-      await flushPromises();
-      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
-      expect(w.find('.more [role="menu"]').exists()).toBe(true);
+      await w.get('[data-title="Export"]').trigger('click');
+      expect(trigger.attributes('aria-expanded')).toBe('false');
+      expect(w.get('.functions').attributes('aria-label')).toBe('Export');
     } finally {
       close();
+      room.mockRestore();
+      width.mockRestore();
     }
   });
 });

@@ -348,7 +348,7 @@ onUnmounted(() => {
   <div v-if="!session" class="pick split">
     <div class="work">
       <header>
-        <h1>Check recognised text</h1>
+        <h1>Review recognised text</h1>
         <p class="muted">Correct uncertain words before they become part of the PDF</p>
       </header>
       <FileList v-model="files" :kinds="['pdf']" />

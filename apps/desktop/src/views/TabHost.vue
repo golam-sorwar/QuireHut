@@ -3,8 +3,10 @@
 import { computed, defineAsyncComponent, provide, useTemplateRef } from 'vue';
 import { modals, tabVisible } from '@/lib/shortcuts';
 import { commandTool, understand } from '@/lib/commands';
-import { activeId, capabilities, reviewedTables, settings, type Tab } from '@/lib/store';
+import { changePdfTask, activeId, capabilities, reviewedTables, settings, type Tab } from '@/lib/store';
 import { toolById } from '@/lib/tools';
+const PdfStudio = defineAsyncComponent(() => import('./PdfStudio.vue'));
+const PdfConvert = defineAsyncComponent(() => import('./PdfConvert.vue'));
 const BatchView = defineAsyncComponent(() => import('./BatchView.vue')),
   PrepareView = defineAsyncComponent(() => import('./PrepareView.vue')),
   CheckDocs = defineAsyncComponent(() => import('./CheckDocs.vue')),
@@ -56,6 +58,10 @@ function devTool(
     ? (id as 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api')
     : undefined;
 }
+const panel = computed(() => {
+  const t = props.tab.kind === 'document' && props.tab.task && toolById(props.tab.task.tool);
+  return t && t.view === 'form' ? t : undefined;
+});
 const form = computed(() => {
   if (command) return commandTool(command);
   const t = props.tab.kind === 'tool' ? toolById(props.tab.tool) : undefined;
@@ -79,27 +85,48 @@ const form = computed(() => {
     </button>
     <BatchView v-if="tab.kind === 'batch'" />
     <template v-else-if="tab.kind === 'document'"
-      ><PdfEditor v-if="tab.session.info.type === 'pdf'" :tab="tab" /><ImageStudio v-else :tab="tab"
+      ><PdfEditor v-if="tab.session.info.type === 'pdf'" :tab="tab" :task="!!tab.task" @close-task="changePdfTask(tab.id)">
+        <template #task>
+          <template v-if="tab.task">
+            <ToolView
+              v-if="panel"
+              :key="tab.task.serial"
+              :id="tab.id"
+              :tool="panel"
+              :files="tab.task.files"
+              :values="tab.task.values"
+              :dock="tab.task"
+            />
+            <PdfConvert v-else :key="tab.task.serial" :files="tab.task.files" dock />
+          </template>
+        </template> </PdfEditor
+      ><ImageStudio v-else :tab="tab"
     /></template>
     <template v-else-if="tab.kind === 'tool'"
-      ><CompressView v-if="tab.tool === 'compress-image'" :files="tab.files" /><CompareDocs
+      ><PdfStudio v-if="tab.tool === 'pdf-studio'" />
+      <PdfConvert
+        v-else-if="tab.tool === 'convert-pdf' || tab.tool === 'create-pdf'"
+        :files="tab.files"
+        :create="tab.tool === 'create-pdf'" />
+      <CompressView v-else-if="tab.tool === 'compress-image'" :files="tab.files" /><CompareDocs
         v-else-if="tab.tool === 'compare'"
         :files="tab.files" /><PrepareView
         v-else-if="tab.tool === 'prepare-upload'"
         :id="tab.id"
         :files="tab.files"
-        :preset="String(tab.values?.preset ?? '')" /><CheckDocs v-else-if="tab.tool === 'check'" :files="tab.files" /><CleanView
-        v-else-if="tab.tool === 'sanitise'"
+        :preset="String(tab.values?.preset ?? '')" /><CheckDocs
+        v-else-if="tab.tool === 'check'"
+        :section="String(tab.values?.section ?? '')"
+        :files="tab.files" /><CleanView v-else-if="tab.tool === 'sanitise'" :id="tab.id" :files="tab.files" /><RedactMany
+        v-else-if="tab.tool === 'find-redact'"
         :id="tab.id"
-        :files="tab.files" /><RedactMany v-else-if="tab.tool === 'find-redact'" :id="tab.id" :files="tab.files" /><FormBuilder
-        v-else-if="tab.tool === 'build-form'"
+        :files="tab.files" /><FormBuilder v-else-if="tab.tool === 'build-form'" :id="tab.id" :files="tab.files" /><DataMerge
+        v-else-if="tab.tool === 'fill-copies'"
         :id="tab.id"
-        :files="tab.files" /><DataMerge v-else-if="tab.tool === 'fill-copies'" :id="tab.id" :files="tab.files" /><ReviewText
-        v-else-if="tab.tool === 'review-ocr'"
+        :files="tab.files" /><ReviewText v-else-if="tab.tool === 'review-ocr'" :id="tab.id" :files="tab.files" /><TablesView
+        v-else-if="tab.tool === 'tables'"
         :id="tab.id"
-        :files="tab.files" /><TablesView v-else-if="tab.tool === 'tables'" :id="tab.id" :files="tab.files" /><ScanView
-        v-else-if="tab.tool === 'scan'"
-        :id="tab.id" /><MarkdownStudio
+        :files="tab.files" /><ScanView v-else-if="tab.tool === 'scan'" :id="tab.id" /><MarkdownStudio
         v-else-if="tab.tool === 'markdown-studio'"
         :id="tab.id"
         :files="tab.files" /><DocumentStudio

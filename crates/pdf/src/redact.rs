@@ -39,8 +39,9 @@ pub fn marks(source: &[u8], single: &[RedactMark], repeat: &[RepeatMark], whole:
     Ok(out)
 }
 
-/// Keys never followed or copied when importing kept pages for redaction.
-const SKIP_KEYS: &[&[u8]] = &[
+/// Omit the old page tree and article beads (/B) before following references.
+/// Apply this list only to the page. A font or other resource can have any of these names.
+const SKIP_PAGE_KEYS: &[&[u8]] = &[
     b"Parent",
     b"StructParent",
     b"StructParents",
@@ -384,27 +385,18 @@ fn collect_used(doc: &Doc, id: ObjectId, out: &mut HashSet<ObjectId>, skip_ids: 
     }
     let Some(obj) = doc.d.objects.get(&id) else { return };
     let mut refs = vec![];
-    collect_refs(obj, &mut refs);
+    match obj {
+        Object::Dictionary(page) if depth == 0 => {
+            for (key, value) in page.iter() {
+                if !SKIP_PAGE_KEYS.contains(&key.as_slice()) {
+                    collect_all_refs(value, &mut refs);
+                }
+            }
+        }
+        _ => collect_all_refs(obj, &mut refs),
+    }
     for r in refs {
         collect_used(doc, r, out, skip_ids, depth + 1);
-    }
-}
-
-fn collect_refs(obj: &Object, out: &mut Vec<ObjectId>) {
-    match obj {
-        Object::Reference(r) => out.push(*r),
-        Object::Array(a) => a.iter().for_each(|o| collect_refs(o, out)),
-        Object::Dictionary(d) => d.iter().for_each(|(k, o)| {
-            if !SKIP_KEYS.contains(&k.as_slice()) {
-                collect_refs(o, out);
-            }
-        }),
-        Object::Stream(s) => s.dict.iter().for_each(|(k, o)| {
-            if !SKIP_KEYS.contains(&k.as_slice()) {
-                collect_refs(o, out);
-            }
-        }),
-        _ => {}
     }
 }
 
@@ -561,7 +553,7 @@ fn inline_bs(src: &Doc, obj: &Object) -> Option<Object> {
 
 fn normalize_link(
     src: &Doc,
-    dict: Dictionary,
+    dict: &Dictionary,
     names: &HashMap<Vec<u8>, Object>,
     page_map: &HashMap<ObjectId, ObjectId>,
     src_page_ids: &[ObjectId],
@@ -670,11 +662,6 @@ fn import_page(
         page_map: &'a HashMap<ObjectId, ObjectId>,
         old_tree_ids: &'a HashSet<ObjectId>,
     }
-    fn strip_keys(d: &mut Dictionary) {
-        for k in SKIP_KEYS {
-            d.remove(k);
-        }
-    }
     fn copy_obj(
         target: &mut Doc,
         ctx: &Ctx<'_>,
@@ -731,13 +718,11 @@ fn import_page(
                 }
             }
             Object::Dictionary(d) => {
-                strip_keys(d);
                 for (_, o) in d.iter_mut() {
                     remap_refs(o, target, ctx, map, depth + 1)?;
                 }
             }
             Object::Stream(s) => {
-                strip_keys(&mut s.dict);
                 for (_, o) in s.dict.iter_mut() {
                     remap_refs(o, target, ctx, map, depth + 1)?;
                 }
@@ -756,7 +741,9 @@ fn import_page(
         old_tree_ids,
     };
     let mut page_dict = src.dict(page)?.clone();
-    strip_keys(&mut page_dict);
+    for key in SKIP_PAGE_KEYS {
+        page_dict.remove(key);
+    }
 
     let mut kept_annots = vec![];
     if let Some(annots_obj) = page_dict.remove(b"Annots") {
@@ -768,9 +755,7 @@ fn import_page(
                 let Ok(raw_dict) = src.get(entry).as_dict() else {
                     continue;
                 };
-                let mut link_dict = raw_dict.clone();
-                strip_keys(&mut link_dict);
-                let Some(remapped) = normalize_link(src, link_dict, names, page_map, src_page_ids) else {
+                let Some(remapped) = normalize_link(src, raw_dict, names, page_map, src_page_ids) else {
                     continue;
                 };
                 match entry {

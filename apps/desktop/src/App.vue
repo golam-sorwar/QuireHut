@@ -74,7 +74,9 @@ const narrow = ref(false),
   inStudio = computed(
     () =>
       !!apiFrame.value ||
-      (active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes', 'capture'].includes(active.value.tool)),
+      (active.value.kind === 'document' && active.value.session.info.type === 'pdf') ||
+      (active.value.kind === 'tool' &&
+        ['pdf-studio', 'document-studio', 'data-studio', 'notes', 'capture'].includes(active.value.tool)),
   ),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {
@@ -83,6 +85,7 @@ const narrow = ref(false),
     if (cur.kind === 'history') return history.value.length === 0;
     if (cur.kind === 'tool') {
       const dense = [
+        'pdf-studio',
         'developer-tools',
         'data-studio',
         'document-studio',
