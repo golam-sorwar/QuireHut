@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "ff-broker"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "ff-cli"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "ff-convert"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "ff-core"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "ff-export"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "ff-core",
  "flate2",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "ff-harness"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "ff-broker",
  "serde_json",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "ff-imaging"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "avif-serialize",
  "ff-core",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "ff-jobs"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "ff-core",
  "ff-export",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "ff-mail"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "ff-pdf"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "cms",
  "der",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "ff-resize"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2018,11 +2018,11 @@ dependencies = [
 
 [[package]]
 name = "ff-translate"
-version = "1.9.0"
+version = "1.10.0"
 
 [[package]]
 name = "ff-worker"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "ff-convert",
  "ff-core",
@@ -4967,7 +4967,7 @@ dependencies = [
 
 [[package]]
 name = "quirehut-desktop"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -7803,14 +7803,16 @@ dependencies = [
 
 [[package]]
 name = "web-engine"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
  "tao",
+ "tempfile",
  "url",
  "webview2-com",
  "windows",

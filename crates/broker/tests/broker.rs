@@ -28,6 +28,81 @@ fn open_with_offers_the_same_files_as_the_general_picker() {
     assert_eq!(offered, expected);
 }
 
+#[test]
+fn a_queued_download_can_only_open_the_file_that_finished() {
+    use std::fs;
+
+    let a = app();
+    let folder = a.dir.path().canonicalize().unwrap().join("Downloads");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("report.pdf");
+    fs::write(&path, "saved").unwrap();
+    let saved = Identity::of(&path).unwrap();
+    let deliver = || a.b.open_download(path.clone(), saved.clone());
+    let opened = || {
+        a.events.try_iter().find_map(|event| match event {
+            Event::Opened(files) => Some(files),
+            _ => None,
+        })
+    };
+
+    // The name changes while the request waits for the window or the blocking thread.
+    let moved = folder.join("original.pdf");
+    fs::rename(&path, &moved).unwrap();
+    assert!(deliver().is_err());
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("not selected.pdf"), "private").unwrap();
+    assert!(deliver().is_err());
+    fs::remove_dir_all(&path).unwrap();
+    fs::hard_link(&moved, &path).unwrap();
+    assert!(deliver().is_err());
+    fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        assert!(deliver().is_err());
+        fs::remove_file(&path).unwrap();
+    }
+    fs::rename(&moved, &path).unwrap();
+    #[cfg(unix)]
+    {
+        let other = folder.with_file_name("elsewhere");
+        fs::rename(&folder, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &folder).unwrap();
+        assert!(deliver().is_err());
+        fs::remove_file(&folder).unwrap();
+        fs::rename(&other, &folder).unwrap();
+    }
+    assert!(opened().is_none());
+
+    deliver().unwrap();
+    let files = opened().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "report.pdf");
+    assert_eq!(files[0].bytes, saved.len);
+
+    // A lookalike must fail both a fresh handoff and a later use of the issued handle.
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, "other").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(saved.modified().unwrap())
+        .unwrap();
+    assert!(saved.looks_like(&Identity::of(&path).unwrap()));
+    assert!(deliver().is_err());
+    assert_eq!(
+        a.call(json!({"do":"open","handle":files[0].handle})),
+        Err(FfError::InputChanged)
+    );
+    fs::remove_file(&path).unwrap();
+    fs::rename(&moved, &path).unwrap();
+    fs::write(&path, "edited in place").unwrap();
+    assert!(deliver().is_err());
+    assert!(opened().is_none());
+}
+
 #[derive(Default)]
 struct Fake {
     files: Mutex<Vec<PathBuf>>,

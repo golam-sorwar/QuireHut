@@ -248,7 +248,15 @@ An installer never replaces a newer version on a Mac. On other systems a person 
 
 On a Mac, the right-click menu offers downloads only when WebKit identifies the link or image. Browser checks that address before downloading. On Linux, Browser downloads PDFs instead of displaying them in a tab.
 
-Browser never puts background tabs to sleep automatically because it cannot always tell whether they contain unsaved work. Save your work before choosing **Put to sleep**.
+**Save page as PDF** uses the system print layout. On macOS, Quartz can give unused objects an offset of zero in the PDF cross-reference table. A checker such as qpdf can warn about these entries even when the page opens. Browser keeps the system’s PDF without rewriting it. Saving a page or picture on a Mac needs a Downloads folder that supports hard links and the internet origin mark.
+
+**Automatic sleep** is unavailable. Browser cannot always tell whether a page has unfinished work. Save your work before choosing **Put to sleep**.
+
+A sleeping tab keeps the state of the engine in memory only. It can bring back the address, the list of pages before it and the scroll position. Content that loads while scrolling, and a page that has changed, can end elsewhere. Without that state the address loads again.
+
+**Tab groups** are kept as cleaned addresses in `groups-v1.json`, up to 32 for each profile with up to 64 tabs. Choices about tabs are in `tabs-v1.json`. Version 1.7.0 ignores both files and leaves them as they are.
+
+**Not built:** icons of websites (macOS has no public interface for them, and a request for an icon would be a connection of its own), pictures of tabs, a preview window for links and controls for films in other tabs.
 
 Public releases open websites on Linux and on macOS 14 or later. `packaging/browser.json` records `live` for both and `reader` for Windows. Release builds reject `browser-fixtures`, and `project-preview` for a system that is not `live`. This is a Preview.
 
@@ -283,8 +291,10 @@ Private tabs share temporary theme and search engine choices until the last priv
 | Local web apps | Linux only. Explicit HTTP on 127.0.0.1 or localhost with a permitted port. Require a marked HTML response and opt-in on each resource and same-origin WebSocket upgrade. Vite hot reload was tested with an opted-in project. Stop the session before reusing a port. |
 | Saved addresses | Queries, fragments, opaque paths and sign-ins are left out of bookmarks, saved tabs and reopened tabs. Many pages come back as the start page of their site. |
 | Writing | Isolated selection in ordinary text inputs and text areas, on Linux only. No rich editor, frame or private-tab support. Local Ollama is opt-in. Markdown uses offline edits. No hosted provider. |
-| Memory | Live tabs stay loaded until the person puts them to sleep or closes them. |
-| Split view | Two tabs with the same privacy, side by side. On macOS, choose the tab to use the toolbar for the other page. |
+| Memory | Live tabs stay loaded until they sleep or are closed. There is no automatic sleep timer. |
+| Split view | Two tabs with the same privacy, side by side, from 25% to 75% of the width. The place of the line lasts until Browser closes. On macOS, choose the tab to use the toolbar for the other page. |
+| Tabs at the side | macOS and Linux. In a narrow window the strip shrinks to symbols. |
+| Saved pages | PDF in the paper size of the system, or PNG of the visible part with up to 40 million pixels and 30,000 on a side. Only macOS can also save the whole page as a PNG. WebKitGTK cannot report the size before allocating the whole picture. |
 | Darken | A colour filter for each saved host. Pictures are turned back, so dark marks on a transparent ground can vanish. Off in forced colours and in the contrast theme. |
 | Keyboard | On macOS, the native menu bar handles Command shortcuts. WebKitGTK pages forward a fixed set of shortcuts, including Ctrl+Shift+Tab for the previous tab and zoom keys that need Shift on some layouts. Screen readers were not tried on websites. |
 | Name of the browser | The system engine’s name followed by QuireHut and its version. Some sites, including WhatsApp Web on a Mac, may reject an unfamiliar browser. |

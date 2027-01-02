@@ -52,6 +52,10 @@ impl Erase {
     }
 }
 
+/// Where a page was: its address, the pages before it and the place on them, as the engine that made it writes that
+/// down. It can hold what a person typed, so it stays in memory and never reaches a disk or a log.
+pub type Place = Rc<dyn std::any::Any>;
+
 /// The proxy of a profile on this computer. Every byte of a website goes through it.
 #[derive(Clone)]
 pub struct Guard {
@@ -74,6 +78,8 @@ pub struct OpenSpec {
     pub profile: Profile,
     pub guard: Guard,
     pub url: Url,
+    /// Goes back to this place instead of only opening `url`. Every rule applies to both.
+    pub place: Option<Place>,
     pub bounds: Bounds,
     /// Folder for the data of kept profiles, for engines that do not choose one themselves.
     pub data: PathBuf,
@@ -147,6 +153,11 @@ pub trait EngineView {
     /// False when this engine cannot do it.
     fn mute(&self, muted: bool) -> bool;
     fn answer(&self, question: u64, answer: Answer);
+    /// Downloads and exports still waiting for a destination, even before their first event reaches the application.
+    /// Engines that hand them over immediately have nothing to add to the application's list.
+    fn pending_downloads(&self) -> Vec<u64> {
+        Vec::new()
+    }
     /// Answers `DownloadState::Named`. Without a path the download ends.
     fn save_download(&self, id: u64, to: Option<PathBuf>);
     fn cancel_download(&self, id: u64);
@@ -160,6 +171,19 @@ pub trait EngineView {
     /// The hosts whose pages are shown dark, with `DARK`. Replaces the earlier list, and applies to pages that are open
     /// and to later ones.
     fn darken(&self, hosts: &[String]);
+    /// Whether this page cannot hold work of a person: no click, key, drop or command of a menu reached it since it
+    /// loaded. An engine that cannot know says false.
+    fn untouched(&self) -> bool {
+        false
+    }
+    /// Whether something would be cut off if the page ended now, such as a question, a window for files or a print.
+    /// An engine that cannot know says true.
+    fn occupied(&self) -> bool {
+        true
+    }
+    fn place(&self) -> Option<Place> {
+        None
+    }
     /// The HTML of the page on the screen as it is now. `done` is called exactly once, never from inside this call.
     /// None when it is longer than `LONGEST_SOURCE` or cannot be read.
     fn source(&self, done: Box<dyn FnOnce(Option<String>)>);
@@ -193,6 +217,54 @@ pub enum PageAction {
     FindNext,
     FindPrevious,
     FindClose,
+    /// Saves the page as a file, which comes as a `Download` of this view.
+    Export(Export),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Export {
+    /// Pages of paper, as in a print.
+    Pdf,
+    /// A picture of what is on the screen.
+    View,
+    /// A picture of the page from top to bottom.
+    Page,
+}
+
+impl Export {
+    /// A name that every system takes. The title comes from the website.
+    pub fn name(self, title: &str, url: &Url) -> String {
+        let hidden = |c: &char| {
+            c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        };
+        let plain = |c: char| {
+            if "/\\:*?\"<>|".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        };
+        let words: String = title.chars().take(200).filter(|c| !hidden(c)).map(plain).collect();
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = words.trim_start_matches(['.', '-', ' ']);
+        let words = words[..words.floor_char_boundary(140)].trim_end();
+        // Windows takes `aux.js` for a device, whatever stands after the first point.
+        let stem = words.split_once('.').map_or("", |(stem, _)| stem.trim_end());
+        let device = matches!(
+            stem.to_ascii_lowercase().as_bytes(),
+            b"con" | b"prn" | b"aux" | b"nul" | [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        );
+        let words = if device { format!("Page {words}") } else { words.into() };
+        let host = url.host_str().unwrap_or("page");
+        let host = &host[host.ceil_char_boundary(host.len().saturating_sub(80))..];
+        let end = if self == Self::Pdf { "pdf" } else { "png" };
+        if words.is_empty() {
+            format!("Page ({host}).{end}")
+        } else {
+            format!("{words} ({host}).{end}")
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -214,6 +286,11 @@ pub struct PageState {
 pub enum Event {
     /// Ask for `state` again. At most ten times a second while a page loads.
     Changed(ViewId),
+    /// A native menu request. The application must decide where to open it before it loads.
+    SplitLink {
+        view: ViewId,
+        url: Url,
+    },
     /// The engine made this view while the page waited. Take it with `adopt`.
     Popup {
         opener: ViewId,
@@ -292,21 +369,35 @@ pub enum Answer {
     Files(Vec<PathBuf>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum DownloadState {
+    /// The download can already be cancelled, but the website has not given it a name yet.
+    Preparing,
     /// Waits for `save_download`. The name comes from the website and is not safe as it is.
     Named {
         name: String,
         url: Url,
         total: Option<u64>,
     },
+    /// A page the person chose to save. Keep its working files out of the public download names.
+    Saving {
+        name: String,
+        url: Url,
+    },
     Running {
         received: u64,
         total: Option<u64>,
     },
     Finished,
+    /// Hold the open file until the application accepts or discards this event.
+    #[cfg(all(target_os = "macos", feature = "mac-live"))]
+    Exported {
+        file: std::sync::Arc<mac::Output>,
+    },
     Cancelled,
     Failed,
+    /// The page could not become a file.
+    NotMade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

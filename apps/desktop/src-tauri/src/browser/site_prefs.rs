@@ -10,7 +10,7 @@ use tauri::Url;
 
 const FILE: &str = "site-prefs.json";
 const MAX_BYTES: usize = 32 * 1024;
-const MAX_HOSTS: usize = 256;
+pub(super) const MAX_HOSTS: usize = 256;
 
 const UNAVAILABLE: &str = "Site preferences could not be saved. Check permissions and try again.";
 const UNREADABLE: &str = "Site preferences could not be read. Check the Browser data folder and reopen Browser.";
@@ -69,7 +69,7 @@ pub(super) fn valid_host(host: &str) -> bool {
 }
 
 /// Whether the name of this site may be written down.
-fn can_remember(host: &str) -> bool {
+pub(super) fn can_remember(host: &str) -> bool {
     valid_host(host)
         && Url::parse(&format!("https://{host}/"))
             .ok()

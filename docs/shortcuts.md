@@ -103,6 +103,10 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Switch to tab 1–8 / last tab | ⌘1–⌘8 / ⌘9 | Ctrl+1–Ctrl+8 / Ctrl+9 |
 | Next / previous tab | Ctrl+Tab / Ctrl+⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Move focus across tabs | ← / → / Home / End | ← / → / Home / End |
+| Move focus across tabs at the side | ↑ / ↓ / Home / End | ↑ / ↓ / Home / End |
+| Rename the chosen tab group | F2 | F2 |
+| Open the menu of a tab or group | ⇧F10 | Shift+F10 |
+| Move the edge of the side tabs or the line of a split view | ← / → / Home / End, Enter to reset | ← / → / Home / End, Enter to reset |
 | Back / forward | ⌘[ / ⌘] | Alt+← / Alt+→ |
 | Reload page | ⌘R | Ctrl+R or F5 |
 | Reload everything afresh | ⌘⇧R | Ctrl+Shift+R |
@@ -114,6 +118,8 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Print page | ⌘P | Ctrl+P |
 | Open Tabs and resources | ⌘⇧A | Ctrl+Shift+A |
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
+| Open the command bar | ⌘⇧K | Ctrl+Shift+K |
+| Turn the compact view on or off | ⌘⇧D | Ctrl+Shift+D |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Move between the toolbar and the page | F6 in the toolbar | F6 / Shift+F6 |
 | Close panel, find bar, or cancel review | Escape | Escape |

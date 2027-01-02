@@ -7,7 +7,7 @@ import re
 import struct
 from math import sin
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 shell = Path('apps/desktop/src-tauri')
 out = shell / 'artwork'
@@ -146,9 +146,9 @@ def shadowed(image, blur, drop, strength):
 
 
 def picture(w, h, name, x, y, size, turn=0):
-    art = Image.open(pictures / f'{name}.png').convert('RGBA')
+    art = Image.open(pictures / f'{name}.webp').convert('RGBA')
     art = art.crop(art.getbbox()).rotate(turn, Image.Resampling.BICUBIC, expand=True)
-    art.thumbnail((size * scale, size * scale), Image.Resampling.LANCZOS)
+    art = ImageOps.contain(art, (size * scale, size * scale), Image.Resampling.LANCZOS)
     image = blank(w, h)
     image.alpha_composite(art, (round(x * scale - art.width / 2), round(y * scale - art.height / 2)))
     return shadowed(image, 3, 3, 70)

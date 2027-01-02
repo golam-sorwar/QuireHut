@@ -10,7 +10,7 @@ use super::{
     editor, navigation,
     project::Movement,
     readers, studio,
-    window::{Panel, BAR, MAX_CHROME},
+    window::{Panel, MAX_CHROME, MIN_CHROME, SIDE_MAX, SIDE_RAIL},
     Page, Request,
 };
 use std::io::{BufRead, Read};
@@ -21,7 +21,19 @@ fn parse_chrome_height(s: &str) -> Option<u32> {
     if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(digits.parse::<u32>().ok()?.clamp(BAR, MAX_CHROME))
+    Some(digits.parse::<u32>().ok()?.clamp(MIN_CHROME, MAX_CHROME))
+}
+
+/// The room at the left of the page that the tabs take, or none.
+fn side(s: &str) -> Option<u32> {
+    let width = s.strip_prefix("chrome-side:")?.parse().ok()?;
+    (width == 0 || (SIDE_RAIL..=SIDE_MAX).contains(&width)).then_some(width)
+}
+
+/// How much of the window the left page of a split view gets, in percent.
+fn ratio(s: &str) -> Option<u32> {
+    let part = s.strip_prefix("split-ratio:")?.parse().ok()?;
+    (25..=75).contains(&part).then_some(part)
 }
 
 fn panel(s: &str) -> Option<Panel> {
@@ -131,11 +143,27 @@ pub(super) enum Action {
     CancelClose(u64),
     Disconnected,
     ChromeHeight(u32),
+    ChromeSide(u32),
+    SplitRatio(u32),
     Edited(Page, bool),
     AskingDraft(u64),
     KeepDraft(u64),
     DiscardDraft(u64, u64),
     Exit,
+}
+
+impl Action {
+    /// A background page can navigate while the person is reading the question.
+    pub fn sleep_target<V>(&self, tabs: &super::Tabs<V>) -> Option<(u64, tauri::Url)> {
+        let Self::Reader(readers::Command::Tab("suspend-tab", id)) = self else {
+            return None;
+        };
+        let tab = tabs.readers.slots.iter().find(|t| t.id == *id)?;
+        if !tab.can_sleep(tabs.readers.active().id, tabs.readers.split) {
+            return None;
+        }
+        Some((tab.document, tab.url()?))
+    }
 }
 
 #[cfg(feature = "project-preview")]
@@ -215,6 +243,7 @@ pub(super) fn command(s: &str) -> Option<Action> {
             "cancel-download" => Some(Step::Cancel),
             "dismiss-download" => Some(Step::Dismiss),
             "show-download" => Some(Step::Show),
+            "open-download" => Some(Step::Open),
             _ => None,
         };
         if let Some(step) = step {
@@ -252,11 +281,19 @@ pub(super) fn command(s: &str) -> Option<Action> {
         "reload" => Action::Reload,
         "reload-fresh" => Action::Move(Movement::ReloadFresh),
         "print" => Action::Move(Movement::Print),
+        #[cfg(feature = "project-preview")]
+        "save-pdf" => Action::Move(Movement::Export(web_engine::Export::Pdf)),
+        #[cfg(feature = "project-preview")]
+        "capture-view" => Action::Move(Movement::Export(web_engine::Export::View)),
+        #[cfg(all(feature = "project-preview", target_os = "macos"))]
+        "capture-page" => Action::Move(Movement::Export(web_engine::Export::Page)),
         "resources" => Action::Resources,
         "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
         "toggle-darken" => Action::ToggleDarken,
         "clear-site-prefs" => Action::ClearSitePrefs,
+        _ if s.starts_with("chrome-side:") => Action::ChromeSide(side(s)?),
+        _ if s.starts_with("split-ratio:") => Action::SplitRatio(ratio(s)?),
         _ if s.starts_with("chrome-height:") => Action::ChromeHeight(parse_chrome_height(s)?),
         "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
         "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
@@ -378,6 +415,22 @@ mod slice3_command_tests {
     use super::*;
 
     #[test]
+    fn permission_to_sleep_does_not_follow_a_tab_to_another_page() {
+        let mut tabs = super::super::Tabs::<()>::default();
+        tabs.readers
+            .active_mut()
+            .visit(tauri::Url::parse("https://example.org/").unwrap());
+        tabs.start(false);
+        let action = command("suspend-tab:1").unwrap();
+        let first = action.sleep_target(&tabs).unwrap();
+        tabs.readers.slots[0].visit(tauri::Url::parse("https://example.org/next").unwrap());
+        let next = action.sleep_target(&tabs).unwrap();
+        assert_ne!(first, next);
+        tabs.readers.turn(1, true);
+        assert_ne!(next, action.sleep_target(&tabs).unwrap());
+    }
+
+    #[test]
     fn draft_replies_identify_the_record_or_prompt_they_answer() {
         let id = "0123456789abcdef0123456789abcdef";
         assert!(
@@ -435,7 +488,7 @@ mod slice3_command_tests {
         assert!(command("prepare:1").is_none());
         assert!(command("save-draft:0:invalid").is_none());
         assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
-        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(82))));
+        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(28))));
         assert!(matches!(command("return-to-app"), Some(Action::ReturnToApp)));
         assert!(matches!(
             command("overlay-at:menu:10:80:294:400"),

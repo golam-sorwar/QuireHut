@@ -31,6 +31,17 @@ const catalogue = lines('crates/core/assets/languages.tsv').map((c) => ({
   },
 }));
 
+// A language installed by the system can hide a missing file in a scan test.
+export function checkBundledLanguages(folder) {
+  const { languages } = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
+  for (const id of languages.split(' ')) {
+    const expected = catalogue.find((m) => m.id === id)?.file('fast');
+    const data = readFileSync(join(folder, `${id}.traineddata`));
+    if (!expected || data.length !== expected.bytes || createHash('sha256').update(data).digest('hex') !== expected.sha)
+      throw new Error(`The installer has the wrong recognition file for ${id}.`);
+  }
+}
+
 const temporary = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH',
   'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',

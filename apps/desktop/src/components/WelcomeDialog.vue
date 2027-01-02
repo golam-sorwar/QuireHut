@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import photo from '@/assets/system-care/photo.png';
-import page from '@/assets/system-care/document.png';
-import video from '@/assets/system-care/video.png';
+import photo from '@/assets/system-care/photo.webp';
+import page from '@/assets/system-care/document.webp';
+import video from '@/assets/system-care/video.webp';
 import ModalDialog from './ModalDialog.vue';
 
 const emit = defineEmits<{ close: [] }>();

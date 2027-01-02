@@ -1,12 +1,14 @@
 //! Browser uses the installed executable with a different entry point. The child
 //! receives no document paths, app state, Tauri plugins or network control port.
 use crate::features::{Registry, Snapshot};
+use ff_broker::Identity;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
@@ -114,6 +116,65 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
         ..parsed
     })
 }
+
+const FILE_PREFIX: &str = "open-file:";
+const MAX_FILE_LINE: usize = 8 * 1024;
+pub(crate) const UNVERIFIED: &str = "QuireHut couldn’t verify this download. Check the file in Downloads.";
+
+/// Whether QuireHut opens this kind of file. The list is the one that the system gets, so there is no second one.
+pub(crate) fn opens(path: &Path) -> bool {
+    static ENDINGS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or_default();
+        let kinds = config["bundle"]["fileAssociations"].as_array().into_iter().flatten();
+        let endings = kinds.filter_map(|kind| kind["ext"].as_array()).flatten();
+        endings
+            .filter_map(|ending| ending.as_str().map(str::to_owned))
+            .collect()
+    });
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| ENDINGS.iter().any(|known| known.eq_ignore_ascii_case(ending)))
+}
+
+/// A replacement may have the same size and time. Never follow a link, even to the original.
+pub(crate) fn unchanged(path: &Path, saved: &Identity) -> bool {
+    saved.file_key().is_some()
+        && saved.modified().is_some()
+        && path
+            .parent()
+            .is_some_and(|folder| folder.canonicalize().is_ok_and(|real| real == folder))
+        && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && saved.check(path).is_ok()
+}
+
+/// Send the identity recorded at completion, not one read from the name at click time.
+#[cfg(any(test, feature = "project-preview"))]
+pub(crate) fn encode_file(path: &Path, saved: &Identity) -> Option<String> {
+    let line = format!("{FILE_PREFIX}{}\n", serde_json::to_string(&(path, saved)).ok()?);
+    (line.len() <= MAX_FILE_LINE).then_some(line)
+}
+
+/// Websites run beside the program that sends this, so its word counts no more than that of a stranger.
+/// It can only name a file that lies in `downloads`, where the Browser saves.
+fn parse_file(line: &str, downloads: &Path) -> Option<(PathBuf, Identity)> {
+    if line.len() > MAX_FILE_LINE {
+        return None;
+    }
+    let json = line.strip_suffix('\n')?.strip_prefix(FILE_PREFIX)?;
+    let (path, saved): (PathBuf, Identity) = serde_json::from_str(json).ok()?;
+    let folder = path.parent().filter(|_| path.is_absolute())?;
+    let file = folder.join(path.file_name()?);
+    let ours = downloads.canonicalize().ok()? == folder;
+    (ours && opens(&file) && unchanged(&file, &saved)).then_some((file, saved))
+}
+
+pub(super) fn unverified<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+    handle
+        .dialog()
+        .message(UNVERIFIED)
+        .title("QuireHut Browser")
+        .show(|_| {});
+}
+
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
 const STOP_ERROR: &str = "Browser is not responding. Wait and try again. Forcing it to close may lose unsaved writing.";
 const STAY: &str = "Browser stayed open. Nothing was closed.";
@@ -290,6 +351,8 @@ impl Session {
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
             "XDG_DATA_DIRS",
+            // Names the Downloads folder. Both programs have to mean the same one.
+            "XDG_CONFIG_HOME",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
@@ -350,6 +413,17 @@ impl Session {
                     } else if line == "return-to-app\n" {
                         if let Some(handle) = &app {
                             crate::tray::show(handle);
+                        }
+                    } else if line.starts_with(FILE_PREFIX) {
+                        if let Some(handle) = &app {
+                            crate::tray::show(handle);
+                            let folder = crate::browser::downloads_folder();
+                            let file = folder.and_then(|folder| parse_file(line, &folder));
+                            if let Some(file) = file {
+                                crate::hand_over(handle, |pending| pending.downloads.push(file));
+                            } else {
+                                unverified(handle);
+                            }
                         }
                     } else if line.starts_with("close:") && line.len() < 64 {
                         // Only heartbeats can be dropped while the native dialog is open.
@@ -1249,6 +1323,84 @@ mod tests {
         #[cfg(unix)]
         assert!(child.wait().unwrap().success());
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn only_an_ordinary_file_that_quirehut_opens_is_taken_from_the_browser() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap().join("Downloads");
+        std::fs::create_dir_all(folder.join("folder.pdf")).unwrap();
+        for name in ["ফাইল 1.PDF", "tool.sh", "tool.pdf.exe", "no ending"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        let good = folder.join("ফাইল 1.PDF");
+        let saved = Identity::of(&good).unwrap();
+        let take = |path: &Path| {
+            let identity = Identity::of(path).unwrap_or_else(|_| saved.clone());
+            parse_file(&encode_file(path, &identity).unwrap(), &folder)
+        };
+        let line = encode_file(&good, &saved).unwrap();
+        assert_eq!(take(&good), Some((good.clone(), saved.clone())));
+        for bad in [
+            "tool.sh",
+            "tool.pdf.exe",
+            "no ending",
+            "folder.pdf",
+            "gone.pdf",
+            "../Downloads/ফাইল 1.PDF",
+            "..",
+        ] {
+            assert_eq!(take(&folder.join(bad)), None, "{bad}");
+        }
+        assert_eq!(take(Path::new("Downloads/file.pdf")), None);
+        // Files that the Browser did not save there, beside the folder and below it.
+        std::fs::create_dir(folder.join("more")).unwrap();
+        for elsewhere in ["../letter.pdf", "more/letter.pdf"] {
+            std::fs::write(folder.join(elsewhere), "x").unwrap();
+            let path = folder.join(elsewhere).canonicalize().unwrap();
+            assert_eq!(take(&path), None, "{elsewhere}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&good, folder.join("link.pdf")).unwrap();
+            symlink(&folder, home.path().join("way")).unwrap();
+            assert_eq!(take(&folder.join("link.pdf")), None);
+            let way = home.path().canonicalize().unwrap().join("way");
+            assert_eq!(take(&way.join("ফাইল 1.PDF")), None);
+            // The folder itself may be a link to another disk. The Browser names the real place then.
+            assert_eq!(parse_file(&line, &way), Some((good.clone(), saved.clone())));
+        }
+        assert_eq!(encode_file(&folder.join("a".repeat(MAX_FILE_LINE)), &saved), None);
+        // Too long, cut off or missing the identity.
+        let long = line.replace('\n', &format!("{}\n", " ".repeat(MAX_FILE_LINE)));
+        for bad in [
+            long.as_str(),
+            line.trim_end(),
+            &format!("open-file:{}\n", serde_json::to_string(&good).unwrap()),
+            "open-file:[\"/a.pdf\"]\n",
+            "open-file:\n",
+        ] {
+            assert_eq!(parse_file(bad, &folder), None);
+        }
+
+        // The request is already in the pipe when a different file takes the same name.
+        std::fs::rename(&good, folder.join("moved.pdf")).unwrap();
+        assert_eq!(parse_file(&line, &folder), None);
+        std::fs::write(&good, "y").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&good)
+            .unwrap()
+            .set_modified(saved.modified().unwrap())
+            .unwrap();
+        assert!(saved.looks_like(&Identity::of(&good).unwrap()));
+        assert_eq!(parse_file(&line, &folder), None);
+        let replacement = Identity::of(&good).unwrap();
+        assert_eq!(take(&good), Some((good.clone(), replacement.clone())));
+        let edited = encode_file(&good, &replacement).unwrap();
+        std::fs::write(&good, "changed in place").unwrap();
+        assert_eq!(parse_file(&edited, &folder), None);
     }
 
     #[test]

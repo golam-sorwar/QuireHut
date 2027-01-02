@@ -467,7 +467,7 @@ mod tests {
                     usize::from(saved.is_some_and(|s| s.tabs.iter().any(|t| !safe(&t.url) || t.title != site)));
                 misses[3] += usize::from(project::handoff(url, tab).is_some_and(|u| !safe(u.as_str())));
                 tabs.tab("close-tab", 1);
-                misses[4] += usize::from(tabs.reopen().is_some_and(|u| !safe(u.as_str())));
+                misses[4] += usize::from(tabs.reopen(None).is_some_and(|u| !safe(u.as_str())));
                 if dir.exists() {
                     misses[5] += usize::from(fs::read_dir(&dir).unwrap().any(|entry| {
                         let bytes = fs::read_to_string(entry.unwrap().path()).unwrap();

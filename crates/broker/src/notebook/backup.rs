@@ -1,7 +1,7 @@
 //! A reviewed copy of saved Markdown and what belongs to it, not a recursive copy of everything beside it.
 use super::*;
 use ff_core::{ApiProject, BackupContents, BackupEntry, BackupKind, Reminder};
-use ff_export::transfer::{hash, open_inside, Root};
+use ff_export::transfer::{hash, Root};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Seek;
 
@@ -76,30 +76,7 @@ pub(super) fn is_project(name: &str, bytes: &[u8]) -> bool {
 
 /// The same limits and revision checks apply to the preview and the bytes that enter the ZIP.
 fn read(folder: &Path, name: &str, max: usize) -> Result<(Identity, String, Vec<u8>)> {
-    let (_, mut file) = open_inside(folder, Path::new(name))?;
-    let id = Identity::of_file(&file)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if file.metadata()?.nlink() != 1 {
-            return Err(FfError::PermissionDenied);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-        };
-        // SAFETY: the file stays open and the structure is filled by this call.
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-            || info.nNumberOfLinks != 1
-            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return Err(FfError::PermissionDenied);
-        }
-    }
+    let (mut file, id) = crate::store::open_single(folder, Path::new(name))?;
     if id.len > max as u64 {
         return Err(FfError::InputChanged);
     }

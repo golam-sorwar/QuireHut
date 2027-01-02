@@ -298,7 +298,40 @@ A release build and Safari opened the same ten public pages one after another on
 
 The Browser process itself used 51 MB. Websites change, so the totals cannot be repeated exactly. With one still page in view, the process used between 0 and 2.4% of one core in samples of five seconds. The goal is below 1%.
 
-Without signatures, the program grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
+### Sleeping tabs on macOS
+
+Automatic sleep was an experiment. The download has no timer because the engine cannot reliably rule out unfinished work. The last row does not describe the installed app.
+
+Version 1.7.0, the new release build with its default settings and an experimental build with a 30-minute timer opened the same 25 public addresses in the same order on the virtual Mac described above, with eight seconds for each. Nobody signed in or touched a page. The list repeats the video site and the search site, and includes a design tool whose start page never stands still. After the tenth and the last page, each waited five minutes. Only the experiment ran for 30 more minutes. `footprint` gave the memory of Browser and its helpers. Processor time covers 20 seconds after opening and 60 seconds after a wait, in percent of one core.
+
+| One run each | 1.7.0 | New defaults | Timer experiment |
+| --- | ---: | ---: | ---: |
+| Empty window | 94 MB | 84 MB | 84 MB |
+| One page | 379 MB, 1.1% | 387 MB, 0.6% | 425 MB, 0.7% |
+| Five pages | 1,589 MB, 12.0% | 1,460 MB, 11.6% | 1,633 MB, 44.8% |
+| Ten pages | 4,200 MB, 56.8% | 4,115 MB, 57.2% | 4,357 MB, 60.2% |
+| Ten pages, five minutes later | 3,496 MB, 56.5% | 3,432 MB, 53.7% | 3,618 MB, 57.2% |
+| 25 pages | 7,675 MB, 29.6% | 7,633 MB, 28.4% | 7,495 MB, 29.9% |
+| 25 pages, five minutes later | 6,380 MB, 31.6% | 6,283 MB, 26.9% | 6,296 MB, 28.0% |
+| 25 pages, 30 more minutes later | Not measured | Not measured | 1,147 MB, 23.1% |
+
+With the new defaults, no tabs slept and there were 32 processes after five minutes. In the timer experiment the process count fell from 32 to 8. The goal of 10% of one core with ten tabs after five minutes was missed. With a still page in front instead of the last website, no process used more than 0.8% in a separate sample.
+
+We repeated the first five sites five times, alternating which went first, 1.7.0 or the experiment. The median processor readings over 20 seconds were 13.5% and 21.1% just after opening, then 8.9% and 11.6% a minute later. The worst later readings were 11.7% and 20.3%. The page in front changed between runs. These samples do not show a processor saving.
+
+In a separate run with the new defaults, we put 20 copies of the same small page to sleep by hand. Five other tabs stayed awake, including a form with an unfinished comment. Memory fell from 1,292 to 815 MB and rose to 824 MB after waking one tab. The comment stayed in the form. Processor use over 60 seconds rose from 1.5% to 5.8% of one core. These small pages are not comparable with the 25 websites above.
+
+### Downloads and long histories on Linux
+
+These are release builds on a virtual Linux machine with four processors and 8 GB of memory. A test of the guard alone moved 2 GiB between two ends on the same computer. It took 3.351 seconds before and 1.114 seconds after the change, as the median of nine rounds, and the processor time fell by 64%. A real connection is slower than both, so only the processor time helps there.
+
+With 20,000 recorded visits, the toolbar was ready after 402 ms before and 358 ms after the change, as the median of 25 starts. Without visits it took 357 and 358 ms.
+
+### Size of the program
+
+Against version 1.7.0, the trial program without signatures went from 44,389,120 to 40,561,008 bytes on macOS with Apple silicon, and from 54,598,888 to 50,791,016 bytes on Linux. The 15 pictures of Computer Care took 4,536,030 bytes in 1.7.0 and 2,698,075 bytes in 1.9.0. They now take 440,644 bytes. These are not installer sizes.
+
+Version 1.7.0 itself grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
 
 ### Linux project sessions
 

@@ -170,6 +170,36 @@ pub(crate) fn revision(i: &Identity) -> String {
     format!("{i:?}").hash(&mut h);
     format!("{:016x}", h.finish())
 }
+
+/// A regular file with no other names. Check the opened file, not an earlier directory entry.
+pub(crate) fn open_single(folder: &Path, name: &Path) -> Result<(fs::File, Identity)> {
+    let (_, file) = ff_export::transfer::open_inside(folder, name)?;
+    let id = Identity::of_file(&file)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(FfError::PermissionDenied);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        // SAFETY: the file stays open and the structure is filled by this call.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+            || info.nNumberOfLinks != 1
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(FfError::PermissionDenied);
+        }
+    }
+    Ok((file, id))
+}
+
 pub(crate) fn to_json(v: impl serde::Serialize) -> Result<Reply> {
     serde_json::to_value(v)
         .map(Reply::Json)
@@ -804,27 +834,7 @@ impl Broker {
                     if i.file_key().is_some_and(|key| !seen.insert(key)) {
                         continue;
                     }
-                    let handle = id();
-                    out.push(OpenedFile {
-                        handle: handle.clone(),
-                        revision: revision(&i),
-                        name: name.clone(),
-                        bytes: i.len,
-                        info: None,
-                        error: None,
-                    });
-
-                    self.lock().files.insert(
-                        handle,
-                        FileRef {
-                            path: p,
-                            name,
-                            identity: i,
-                            password: Secret::default(),
-                            copy: false,
-                            from: from.clone(),
-                        },
-                    );
+                    out.push(self.register_file(p, name, i, from.clone()));
                 }
                 Err(e) => out.push(OpenedFile {
                     handle: String::new(),
@@ -837,6 +847,48 @@ impl Broker {
             }
         }
         out
+    }
+    fn register_file(&self, path: PathBuf, name: String, identity: Identity, from: Option<PathBuf>) -> OpenedFile {
+        let opened = OpenedFile {
+            handle: id(),
+            revision: revision(&identity),
+            name: name.clone(),
+            bytes: identity.len,
+            info: None,
+            error: None,
+        };
+        self.lock().files.insert(
+            opened.handle.clone(),
+            FileRef {
+                path,
+                name,
+                identity,
+                password: Secret::default(),
+                copy: false,
+                from,
+            },
+        );
+        opened
+    }
+    /// The Browser chose one finished file, never a folder or whatever now has the same name.
+    pub fn open_download(&self, path: PathBuf, saved: Identity) -> Result<()> {
+        let folder = path.parent().ok_or(FfError::InputChanged)?;
+        let name = path.file_name().ok_or(FfError::InputChanged)?;
+        if saved.file_key().is_none()
+            || saved.modified().is_none()
+            || folder.canonicalize()? != folder
+            || !path.symlink_metadata()?.is_file()
+        {
+            return Err(FfError::InputChanged);
+        }
+        let (_file, current) = open_single(folder, Path::new(name))?;
+        if current != saved {
+            return Err(FfError::InputChanged);
+        }
+        let name = name.to_string_lossy().into_owned();
+        let opened = self.register_file(path, name, saved, None);
+        self.shell.emit(Event::Opened(vec![opened]));
+        Ok(())
     }
     pub fn opened(&self, paths: Vec<PathBuf>) {
         self.send_files(paths, Event::Opened);

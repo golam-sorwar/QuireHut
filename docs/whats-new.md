@@ -2,7 +2,20 @@
 
 <ReleaseSummary />
 
-## New in 1.7.0 {#new-in-1-7-0}
+## New in 1.10.0 {#new-in-1-10-0}
+
+<AvailabilityNotice min="1.10.0" />
+
+Browser is still a **Preview** and starts off. Turn it on in **Settings → Manage Features**. [Read about Browser](help.md#browser-and-writing-assistant)
+
+- **Tabs your way:** Put them at the side, or collect them in groups with a name and a colour. Close a group and bring it back from the new tab page.
+- **Find a tab or command:** Press ⌘⇧K on a Mac or Ctrl+Shift+K on Linux. Search includes bookmarks and recorded visits. It stays on your computer.
+- **More room:** Use the compact view or drag the line between two pages in the split view.
+- **Keep a page:** Save it as a PDF or a picture and open it in QuireHut.
+
+On Windows and Macs before macOS 14, Browser opens websites in your default browser. [See what is missing](limitations.md#browser-preview)
+
+## Changes in 1.7.0 {#new-in-1-7-0}
 
 <AvailabilityNotice min="1.7.0" />
 

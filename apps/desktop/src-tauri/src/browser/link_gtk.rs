@@ -1,6 +1,6 @@
 //! A real pointer gesture or a native menu action may propose a link. Never
 //! hand WebKit an opener, a second view or the source request's credentials.
-use super::{link, Action, Request};
+use super::{link, navigation::Target, Action, Request};
 use gtk::{gdk::ModifierType, gio, glib::Propagation, prelude::*};
 use std::{
     cell::Cell,
@@ -65,10 +65,10 @@ impl Links {
         self.revision.get() == revision
     }
 
-    fn propose(&self, revision: u64, url: Url) {
+    fn propose(&self, revision: u64, url: Url, target: Target) {
         let _ = self
             .events
-            .send_event(Action::Navigate(Request::Link(self.tab, revision, url)));
+            .send_event(Action::Navigate(Request::Link(self.tab, revision, url, target)));
     }
 
     pub fn menu(self: &Rc<Self>, menu: &ContextMenu, hit: &HitTestResult) -> bool {
@@ -78,15 +78,20 @@ impl Links {
         let Some(url) = hit.link_uri().and_then(|uri| link::destination(&uri)) else {
             return false;
         };
-        let item = gio::SimpleAction::new("open-link-tab", None);
-        let source = self.clone();
         let revision = self.revision.get();
-        item.connect_activate(move |_, _| {
-            if source.current(revision) {
-                source.propose(revision, url.clone());
-            }
-        });
-        menu.append(&ContextMenuItem::from_gaction(&item, "Open link in new tab", None));
+        let add = |name, label, target| {
+            let item = gio::SimpleAction::new(name, None);
+            let source = self.clone();
+            let url = url.clone();
+            item.connect_activate(move |_, _| {
+                if source.current(revision) {
+                    source.propose(revision, url.clone(), target);
+                }
+            });
+            menu.append(&ContextMenuItem::from_gaction(&item, label, None));
+        };
+        add("open-link-tab", "Open link in new tab", Target::Background);
+        add("open-link-split", "Open link in split view", Target::Split);
         true
     }
 
@@ -113,7 +118,7 @@ impl Links {
         let Some(url) = url else {
             return Some(LinkDecision::Block);
         };
-        self.propose(self.revision.get(), url);
+        self.propose(self.revision.get(), url, Target::Background);
         Some(LinkDecision::Review)
     }
 }

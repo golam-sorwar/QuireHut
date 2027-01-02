@@ -157,6 +157,10 @@ impl Page {
     pub(super) fn answer(&self, question: u64, answer: Answer) {
         let pending = self.ivars().questions.borrow_mut().remove(&question);
         if let Some(pending) = pending {
+            // The page may show what was written here. A No can also come from the application itself.
+            if !matches!(answer, Answer::No) {
+                self.ivars().view.touch();
+            }
             self.leave_answered(question, matches!(answer, Answer::Yes));
             pending.answer(answer);
         }

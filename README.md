@@ -139,7 +139,7 @@ The Windows file has everything included and needs no internet for set-up.
 
 ## Browser and Writing Assistant
 
-**Browser (Preview)** opens websites in a window of its own, with tabs, bookmarks, downloads and separate profiles. It works on Linux and on a Mac with macOS 14 or later. On Windows and on older Macs it keeps your bookmarks and opens websites in your default browser. Video calls, passkeys on a Mac and films with copy protection do not work in it. [What Browser can do](docs/help.md#browser-and-writing-assistant)
+**Browser (Preview)** opens websites in a window of its own, with tabs, tab groups, bookmarks, downloads and separate profiles. Put tabs at the side, open two pages side by side or put unused tabs to sleep to free memory. It works on Linux and on a Mac with macOS 14 or later. On Windows and on older Macs it keeps your bookmarks and opens websites in your default browser. Video calls, passkeys on a Mac and films with copy protection do not work in it. [What Browser can do](docs/help.md#browser-and-writing-assistant)
 
 Browser starts off. Turn it on in **Settings → Manage Features** to show it in **All tools**. Turning it off again keeps your saved data. It connects only when you open an address, follow a link or search.
 

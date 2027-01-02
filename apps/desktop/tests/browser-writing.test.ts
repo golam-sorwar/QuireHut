@@ -51,10 +51,15 @@ function setup(writingEnabled = true, local = true) {
         | 'reload-site'
         | 'download'
         | 'downloads'
+        | 'studio'
+        | 'sleep'
+        | 'keep-group'
+        | 'close-group'
         | 'reset-session',
       session?: string,
       prompt?: string,
       watch?: boolean,
+      unfinishedPage?: boolean,
     ): void;
   };
   onTestFinished(() => dom.close());
@@ -66,7 +71,8 @@ function setup(writingEnabled = true, local = true) {
   // The helper numbers each prompt, including local tab closes.
   const check = dom.checkDraft;
   let serial = 0;
-  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false) => check(mode, session, prompt, watch);
+  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false, unfinishedPage = false) =>
+    check(mode, session, prompt, watch, unfinishedPage);
   const el = <T extends HTMLElement = HTMLElement>(id: string) => dom.document.querySelector<T>('#' + id)!;
   const click = (id: string) => el(id).click();
   const draft = el<HTMLTextAreaElement>('draft');
@@ -929,6 +935,40 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft:1:0']);
+  });
+
+  it.each(['window', 'studio', 'downloads'] as const)('protects unconfirmed page text on %s even without a draft', (mode) => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft(mode, '', '42', true, true);
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeDraftMessage').textContent).toContain('Markdown Studio');
+    if (mode === 'downloads') expect(el('closeDraftMessage').textContent).toContain('Unfinished files');
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    click('keepDraft');
+    expect(sent).toEqual(['ready', 'asking-draft:42', 'keep-draft:42']);
+  });
+
+  it('keeps a page awake until the person accepts losing its unsaved work', async () => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft('sleep', 'https://example.org');
+    expect(el('closeDraftMessage').textContent).toMatch(/example.org.*unsaved/);
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    expect(sent).toEqual(['ready']);
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    dom.checkDraft('sleep', 'https://example.org');
+    expect(el('discardDraft').textContent).toBe('Put to sleep');
+    click('discardDraft');
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
+  });
+
+  it('keeps the group open by default and explains what will be saved', () => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft('keep-group');
+    expect(el('closeDraftMessage').textContent).toMatch(/addresses.*unsaved/);
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    click('keepDraft');
+    expect(sent).toEqual(['ready', 'keep-draft:1']);
   });
 
   it('explains the scope of a session reset and defaults to keeping the tab', async () => {

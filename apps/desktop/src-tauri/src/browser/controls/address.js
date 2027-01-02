@@ -1,6 +1,5 @@
 const address = byId('address');
 const startSearch = byId('startSearch');
-let complete = byId('complete');
 const engine = byId('engine');
 function showEngine() {
   engine.title = 'Search engine · ' + engine.selectedOptions[0].textContent;
@@ -14,6 +13,7 @@ showEngine();
 const matches = byId('matches');
 function focusAddress(){
   closePopup();
+  revealBars();
   address.focus();
   address.select();
 }
@@ -73,6 +73,13 @@ byId('issueReview').onclick = () => {
   closeIssue();
   byId('external').click();
 };
+function hostName(tag, host) {
+  const node = element(tag, null, 'host');
+  const name = element('bdi', host);
+  name.dir = 'ltr';
+  node.append(name);
+  return node;
+}
 // One symbol left of the address: secure, not secure, or search while there is no
 // address. A load problem takes its place. Only a website has a connection to speak of.
 function showProtocol(url) {
@@ -90,20 +97,38 @@ function showProtocol(url) {
   address.classList.toggle('committed', !!url);
   if (web) {
     const site = new URL(url);
-    domain.append(element('strong', site.host), document.createTextNode(site.pathname === '/' ? '' : site.pathname));
-    byId('sitePopup').replaceChildren(element('h2',site.origin), element('p',http ? 'Unencrypted connection.' : 'HTTPS connection.'),
-      element('p',byId('permissionsPosture').textContent));
-    const tab = state?.readers?.find(reader => reader.current);
-    if (tab?.live && !tab.private && state.profile && site.hostname) {
-      const remove = control(null, 'Remove this site’s data…', 'trash', 'Remove this site’s data…');
-      const profile = state.profile;
-      remove.onclick = () => askErase(profile, site.hostname);
-      byId('sitePopup').append(remove);
-    }
-  } else {
-    domain.append(url ?? '');
-    byId('sitePopup').replaceChildren();
+    domain.append(hostName('strong', site.host), element('span', site.pathname === '/' ? '' : site.pathname));
+  } else domain.append(element('span', url));
+  renderSite(web ? new URL(url) : null);
+}
+// What is known about the site in front: its connection, what it may use, and its data.
+function renderSite(site) {
+  const facts = byId('siteFacts');
+  const held = facts.contains(document.activeElement) && document.activeElement.type;
+  facts.replaceChildren();
+  if (!site) return facts.append(element('p', 'No website is open.'));
+  const tab = state?.readers?.find(reader => reader.current);
+  const name = element('h3', site.origin);
+  name.dir = 'ltr';
+  facts.append(name, element('p', site.protocol === 'http:' ? 'Unencrypted connection. Others on the network may see or change what you send.' : 'HTTPS connection. What you send is encrypted on the way to this site.'),
+    element('p', byId('permissionsPosture').textContent));
+  const awake = awakeSite(tab);
+  if (awake) {
+    const label = element('label', 'Keep this site awake', 'choice');
+    const box = element('input');
+    box.type = 'checkbox';
+    box.checked = state.awake.sites.includes(awake);
+    box.onchange = () => send((box.checked ? 'awake-on:' : 'awake-off:') + awake);
+    label.append(box);
+    facts.append(label);
   }
+  if (tab?.live && !tab.private && state.profile && site.hostname) {
+    const remove = control(null, 'Remove this site’s data…', 'trash', 'Remove this site’s data…', 'erases');
+    const profile = state.profile;
+    remove.onclick = () => askErase(profile, site.hostname);
+    facts.append(element('hr'), remove);
+  }
+  if (held) facts.querySelector(held === 'checkbox' ? 'input' : 'button')?.focus({preventScroll:true});
 }
 byId('siteInfo').onclick = () => popup === byId('sitePopup') ? closePopup() : openPopup(byId('sitePopup'),byId('siteInfo'));
 // Edited words show the search symbol until they are opened or Escape brings the address back.
@@ -116,68 +141,200 @@ function showLoading(loading) {
   byId('stop').hidden = !loading;
   byId('omnibox').classList.toggle('loading', loading);
 }
-function suggest(value, step = 0) {
-  if (step && popup === matches) {
-    const options = Array.from(matches.querySelectorAll('button'));
-    const active = options[(options.indexOf(complete) + step + options.length) % options.length];
-    if (active !== complete) {
-      complete.removeAttribute('id');
-      complete.setAttribute('aria-selected','false');
-      complete = active;
-      complete.id = 'complete';
-      complete.setAttribute('aria-selected','true');
-      complete.scrollIntoView?.({block:'nearest'});
+// The choices under a field. The field keeps the keyboard, and one choice is marked.
+function choices(list, id) {
+  let options = [], at = 0;
+  function mark(next) {
+    const last = options[at].node;
+    last.removeAttribute('id');
+    last.setAttribute('aria-selected', 'false');
+    at = next;
+    const {node} = options[at];
+    node.id = id;
+    node.setAttribute('aria-selected', 'true');
+    node.scrollIntoView?.({block:'nearest'});
+  }
+  return {
+    isOpen: () => options.length > 0,
+    chosen: () => options[at]?.entry,
+    entryOf: node => options.find(option => option.node === node)?.entry,
+    step: by => options.length && mark((at + by + options.length) % options.length),
+    clear() {
+      options = [];
+      const none = element('button');
+      none.id = id;
+      none.hidden = true;
+      list.replaceChildren(none);
+    },
+    show(sections) {
+      list.replaceChildren();
+      options = [];
+      at = 0;
+      for (const {name, entries} of sections) {
+        const heading = element('small', name);
+        heading.setAttribute('role', 'presentation');
+        list.append(heading);
+        for (const entry of entries) {
+          const node = control(null, '', entry.icon, entry.text);
+          node.setAttribute('role', 'option');
+          node.removeAttribute('aria-label');
+          node.title = entry.title ?? entry.text;
+          node.tabIndex = -1;
+          node.querySelector('span').dir = entry.url ? 'ltr' : 'auto';
+          if (entry.note) node.append(element('small', entry.note));
+          node.setAttribute('aria-selected', 'false');
+          list.append(node);
+          options.push({node, entry});
+        }
+      }
+      if (options.length) mark(0);
     }
-    return;
-  }
-  if (popup === matches) closePopup();
-  const query = value.toLowerCase();
-  if (query.length < 2 || /\s/.test(query) || !state?.library || state.readers?.some(reader => (reader.private || reader.local) && reader.current)) return;
-  const match = ({url}) => url !== value && (url.toLowerCase().startsWith(query) || url.replace(/^https?:\/\//,'').toLowerCase().startsWith(query));
-  const library = state.library;
-  const history = library.recording ? library.history : [];
-  const tabs = (state.readers ?? []).filter(t => !t.current && !t.local && !t.private && !t.blank && t.title?.toLowerCase().includes(query));
-  const seen = new Set();
-  const field = document.activeElement === startSearch ? startSearch : address;
-  for (const [group,entries] of [['Bookmarks',library.bookmarks],['History',history],['Switch to tab',tabs]]) {
-    let count = 0;
-    for (const entry of entries) {
-      const tab = entries === tabs;
-      const text = tab ? entry.title : entry.url;
-      if (!tab && (!match(entry) || seen.has(text))) continue;
-      if (!count) matches.append(element('small',group));
-      const item = seen.size ? element('button') : complete;
-      item.hidden = false;
-      item.dataset.tab = tab ? entry.id : '';
-      item.tabIndex = -1;
-      item.setAttribute('role','option');
-      item.setAttribute('aria-selected',String(item === complete));
-      item.replaceChildren(element('span',text));
-      matches.append(item);
-      seen.add(text);
-      if (++count === 5) break;
-    }
-  }
-  if (seen.size) {
-    openPopup(matches,field);
-    field.setAttribute('aria-activedescendant','complete');
-  }
+  };
 }
-function acceptSuggestion(field, item = complete) {
-  if (item.hidden || popup !== matches) return;
-  const tab = item.dataset.tab;
-  const value = item.textContent;
+const suggestions = choices(matches, 'complete');
+// The one search behind the address field and the command bar. It reads only what this window already has.
+// The address field completes an address from its start. The command bar finds words anywhere.
+function search(text, everything) {
+  const query = text.toLowerCase();
+  const words = query.split(/\s+/).filter(Boolean);
+  const library = state.library ?? {};
+  const readers = state.readers ?? [];
+  const privateTab = readers.some(tab => tab.current && tab.private);
+  const bare = url => url.toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
+  const seen = new Set();
+  const sections = [];
+  // Lower is better, and below zero does not belong in the list.
+  function place(entry) {
+    const find = entry.url ? bare(entry.url) : entry.find.toLowerCase();
+    if (!everything && entry.url) {
+      const url = entry.url.toLowerCase();
+      return url !== query && [url, url.replace(/^https?:\/\//, ''), find].some(start => start.startsWith(query)) ? 0 : -1;
+    }
+    if (!words.every(word => find.includes(word))) return -1;
+    // "Split with" and "Put to sleep" stand there for every tab, so they wait for their own word.
+    if (entry.verb && !(words[0]?.length > 1 && entry.verb.startsWith(words[0]))) return -1;
+    return !words.length || find.startsWith(words[0]) ? 0 : find.includes(' ' + words[0]) ? 1 : 2;
+  }
+  function add(name, limit, entries) {
+    const found = [];
+    for (const entry of entries) {
+      const rank = place(entry);
+      if (rank < 0 || (entry.url && seen.has(entry.url))) continue;
+      if (entry.url) seen.add(entry.url);
+      found.push({...entry, rank});
+      if (!everything && found.length === limit) break;
+    }
+    found.sort((a, b) => a.rank - b.rank);
+    if (found.length) sections.push({name, entries:found.slice(0, limit), rank:found[0].rank});
+  }
+  const addresses = (kind, icon, entries = []) => entries.map(({id, url}) =>
+    ({url, icon, text:everything ? url.replace(/^https:\/\//, '').replace(/\/$/, '') : url, title:url, run:() => send('visit-' + kind + ':' + id)}));
+  // Private tabs and tabs of another profile stay out.
+  const here = tab => !privateTab && inSearchProfile(tab);
+  const visible = readers.filter(tab => here(tab) && !tab.current && !tab.blank && (everything || !tab.local));
+  const tabs = visible.map(tab => {
+    const title = tabText(tab);
+    const site = plain(tab.origin || tab.title).replace(/^https:\/\//, '');
+    const group = groupOf(tab);
+    const sleeps = sleepWords(tab);
+    return {text:title, find:[title, site, group && groupLabel(group), sleeps].join(' '), icon:tab.pinned ? 'pin' : 'globe',
+      note:[site === title ? '' : site, sleeps].filter(Boolean).join(' · '), run:() => send('select-tab:' + tab.id)};
+  });
+  const history = addresses('history', 'restore', library.recording ? library.history : []);
+  if (everything) {
+    add('Open tabs', 6, tabs);
+    const groups = (state.groups ?? []).filter(group => readers.some(tab => tab.group === group.id && here(tab)));
+    add('Groups', 4, groups.map(group => ({text:groupLabel(group), find:groupLabel(group) + ' group', icon:'group',
+      note:plain(group.name).trim() && tabCount(membersOf(group).length), run:() => openGroup(group)})));
+    add('Commands', words.length ? 7 : 9, commands(visible));
+    add('Kept groups', 4, (state.keptGroups ?? []).map(group => ({text:groupLabel(group), find:[groupLabel(group), 'group', ...group.sites ?? []].join(' '),
+      icon:'group', note:plain(group.name).trim() && tabCount(group.count), run:
+() => send('group-open:' + group.id)})));
+  }
+  if (!everything || words.length) {
+    add('Bookmarks', 5, addresses('bookmark', 'star', library.bookmarks));
+    add('History', 5, history);
+  }
+  if (everything) {
+    add('Closed tabs', 6, (state.closed ?? []).map(({n, label}) => ({text:plain(label), find:plain(label) + ' closed', icon:'restore', run:() => send('reopen-closed:' + n)})));
+    if (words.length) sections.sort((a, b) => a.rank - b.rank);
+  } else add('Switch to tab', 5, tabs);
+  return sections;
+}
+function suggest(value, step = 0) {
+  const field = document.activeElement === startSearch ? startSearch : address;
+  if (step && popup === matches) return suggestions.step(step);
+  if (popup === matches) closePopup();
+  if (value.length < 2 || /\s/.test(value) || !state?.library || state.readers?.some(reader => (reader.private || reader.local) && reader.current)) return;
+  const found = search(value, false);
+  if (!found.length) return;
+  suggestions.show(found);
+  openPopup(matches, field);
+  field.setAttribute('aria-activedescendant', 'complete');
+}
+function acceptSuggestion(field, entry = suggestions.chosen()) {
+  if (!entry || popup !== matches) return;
   closePopup();
-  if (tab) return send('select-tab:' + tab);
-  field.value = value;
+  if (!entry.url) return entry.run();
+  field.value = entry.url;
   field.dispatchEvent(new Event('input'));
   field.focus();
   field.setSelectionRange(field.value.length,field.value.length);
 }
+// The command bar lies over the page like a menu and finds everything in one field.
+const commandBar = byId('commandBar');
+const commandField = byId('commandField');
+const commandList = byId('commandList');
+const results = choices(commandList, 'chosen');
+let barOpener = null;
+function findCommands() {
+  results.show(search(commandField.value.trim(), true));
+  const found = results.isOpen();
+  byId('commandStatus').textContent = found ? '' : 'Nothing found on this computer.';
+  if (found) commandField.setAttribute('aria-activedescendant', 'chosen');
+  else commandField.removeAttribute('aria-activedescendant');
+  positionPopup();
+}
+function toggleCommandBar() {
+  if (popup === commandBar) return leaveCommandBar();
+  barOpener = document.activeElement;
+  commandField.value = '';
+  openPopup(commandBar, commandField);
+  findCommands();
+}
+// The keyboard goes back to the page, or to where it was when no page is in front.
+function leaveCommandBar() {
+  closePopup();
+  if (document.querySelector('main').hidden) toPage();
+  else barOpener?.focus({preventScroll:true});
+}
+function runCommand(entry) {
+  if (!entry) return;
+  closePopup();
+  commandField.blur();
+  entry.run();
+  // A new group asks for its name next.
+  if (!popup && !overlayDialogs.size && document.querySelector('main').hidden && document.activeElement === document.body && performance.now() >= nameUntil) toPage();
+}
+commandField.oninput = event => !event.isComposing && findCommands();
+commandField.oncompositionend = () => findCommands();
+commandField.onkeydown = event => {
+  // WebKit can end composition before the Enter that chose the word.
+  if (event.isComposing || event.keyCode === 229) return;
+  // In the words, not in the list as in a menu.
+  if (event.key === 'Home' || event.key === 'End') return event.stopPropagation();
+  if (event.key === 'Enter') !event.repeat && runCommand(results.chosen());
+  else if (event.key === 'Escape') leaveCommandBar();
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') results.step(event.key === 'ArrowUp' ? -1 : 1);
+  else return;
+  event.preventDefault();
+};
+commandList.onmousedown = event => event.preventDefault();
+commandList.onclick = event => runCommand(results.entryOf(event.target.closest('button')));
 matches.onmousedown = event => event.preventDefault();
 matches.onclick = event => {
   const item = event.target.closest('button');
-  if (item) acceptSuggestion(popupAnchor,item);
+  if (item) acceptSuggestion(popupAnchor, suggestions.entryOf(item));
 };
 byId('erase').onmousedown = event => event.preventDefault();
 byId('erase').onclick = () => {
