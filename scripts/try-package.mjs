@@ -5,6 +5,7 @@ import { duplicateLibraries } from './size-guard.mjs';
 import { checkBrowserBuild, detach, diskImage } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
+import { checkBundledLanguages } from './languages.mjs';
 import { failAndRetry } from '../tests/fixtures/retry.mjs';
 import { checkBrowserFiles, checkBrowserLaunch, checkProfile, seedBrowserUpgrade } from '../tests/fixtures/upgrade.mjs';
 import assert from 'node:assert/strict';
@@ -151,6 +152,7 @@ if (platform === 'linux') {
   // The earlier installation already has a CLI, so existence alone cannot prove an upgrade.
   run(file('-standard-setup.exe'), ['/S']);
   checkBrowserUpgrade(app);
+  checkBundledLanguages(join(dir, 'engines', 'tessdata'));
   assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
   checkProfile(kept, settings(), visits, history());
   const standardPrograms = installedPrograms();
@@ -175,6 +177,7 @@ checkProfile(kept, settings(), visits, history());
 
 const installedRoot = platform === 'linux' ? '/usr/lib/QuireHut' : platform === 'darwin' ? dirname(dir) : dir;
 assert.deepEqual(await duplicateLibraries(installedRoot), [], 'The installation contains duplicate shared libraries');
+checkBundledLanguages(join(installedRoot, platform === 'darwin' ? 'Resources' : '', 'engines', 'tessdata'));
 
 // The engine, the worker and the fonts must all be found from the installed place.
 const work = mkdtempSync(join(tmpdir(), 'ff-try-'));
@@ -270,6 +273,9 @@ async function open(app, ...files) {
 if (platform === 'linux') {
   run('chmod', ['+x', file('.AppImage')]);
   checkBrowserUpgrade(file('.AppImage'));
+  const models = 'usr/lib/QuireHut/engines/tessdata';
+  run(file('.AppImage'), ['--appimage-extract', `${models}/*.traineddata`], { cwd: work });
+  checkBundledLanguages(join(work, 'squashfs-root', models));
   close(await open(file('.AppImage'), page));
   await wait(2000);
   checkBrowserFiles(config, priorBrowser);

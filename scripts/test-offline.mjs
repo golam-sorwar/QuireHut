@@ -290,6 +290,14 @@ try {
   assert.ok(ocrFiles.length >= 1);
   assert.match(readFileSync(join(ocrOut, ocrFiles[0]), 'utf8'), /PDF/i);
   record('Scan / OCR', 'recognise text offline');
+  // The installer job supplies the installed CLI. A development build needs only English.
+  if (argValue('--cli')) {
+    const greek = out('greek');
+    runOffline(cli, ['recognise', join(root, 'tests/fixtures/greek.png'), '--languages', 'ell', '--to', 'text', '-o', greek], work);
+    const sentence = readFileSync(join(greek, readdirSync(greek)[0]), 'utf8');
+    assert.match(sentence.normalize('NFC'), /άνθρωποι γεννιούνται/, 'the installer could not read a Greek scan');
+    record('Scan / OCR', 'recognise Greek offline');
+  }
 
   // 4. Video & sound family (when bundled ffmpeg is available)
   const ffmpegCandidates = [

@@ -49,10 +49,14 @@ export function seedBrowserUpgrade(config, version, state = 'ready') {
   const registry = Buffer.from(JSON.stringify(choices).padEnd(512));
   assert.equal(registry.length, 512);
   const url = 'https://example.org/guide';
+  const profile = '1'.repeat(32);
   const examples = {
     'bookmarks-v1.txt': `${url}\n`,
     'session-v1.json': JSON.stringify({ tabs: [{ url, title: 'example.org', pinned: true, suspended: true }], active: 0 }),
     'resources-v1.json': JSON.stringify({ policy: 'balanced', budget: 0, favorites: true, recent: false, reopen: true }),
+    'profiles-v1.json': JSON.stringify({ version: 1, profiles: [{ id: profile, name: 'Work', colour: 'green' }] }),
+    'groups-v1.json': JSON.stringify({ version: 1, groups: [{ profile, name: 'Reference', colour: 'green', tabs: [url] }] }),
+    'tabs-v1.json': JSON.stringify({ version: 1, side: true, width: 280 }),
     'site-prefs.json': JSON.stringify({ alwaysExternal: [], darkened: ['example.org'] }),
     'draft.json': JSON.stringify({ version: 1, revision: 2, transferId: 'a'.repeat(32), text: 'Unfinished trial draft' }),
   };
