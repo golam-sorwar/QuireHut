@@ -75,13 +75,19 @@ describe('The room summaries', () => {
     expect(title(0)).toBe('Needs attention');
     expect(title(1)).toBe('Needs attention');
   });
-  it('keeps small gaps in details and reserves the overview warning for missing core checks', () => {
+  it('never gives the all-clear after even a small gap and still puts urgent findings first', () => {
     const data = reading(10_000_000_000);
+    const summary = () => verdict(findings(data, [], false));
     data.performance!.memoryMissing = 1;
+    expect(summary()).toMatchObject({ title: 'Not fully checked', partial: true });
+    data.performance!.memoryMissing = 0;
     data.apps!.sources[0]!.skipped = 1;
+    expect(summary().title).toBe('Not fully checked');
+    data.apps!.sources[0]!.skipped = 0;
     data.privacy!.sources = [{ name: 'Browser', status: 'In use or locked', count: 0 }];
-    const summary = () => verdict(findings(data, [], undefined));
-    expect(summary()).toMatchObject({ title: 'All good', partial: true, importantGap: false });
+    expect(summary().title).toBe('Not fully checked');
+    data.privacy!.sources = [];
+    expect(verdict(findings(data, [], undefined)).title).toBe('Not fully checked');
     data.apps!.sources[0]!.state = 'unavailable';
     expect(summary().title).toBe('Not fully checked');
     data.apps!.sources[0]!.state = 'checked';

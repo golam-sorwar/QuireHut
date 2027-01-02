@@ -70,15 +70,15 @@ const final = ['Old installers', 'Windows temp files', 'Diagnostic reports', 'Wi
 export function beforeMoving(rows: readonly { kind: PlanKind; item: CareItem }[], days: number | undefined, bin: string) {
   const size = (some: typeof rows) => bytes(some.reduce((sum, row) => sum + row.item.bytes, 0));
   const sources = (some: typeof rows) => listed([...new Set(some.map((row) => row.item.source))]);
-  const trash = rows.filter((row) => onlyTrash.includes(row.kind));
+  const trash = rows.filter((row) => row.item.decision?.destination === 'trash');
   const released = days ? rows.filter((row) => row.item.releases) : [];
   const never = rows.filter(({ item }) => final.includes(item.source) || oldLogs(item.source));
   const copies = rows.filter((row) => row.kind === 'copies');
   const made = rows.filter((row) => !never.includes(row) && row.kind !== 'copies' && row.kind !== 'leftovers');
   const later = !released.length
     ? trash.length === rows.length
-      ? `Space comes back when you empty ${bin}.`
-      : 'Space comes back when you free it in Recovery.'
+      ? `Files still take up space until you empty ${bin}.`
+      : 'You can permanently delete eligible caches afterwards. The change in free space may differ.'
     : released.length === rows.length
       ? `QuireHut deletes the files for good after ${days} days. Until then you can undo.`
       : `QuireHut deletes ${size(released)} for good after ${days} days. The rest waits for you.`;
@@ -149,7 +149,7 @@ export function oldLogs(source: string) {
 }
 
 export function needsTypedDelete(items: readonly CareItem[]) {
-  return !items.length || items.some((item) => !rebuildableCache(item.source));
+  return !items.length || items.some((item) => (item.decision?.typed ?? item.typed) !== false);
 }
 
 export function consequence(source: string, browser: boolean, leftover: boolean) {
@@ -186,7 +186,7 @@ export function cacheImpact(items: readonly CareItem[], kept: ReadonlySet<string
       protected: protect,
     };
     const recent = days > 0 && (!item.modified || at - item.modified < days * 86400000);
-    if (protect || recent) {
+    if (!item.decision?.eligible || protect || recent) {
       blocked.add(index);
       protectedBytes += item.bytes;
     } else group.indices.push(index);

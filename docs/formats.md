@@ -159,6 +159,8 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 - **Check before sharing** looks for hidden details in a PDF or a photo.
 - **Check copies** compares files you choose, such as PDFs, photos and videos.
 
+**Browser caches** need a recognised layout. QuireHut leaves newer or mixed formats it can’t verify in place. Use the browser’s own settings to clear cached files only.
+
 See [what each check can read](limits.md#quirehut-computer-care).
 
 In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).

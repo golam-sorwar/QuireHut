@@ -38,7 +38,7 @@ struct Totals {
 }
 
 fn totals(browser: bool) -> Totals {
-    let Ok(scan) = catalog::discover(browser, &AtomicBool::new(false)) else {
+    let Ok(scan) = catalog::discover(browser, true, false, &AtomicBool::new(false)) else {
         return Totals {
             partial: true,
             ..Totals::default()

@@ -100,37 +100,62 @@ struct Snapshot {
     items: Vec<Reading>,
     partial: bool,
     skipped: usize,
+    /// Even one missing name invalidates an action, not necessarily a CPU estimate.
+    unidentified: bool,
+    /// Names known to the system but not safe to display or lacking a measured start time.
+    /// They can still veto cleanup. Never send them to the page.
+    unmeasured: Vec<String>,
 }
 
 impl Snapshot {
+    fn incomplete(&self) -> bool {
+        self.partial || self.unidentified || self.items.is_empty()
+    }
+
     fn record(&mut self, item: Option<Reading>) {
-        if let Some(item) = item.filter(|p| super::apps::displayable(&p.name)) {
+        if let Some(item) = item {
+            if !super::apps::displayable(&item.name) {
+                self.skip(Some(item.name));
+                return;
+            }
             self.items.push(item);
         } else {
-            self.skipped += 1;
+            self.skip(None);
+        }
+    }
+
+    fn skip(&mut self, name: Option<String>) {
+        self.skipped += 1;
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            self.unmeasured.push(name);
+        } else {
+            self.unidentified = true;
         }
     }
 }
 
 /// A name that ends with `*` stands for all names with that start.
 fn running_in(running: &Snapshot, names: &[&str]) -> bool {
-    running.partial
-        || running.items.is_empty()
-        || running.items.iter().any(|r| {
-            let name = r.name.to_ascii_lowercase();
-            let name = name.strip_suffix(".exe").unwrap_or(&name);
-            names.iter().any(|own| match own.strip_suffix('*') {
-                Some(start) => name.starts_with(start),
-                None => *own == name,
+    running.incomplete()
+        || running
+            .items
+            .iter()
+            .map(|r| &r.name)
+            .chain(&running.unmeasured)
+            .any(|name| {
+                let name = name.to_ascii_lowercase();
+                let name = name.strip_suffix(".exe").unwrap_or(&name);
+                names.iter().any(|own| match own.strip_suffix('*') {
+                    Some(start) => name.starts_with(start),
+                    None => *own == name,
+                })
             })
-        })
 }
 
 /// Process names can veto a cache move, never authorise one. Refuse when a
-/// matching process is found or the whole process list failed, not when an
-/// unrelated process exited or had an undisplayable name.
+/// matching process is found or any live process could not be identified.
 pub(super) fn may_be_running(names: &[&str]) -> bool {
-    running_in(&listed(), names)
+    running_in(&listed(&[]), names)
 }
 
 /// Each process with its start, so a number that is used again counts as another process.
@@ -148,20 +173,24 @@ pub(super) enum ToolActivity {
 }
 
 pub(super) fn tool_activity(own: &[&str], shared: &[CareProgram]) -> ToolActivity {
-    let now = listed();
-    if now.partial || now.items.is_empty() {
+    let now = listed(shared);
+    if now.incomplete() {
         return ToolActivity::Open;
     }
     let mut found = HashMap::<_, Processes>::new();
-    for item in &now.items {
-        let name = item.name.to_ascii_lowercase();
+    let measured = now.items.iter().map(|p| (&p.name, Some((p.pid, p.start))));
+    for (name, instance) in measured.chain(now.unmeasured.iter().map(|name| (name, None))) {
+        let name = name.to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
         // Linux shows the title that a tool gives itself, such as `npm install`.
         if own.contains(&name.split(' ').next().unwrap_or(name)) {
             return ToolActivity::Open;
         }
         if let Some(program) = shared.iter().find(|program| program.names().contains(&name)) {
-            found.entry(*program).or_default().insert((item.pid, item.start));
+            let Some(instance) = instance else {
+                return ToolActivity::Open;
+            };
+            found.entry(*program).or_default().insert(instance);
         }
     }
     if found.is_empty() {
@@ -193,12 +222,16 @@ pub(super) fn set_test_programs(names: &[&str]) {
     TEST_PROGRAMS.with(|slot| *slot.borrow_mut() = Some(list));
 }
 
-fn listed() -> Snapshot {
+fn listed(shared: &[CareProgram]) -> Snapshot {
     #[cfg(test)]
     if let Some(names) = TEST_PROGRAMS.with(|list| list.borrow().clone()) {
         return made_up(&names);
     }
     let names = MADE_UP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    #[cfg(windows)]
+    let capture = || process_snapshot(Some(shared));
+    #[cfg(not(windows))]
+    let _ = shared;
     names.map_or_else(capture, |names| made_up(&names))
 }
 
@@ -455,14 +488,20 @@ fn capture() -> Snapshot {
     // SAFETY: PROC_UID_ONLY (4) lists the current user's process IDs in a byte-bounded array.
     let uid = unsafe { libc::geteuid() };
     let bytes = unsafe { libc::proc_listpids(4, uid, ids.as_mut_ptr().cast(), size_of_val(ids.as_slice()) as i32) };
-    out.partial = bytes <= 0 || bytes as usize >= size_of_val(ids.as_slice());
+    out.partial = bytes <= 0
+        || bytes as usize >= size_of_val(ids.as_slice())
+        || !(bytes as usize).is_multiple_of(size_of::<i32>());
     for pid in ids.into_iter().take(bytes.max(0) as usize / size_of::<i32>()) {
+        // SAFETY: taskallinfo is a C structure of integers. Require both the full
+        // result size and a matching owner again, since list membership can change.
+        let mut info: libc::proc_taskallinfo = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&info) as i32;
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKALLINFO, 0, (&raw mut info).cast(), size) };
+        if n == 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            out.skipped += 1;
+            continue;
+        }
         out.record((|| {
-            // SAFETY: taskallinfo is a C structure of integers. Require both the full
-            // result size and a matching owner again, since list membership can change.
-            let mut info: libc::proc_taskallinfo = unsafe { std::mem::zeroed() };
-            let size = size_of_val(&info) as i32;
-            let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKALLINFO, 0, (&raw mut info).cast(), size) };
             let b = info.pbsd;
             if n != size || b.pbi_uid != uid || b.pbi_pid != pid as u32 {
                 return None;
@@ -537,24 +576,22 @@ fn capture() -> Snapshot {
             out.partial = true;
             break;
         }
-        let Ok(file) = fs::File::open(format!("/proc/{pid}/stat")) else {
-            out.skipped += 1;
-            continue;
+        let read = || -> std::io::Result<Option<String>> {
+            let file = fs::File::open(format!("/proc/{pid}/stat"))?;
+            if file.metadata()?.uid() != uid {
+                return Ok(None);
+            }
+            let mut line = String::new();
+            file.take(4096).read_to_string(&mut line)?;
+            Ok(Some(line))
         };
-        let Ok(meta) = file.metadata() else {
-            out.skipped += 1;
-            continue;
-        };
-        if meta.uid() != uid {
-            continue;
+        match read() {
+            Ok(Some(line)) => out.record(u64::try_from(page).ok().and_then(|page| linux_stat(&line, pid, page))),
+            Ok(None) => {}
+            // A process can exit between enumeration and reading its stat file.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => out.skipped += 1,
+            Err(_) => out.skip(None),
         }
-        let mut line = String::new();
-        out.record(
-            file.take(4096)
-                .read_to_string(&mut line)
-                .ok()
-                .and_then(|_| linux_stat(&line, pid, u64::try_from(page).ok()?)),
-        );
     }
     out
 }
@@ -571,9 +608,14 @@ fn capacity(elapsed: Duration) -> Option<f64> {
 
 #[cfg(windows)]
 fn capture() -> Snapshot {
+    process_snapshot(None)
+}
+
+#[cfg(windows)]
+fn process_snapshot(shared: Option<&[CareProgram]>) -> Snapshot {
     use std::mem::size_of;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE},
         System::{
             Diagnostics::ToolHelp::*,
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
@@ -610,10 +652,21 @@ fn capture() -> Snapshot {
             }
             let pid = info.th32ProcessID;
             let mut id = 0;
+            // The snapshot still names a protected process when its counters cannot be read.
+            let name = || String::from_utf16(&info.szExeFile[..info.szExeFile.iter().position(|v| *v == 0)?]).ok();
             if ProcessIdToSessionId(pid, &mut id) == 0 {
-                out.skipped += 1;
+                out.skip(name());
             } else if id == session {
-                out.record((|| {
+                let reading = (|| {
+                    // Cleanup needs a fresh list, but only shared tools need start times.
+                    // Keep our own process as evidence that the census succeeded.
+                    if let Some(programs) = shared {
+                        let lower = name()?.to_ascii_lowercase();
+                        let exe = lower.strip_suffix(".exe").unwrap_or(&lower);
+                        if pid != std::process::id() && !programs.iter().any(|p| p.names().contains(&exe)) {
+                            return None;
+                        }
+                    }
                     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                     if handle.is_null() {
                         return None;
@@ -628,26 +681,36 @@ fn capture() -> Snapshot {
                     };
                     // SAFETY: EX2 begins with the requested base structure. Older systems may
                     // leave the extended field untouched. Do not substitute resident memory.
-                    let reported = K32GetProcessMemoryInfo(handle, (&raw mut m).cast(), len) != 0;
+                    let reported = shared.is_none() && K32GetProcessMemoryInfo(handle, (&raw mut m).cast(), len) != 0;
                     CloseHandle(handle);
-                    let memory = memory::private_bytes(pid, reported, m.PrivateWorkingSetSize, m.WorkingSetSize);
+                    let memory = if shared.is_none() {
+                        memory::private_bytes(pid, reported, m.PrivateWorkingSetSize, m.WorkingSetSize)
+                    } else {
+                        None
+                    };
                     if !timed {
                         return None;
                     }
                     let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-                    let name =
-                        String::from_utf16(&info.szExeFile[..info.szExeFile.iter().position(|v| *v == 0)?]).ok()?;
                     Some(Reading {
                         pid,
                         parent: info.th32ParentProcessID,
-                        name,
+                        name: name()?,
                         start: ticks(start),
                         time: ticks(kernel).checked_add(ticks(user))?,
                         memory,
                     })
-                })());
+                })();
+                if reading.is_some() {
+                    out.record(reading);
+                } else {
+                    out.skip(name());
+                }
             }
             ok = Process32NextW(snapshot, &mut info);
+            if ok == 0 && GetLastError() != ERROR_NO_MORE_FILES {
+                out.partial = true;
+            }
         }
         CloseHandle(snapshot);
     }
@@ -856,8 +919,8 @@ mod tests {
             name: "Finder".into(),
             ..row(10, 1, 1)
         }));
-        // Unreadable process and oddly named unrelated processes increment `skipped`.
-        snap.record(None);
+        // A known name without performance counters still identifies the program.
+        snap.skip(Some("Unrelated.exe".into()));
         snap.record(Some(Reading {
             name: "tmux: server".into(),
             ..row(11, 1, 1)
@@ -868,31 +931,20 @@ mod tests {
         }));
         assert_eq!(snap.skipped, 3);
         assert!(!running_in(&snap, &editor));
+        assert!(running_in(&snap, &["unrelated"]));
 
         // Still refuse when the editor itself is running (case-insensitive and .exe).
-        let mut with_editor = Snapshot {
-            items: snap
-                .items
-                .iter()
-                .map(|r| Reading {
-                    name: r.name.clone(),
-                    ..*r
-                })
-                .collect(),
-            partial: false,
-            skipped: snap.skipped,
-        };
-        with_editor.record(Some(Reading {
+        snap.record(Some(Reading {
             name: "Code.exe".into(),
             ..row(13, 1, 1)
         }));
-        assert!(running_in(&with_editor, &editor));
+        assert!(running_in(&snap, &editor));
 
         // Still refuse when the whole process list failed or returned nothing.
         let partial = Snapshot {
             items: vec![row(10, 1, 1)],
             partial: true,
-            skipped: 0,
+            ..Default::default()
         };
         assert!(running_in(&partial, &editor));
         assert!(running_in(&Snapshot::default(), &editor));
@@ -908,5 +960,20 @@ mod tests {
         let own = own.strip_suffix(".exe").unwrap_or(&own);
         assert!(may_be_running(&[own]));
         assert!(!may_be_running(&["quirehut-absent-editor-fixture"]));
+    }
+
+    #[test]
+    fn one_unidentified_process_cannot_establish_that_an_app_is_closed() {
+        let mut snap = made_up(&[]);
+        let browsers = ["chrome", "firefox*"];
+        assert!(!running_in(&snap, &browsers));
+        snap.skip(Some("Chrome.exe".into()));
+        assert!(running_in(&snap, &browsers));
+        assert!(!running_in(&snap, &["code"]));
+        snap.record(None);
+        assert!(running_in(&snap, &["code"]));
+        set_test_programs(&[""]);
+        assert!(may_be_running(&browsers));
+        assert_eq!(tool_activity(&["cargo"], &[]), ToolActivity::Open);
     }
 }

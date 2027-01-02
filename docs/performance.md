@@ -20,6 +20,8 @@ In a [scrolling check](benchmarks.md#scanned-pdf-scrolling-on-linux) at double d
 
 ## QuireHut Computer Care
 
+A [check on Linux](benchmarks.md#quirehut-computer-care-checks-on-linux) with 4,500 generated browser cache files took a median of 1.07 seconds, the same as in 1.8.0. Peak memory was 387 MiB, up from 378 MiB in 1.8.0. Checking again now measures the drive afresh, which takes more processor time. These were development builds.
+
 On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. A later version moved 2,000 similar files in about 1.6 seconds, where the earlier one took about 13.5 seconds on the same Mac. These times measure a local move and restore, without a permanent deletion.
 
 A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.

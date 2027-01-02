@@ -382,11 +382,24 @@ impl Reviews {
         grant: Option<&str>,
         work: impl FnOnce(Option<Scope>, &AtomicBool) -> Result<T>,
     ) -> Result<T> {
+        self.task_with_discard(id, grant, work, drop)
+    }
+
+    fn task_with_discard<T>(
+        &self,
+        id: &str,
+        grant: Option<&str>,
+        work: impl FnOnce(Option<Scope>, &AtomicBool) -> Result<T>,
+        discard: impl FnOnce(T),
+    ) -> Result<T> {
         let (scope, stop) = self.begin(id, grant)?;
         let turn = Turn { reviews: self, id };
         let result = work(scope, &stop);
         drop(turn);
         if stop.load(Relaxed) {
+            if let Ok(value) = result {
+                discard(value);
+            }
             Err(FfError::Cancelled)
         } else {
             result

@@ -84,6 +84,10 @@ fn consent_names_every_sample_and_accounts_for_the_same_bytes_only_once() {
     let mut total = 0;
     for (i, (dir, kind, category)) in MAC.iter().copied().enumerate() {
         let (bytes, disk) = sample(&home, dir, if kind == "other" { 1 } else { 1 + i % 3 });
+        if matches!(kind, "cache" | "packages" | "models") {
+            let key = (kind != "models").then(|| format!("{kind}|{category}"));
+            assert_eq!(super::review_area(&Path::new(dir).join("item")), key, "{dir}");
+        }
         let tuple = expected
             .entry((kind.to_string(), category.to_string()))
             .or_insert((0_u64, 0_u64, 0_usize));

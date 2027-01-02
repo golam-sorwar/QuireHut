@@ -45,6 +45,8 @@ jobs:
       - name: Build and verify documentation
         working-directory: docs
         run: |
+          npm install --global --ignore-scripts --no-fund --no-audit npm@12
+          npm --version
           npm ci --ignore-scripts --no-fund --no-audit
           npm run build
       # The README shows this picture. Without it the README has a gap, so the website stays as it is.

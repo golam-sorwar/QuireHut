@@ -112,7 +112,24 @@ it('keeps project folders read-only and withholds the size of an incomplete buil
 it.each(['Cargo downloads', 'Go module downloads', 'Composer downloads'])(
   'protects %s until the offline choice changes',
   (source) => {
-    const item = { id: 'opaque', name: 'Example', keeper: null, bytes: 1024, modified: 200, source };
+    const item = {
+      id: 'opaque',
+      name: 'Example',
+      keeper: null,
+      bytes: 1024,
+      modified: 200,
+      source,
+      decision: {
+        eligible: true,
+        suggested: false,
+        reversible: true,
+        destination: 'recovery',
+        reason: 'Review first.',
+        group: 'packages',
+        discardable: true,
+        typed: true,
+      } as const,
+    };
     expect(cacheImpact([item], new Set(), true, 0, 1000).blocked.has(0)).toBe(true);
     expect(cacheImpact([item], new Set(), false, 0, 1000).blocked.has(0)).toBe(false);
     expect(cacheImpact([item], new Set([source]), false, 0, 1000).blocked.has(0)).toBe(true);

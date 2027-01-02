@@ -26,6 +26,17 @@ const cache: CareItem = {
   keeper: null,
   modified: 1000,
   bytes: 42,
+  discardable: true,
+  decision: {
+    eligible: true,
+    suggested: false,
+    reversible: true,
+    destination: 'recovery',
+    reason: 'Review first.',
+    group: 'cache',
+    discardable: true,
+    typed: true,
+  },
 };
 const other = { ...cache, id: 'secret-other', name: 'Cache item two', bytes: 123 };
 const copy = { ...cache, name: 'Copies / demo.pdf', source: 'Exact copy', keeper: 'Originals / demo.pdf' };
@@ -489,9 +500,23 @@ describe('cleanup review and recovery', () => {
 
   it('uses one confirm button for compiled scripts and browser caches and keeps DELETE for package downloads', async () => {
     const { panel, click } = open();
-    const scriptItem = { ...cache, id: 'scr-1', source: 'VS Code · compiled scripts', name: 'Cache item s' };
-    const browserItem = { ...cache, id: 'brw-1', source: 'Chrome · Default', name: 'Cache item b' };
-    const pkgItem = { ...cache, id: 'pkg-1', source: 'npm downloads', name: 'Cache item p' };
+    const scriptItem = {
+      ...cache,
+      decision: undefined,
+      typed: false,
+      id: 'scr-1',
+      source: 'VS Code · compiled scripts',
+      name: 'Cache item s',
+    };
+    const browserItem = {
+      ...cache,
+      decision: undefined,
+      typed: false,
+      id: 'brw-1',
+      source: 'Chrome · Default',
+      name: 'Cache item b',
+    };
+    const pkgItem = { ...cache, decision: undefined, typed: true, id: 'pkg-1', source: 'npm downloads', name: 'Cache item p' };
     call.mockResolvedValueOnce({
       unavailable: 0,
       released: 0,

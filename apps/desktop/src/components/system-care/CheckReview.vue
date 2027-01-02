@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, markRaw, ref, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
-import { groups, keyFor, total, type eligibleRows, type PlanKind } from '@/lib/system-care/check';
-import { consequence, download } from '@/lib/system-care/cleanup/impact';
+import { groups, keyFor, protectedSource, type eligibleRows, type PlanKind, type Safety } from '@/lib/system-care/check';
+import { coverageGaps, incomplete } from '@/lib/system-care/coverage';
 import { savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
@@ -15,59 +15,69 @@ const sort = ref('size');
 const group = ref('');
 const focus = ref('');
 const here = computed(() => props.rows.filter((row) => row.kind === props.mode));
-const sources = computed(() =>
-  [...new Set(here.value.map((row) => row.item.source))]
-    .map((name) => {
-      const rows = here.value.filter((row) => row.item.source === name);
-      return { name, size: total(rows.map((r) => r.item)), safety: rows[0]!.safety };
-    })
-    .sort((a, b) => b.size - a.size),
-);
-const items = computed(() =>
-  here.value
+const sources = computed(() => {
+  const byName = new Map<string, { name: string; size: number; safety: Safety | 'Review individually' }>();
+  for (const { item, safety } of here.value) {
+    const name = item.source;
+    const source = byName.get(name);
+    if (!source) byName.set(name, { name, size: item.bytes, safety });
+    else {
+      source.size += item.bytes;
+      if (source.safety !== safety) source.safety = 'Review individually';
+    }
+  }
+  return [...byName.values()].sort((a, b) => b.size - a.size);
+});
+const items = computed(() => {
+  const search = query.value.toLowerCase().trim();
+  const source = group.value;
+  const bySize = sort.value === 'size';
+  return here.value
     .filter(
       ({ item }) =>
-        (!group.value || group.value === item.source) &&
-        (item.name + ' ' + item.source).toLowerCase().includes(query.value.toLowerCase().trim()),
+        (!source || source === item.source) && (!search || (item.name + ' ' + item.source).toLowerCase().includes(search)),
     )
-    .sort(({ item: a }, { item: b }) => (sort.value === 'size' ? b.bytes - a.bytes : a.modified - b.modified)),
-);
+    .sort(({ item: a }, { item: b }) => (bySize ? b.bytes - a.bytes : a.modified - b.modified));
+});
 watch(items, () => {
   page.value = 0;
   focus.value = '';
 });
-const current = computed(() => items.value.find((r) => r.item.id === focus.value) ?? items.value[0]);
-const covered = computed(() => props.plan?.sources.filter((s) => !['Missing', 'Checked'].includes(s.status)) ?? []);
-const visible = computed(() => items.value.filter((r) => r.allowed).map((r) => r.item.id));
-const selected = computed(() => new Set(keys.value));
+const shown = computed(() => items.value.slice(page.value * 80, page.value * 80 + 80));
+const current = computed(() => shown.value.find((r) => r.item.id === focus.value) ?? shown.value[0]);
+const ignored = computed(() => current.value && protectedSource(current.value.item.source, settings.careIgnored));
+const gaps = computed(() => coverageGaps(props.plan));
+const visible = computed(() => shown.value.filter((r) => r.allowed).map((r) => r.item.id));
+// Each change replaces the set. Checkbox bindings need not traverse it for every visible file.
+const selected = computed<Set<string>>({
+  get: () => markRaw(new Set(keys.value)),
+  set: (ids: Set<string>) => (keys.value = [...ids]),
+});
 const all = computed(() => !!visible.value.length && visible.value.every((id) => selected.value.has(id)));
 function toggle() {
-  const shown = new Set(visible.value);
-  const others = keys.value.filter((id) => !shown.has(id));
+  const ids = new Set(visible.value);
+  const others = keys.value.filter((id) => !ids.has(id));
   keys.value = all.value ? others : [...others, ...visible.value];
 }
 </script>
 <template>
-  <div v-if="plan === null" class="care-note" role="status">
-    Could not check these caches. Go back to results and check again.
-  </div>
+  <div v-if="plan === null" class="care-note" role="status">Could not check these files. Go back to results and check again.</div>
   <template v-else>
     <div v-if="mode === 'privacy'" class="care-note">
-      Page cache files at least seven days old. A packed cache on Windows moves as a whole, with newer files. Only this device.
+      Page cache files at least seven days old. A packed cache moves as a whole, including newer files. Only this device.
       Passwords, open tabs, cookies and history stay in place. Quit browsers first.
     </div>
-    <details v-if="covered.length || plan.limited || plan.skipped" class="coverage">
-      <summary>What could not be checked?</summary>
-      <p v-if="plan.limited">Only part of these locations was checked. Review another batch after moving files.</p>
-      <p v-if="plan.skipped">{{ plural(plan.skipped, 'item') }} skipped, including recent or unverified files.</p>
-      <p v-for="source in covered" :key="source.name">{{ source.name }} · {{ source.status }}</p>
+    <details v-if="gaps.length" class="coverage">
+      <summary>Not fully checked · See why</summary>
+      <template v-for="gap in gaps" :key="gap.state">
+        <p v-for="(row, index) in gap.rows" :key="index">
+          <bdi>{{ row.name }}</bdi> · {{ gap.title }}. {{ row.words }}
+        </p>
+      </template>
     </details>
-    <p v-if="!here.length" class="care-note">
-      {{
-        covered.length || plan.limited
-          ? 'No eligible files in the locations checked.'
-          : 'Nothing to clean here. That is a good result.'
-      }}
+    <p v-if="plan.skipped" class="hint">{{ plural(plan.skipped, 'item') }} skipped, including recent or unverified files.</p>
+    <p v-if="!here.length" class="care-note" role="status">
+      {{ incomplete(plan) ? 'No files to review in the part checked.' : 'No matching files in this check.' }}
     </p>
     <div v-else class="review">
       <aside class="groups care-card">
@@ -104,10 +114,10 @@ function toggle() {
           <button class="btn" :disabled="(page + 1) * 80 >= items.length" @click="page++">Next</button>
         </div>
         <ul class="care-list scroll" aria-label="Reviewed cache files">
-          <li v-for="row in items.slice(page * 80, page * 80 + 80)" :key="row.item.id" :class="{ pointed: row === current }">
+          <li v-for="row in shown" :key="row.item.id" :class="{ pointed: row === current }">
             <input
               type="checkbox"
-              v-model="keys"
+              v-model="selected"
               :value="row.item.id"
               :aria-label="'Select ' + row.item.source + ' ' + row.item.name"
               :disabled="!row.allowed"
@@ -129,31 +139,18 @@ function toggle() {
         <span class="hint">{{
           current.item.modified ? 'Changed ' + new Date(current.item.modified).toLocaleDateString() : 'Date unknown'
         }}</span>
-        <p>
-          {{
-            download(current.item.source)
-              ? 'A package download. Keep it if you work offline. It may be unavailable later.'
-              : mode === 'privacy'
-                ? 'A local page resource. Pages may need to download it again.'
-                : mode === 'copies'
-                  ? 'The contents matched. Keep ' + (current.item.keeper ?? 'the chosen original') + '.'
-                  : mode === 'project'
-                    ? 'A build tool made this file. Your next build may take longer. Stop builds before moving it.'
-                    : mode === 'leftovers'
-                      ? 'A removed app used this cache. Keep it if you plan to reinstall.'
-                      : consequence(current.item.source, false, false)
-          }}
+        <p v-if="ignored">You chose to leave this source in place. You can change that in the ignore list.</p>
+        <p v-else>{{ current.item.decision?.reason || 'QuireHut couldn’t verify this item. Leave it in place.' }}</p>
+        <p v-if="current.item.keeper">
+          Keep <bdi>{{ current.item.keeper }}</bdi>.
         </p>
-        <p v-if="current.allowed">
-          You can undo the move in Recovery.
-          {{
-            mode === 'cleanup' || mode === 'privacy'
-              ? 'Deleting the held copy ends undo.'
-              : 'After review, you can restore these files or move them to Trash.'
-          }}
+        <p v-if="current.allowed && current.item.decision">
+          <template v-if="current.item.decision.reversible">You can undo the move while Recovery holds the files.</template>
+          <template v-else>QuireHut cannot undo this change.</template>
+          <template v-if="current.item.decision.destination === 'trash'"> You can send them to the Trash later.</template>
         </p>
         <button
-          v-if="mode !== 'leftovers' && !settings.careIgnored.includes(keyFor(current.item.source))"
+          v-if="mode !== 'leftovers' && !ignored"
           class="btn"
           type="button"
           :disabled="!!savingSettings"
@@ -162,7 +159,9 @@ function toggle() {
         >
           <AppIcon name="shield" :size="16" />Always leave this
         </button>
-        <p class="hint">Applies to all files from {{ keyFor(current.item.source) }}.</p>
+        <p v-if="mode !== 'leftovers'" class="hint">
+          Applies to all files from <bdi>{{ keyFor(current.item.source) }}</bdi>.
+        </p>
       </aside>
     </div>
   </template>
@@ -207,6 +206,11 @@ function toggle() {
 }
 .coverage {
   font-size: 13px;
+}
+.coverage,
+.why,
+.source {
+  overflow-wrap: anywhere;
 }
 summary {
   cursor: pointer;

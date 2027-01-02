@@ -1,19 +1,15 @@
 One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
-## New in 1.8.0
+## New in 1.9.0
 
-Open **All tools → Studios → PDF Studio** to read or edit a PDF. You can also start with a task. The same four shortcuts appear above the open page.
+Computer Care shows what it can move, what it left alone and how much free space actually changed.
 
-- **Compress** a copy for an upload and check its actual size.
-- **Merge** PDFs and pictures in the order you choose.
-- **Split** selected pages into **One PDF** or **Separate files**.
-- **Convert** a PDF to Word, Excel, pictures or text. For the other direction, choose **Create PDF**.
+- **Check** your computer. See which locations were empty, in use or only partly checked. You can recheck a group after closing an app or reviewing access.
+- **Review** the suggestions. Only recognised caches that apps can rebuild can be selected for you. From Hidden Space, open a review of just the matching files.
+- **Move to Recovery** when you are ready. Moving files on the same drive may free no space. The result shows the measurement separately from the amount held.
+- **Undo** while files are held, or confirm permanent deletion of eligible caches from this move. You see a fresh measurement afterwards.
 
-Older tool names still work in search. For example, “Extract pages” finds **Save selected pages as PDF**. Use **Convert image** for pictures.
-
-**Markdown Studio** keeps the spacing in text drawings, folder trees and aligned columns in the preview. Choose **Expand** for a wider view.
-
-The setup window has a new look. On Windows and Linux it also shows how much has been copied.
+Your existing Recovery records and automatic release preference stay as they were. Automatic release starts off. If Computer Care cannot verify a browser cache, use the browser’s own controls to clear cached files.
 
 ## Download
 
@@ -21,10 +17,10 @@ One file for each system. Check it against the checksum on this page before you 
 
 | Your computer | Download | Then |
 | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-windows-x64-setup.exe) | Open the file. Everything is included, and set-up needs no internet |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-macos-apple-silicon.dmg) | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-macos-intel.dmg) | Drag the application to *Applications* |
-| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/QuireHut-linux-x64.AppImage) | Allow the file to run under *Properties*, then open it |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-windows-x64-setup.exe) | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-macos-apple-silicon.dmg) | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-macos-intel.dmg) | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/QuireHut-linux-x64.AppImage) | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
@@ -32,7 +28,7 @@ The other files in the list below are for updates and for checking. You don't ne
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.8.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.9.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)

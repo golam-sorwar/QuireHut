@@ -373,12 +373,7 @@ const advice: Record<string, Advice> = {
     'Review large files',
   ],
 };
-const scripts: Record<string, string> = {
-  codeCache: 'VS Code',
-  codiumCache: 'VSCodium',
-  cursorCache: 'Cursor',
-  windsurfCache: 'Windsurf',
-};
+const scripts = new Set(['codeCache', 'codiumCache', 'cursorCache', 'windsurfCache']);
 export interface Place extends CareHiddenPlace {
   key: string;
   answer: Answer;
@@ -388,46 +383,58 @@ export interface Place extends CareHiddenPlace {
   returns: string;
   action: Action;
   button: string;
-  group?: string;
+  review?: { ids: string[]; bytes: number };
 }
+
+function matchesArea(row: CareHiddenPlace, g: CareGroup) {
+  if (g.area !== row.kind + '|' + row.category || g.safety === 'Protected') return false;
+  if (scripts.has(row.kind))
+    return (
+      g.reviewGroup === 'cache' &&
+      g.kind === 'cleanup' &&
+      g.safety === 'Rebuilds itself' &&
+      row.category === 'App caches' &&
+      g.count === row.files &&
+      g.bytes === row.logical
+    );
+  if (g.reviewGroup === 'packages') return g.kind === 'cleanup' || g.kind === 'folders';
+  if (row.kind !== 'cache') return false;
+  return (g.reviewGroup === 'browser' && g.kind === 'privacy') || (g.reviewGroup === 'cache' && g.kind === 'cleanup');
+}
+
+function matchingReview(row: CareHiddenPlace, groups: CareGroup[]) {
+  if (!scripts.has(row.kind) && row.kind !== 'cache' && row.kind !== 'packages') return;
+  if (![row.files, row.logical, row.allocated].every((n) => known(n) && n > 0)) return;
+  const ids = new Set<string>();
+  let bytes = 0;
+  for (const g of groups) {
+    if (!matchesArea(row, g)) continue;
+    if (!g.key || !g.count || g.ids.length !== g.count || !known(g.bytes) || !g.bytes) return;
+    for (const id of g.ids) {
+      if (!id || ids.has(id)) return;
+      ids.add(id);
+    }
+    bytes += g.bytes;
+  }
+  // The map measures blocks. Compare file sizes only with the logical total.
+  if (bytes && bytes <= row.logical && ids.size <= row.files) return { ids: [...ids], bytes };
+}
+
 export function describe(row: CareHiddenPlace, groups: CareGroup[], platform: string): Place {
-  const script = Object.hasOwn(scripts, row.kind) ? scripts[row.kind] : undefined;
-  // The cleanup scan is independent. A label, a path or a similar total
-  // alone cannot make a hidden category eligible for the shared review.
-  const matches =
-    script &&
-    row.category === 'App caches' &&
-    row.name === script + ' · compiled scripts' &&
-    known(row.files) &&
-    row.files > 0 &&
-    known(row.allocated) &&
-    row.allocated > 0 &&
-    known(row.logical) &&
-    row.logical > 0
-      ? groups.filter(
-          (g) =>
-            g.kind === 'cleanup' &&
-            g.safety === 'Rebuilds itself' &&
-            g.name === row.name &&
-            g.count === row.files &&
-            g.bytes === row.logical &&
-            g.key &&
-            g.ids.length === g.count &&
-            g.ids.every(Boolean) &&
-            new Set(g.ids).size === g.count,
-        )
-      : [];
-  const eligible = matches.length === 1 ? matches[0] : undefined;
+  const script = scripts.has(row.kind);
+  const review = matchingReview(row, groups);
   const base = Object.hasOwn(advice, row.kind) ? advice[row.kind] : undefined;
   let [answer, icon, what, effect, returns, action = 'leave', button = 'OK, leave it'] =
     (script ? advice.cache : base) ?? advice.other!;
-  if (eligible) {
-    answer = 'safe';
-    what = 'Old compiled scripts checked separately for cleanup.';
-    effect = 'The editor may start more slowly once.';
-    returns = 'Yes. The editor recreates these files.';
+  if (review) {
+    answer = script ? 'safe' : 'choice';
+    if (script) {
+      what = 'Old compiled scripts checked separately for cleanup.';
+      effect = 'The editor may start more slowly once.';
+      returns = 'Yes. The editor recreates these files.';
+    }
     action = 'review';
-    button = eligible.selected ? 'Review selection' : 'Add to Clean up';
+    button = row.kind === 'packages' ? 'Review package downloads' : 'Review caches';
   }
   if ((action === 'settings' && platform !== 'windows') || (action === 'linux' && platform !== 'linux')) {
     action = 'leave';
@@ -458,7 +465,7 @@ export function describe(row: CareHiddenPlace, groups: CareGroup[], platform: st
     returns,
     action,
     button,
-    group: eligible?.key,
+    review,
   };
 }
 export function hiddenAmount(drive?: CareFolder | null) {
