@@ -1018,19 +1018,15 @@ impl CheckedStore {
     }
 
     fn unchanged(&self, stamp: &StoreStamp) -> bool {
-        if self.stamp != *stamp {
-            return false;
-        }
+        let unchanged = self.stamp == *stamp;
         #[cfg(target_os = "linux")]
-        {
-            self.changes.as_ref().is_some_and(|watch| {
+        let unchanged = unchanged
+            && self.changes.as_ref().is_some_and(|watch| {
                 (&watch.0)
                     .read(&mut [0; 4096])
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        true
+            });
+        unchanged
     }
 }
 
@@ -1302,15 +1298,19 @@ impl<'a> Rules<'a> {
                         self.checked_stores.remove(&source.dir);
                         return false;
                     }
-                    self.checked_stores.insert(
-                        source.dir.clone(),
-                        CheckedStore {
-                            stamp,
-                            valid,
-                            #[cfg(target_os = "linux")]
-                            changes,
-                        },
-                    );
+                    // Windows can report the same directory time and length before and after
+                    // a neighbour appears or disappears. Never reuse either verdict there.
+                    if !cfg!(windows) {
+                        self.checked_stores.insert(
+                            source.dir.clone(),
+                            CheckedStore {
+                                stamp,
+                                valid,
+                                #[cfg(target_os = "linux")]
+                                changes,
+                            },
+                        );
+                    }
                     valid
                 }
             };
