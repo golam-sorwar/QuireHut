@@ -209,6 +209,11 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
           next: 'Nothing was applied, and your file is unchanged. Discard the entry on Home and make the changes again.',
         };
       return renaming(e.detail) ?? { title: capital(e.detail), next: 'Check what you chose and try again.' };
+    case 'systemDecoderMissing':
+      return {
+        title: 'This video can’t be opened on this computer',
+        next: 'Windows needs its HEVC extension to open this video. You can get it from the Microsoft Store.',
+      };
     case 'workerCrashed':
       return { title: 'Processing stopped unexpectedly', next: 'Your original is unchanged. Try again.' };
     case 'io':
@@ -300,6 +305,7 @@ const notes: Record<string, string> = {
   'first-frame-only': 'Only the first frame was kept',
   'first-page-only': 'Only the first page was used',
   'primary-image-only': 'Only the main picture was used',
+  'raw-preview-used': 'This is the preview from the camera, not the full RAW photo.',
   'metadata-dropped': 'Camera details aren’t stored in this format',
   'dimensions-reduced': 'Dimensions were reduced to meet the size limit',
   'signature-removed': 'This copy is no longer signed',
@@ -318,7 +324,7 @@ const notes: Record<string, string> = {
   'already-small': 'No smaller version was found, so the original was kept',
   'small-print': 'Check that small text in pictures is still readable',
   'crop-is-reversible': 'Cropped content is hidden, not deleted',
-  'text-became-pixels': 'The redacted copy is made of page pictures. Run text recognition to search it',
+  'text-became-pixels': 'The redacted pages are saved as pictures. Run text recognition to search them',
   'no-permissions-password': 'The limits can be removed from a copy',
   'pages-without-text': 'Some pages have no text',
   'comments-without-appearance':
@@ -341,7 +347,10 @@ const notes: Record<string, string> = {
   'layers-merged': 'The finished picture stored in the file was used, not its layers',
   'machine-translation': 'Made by a small local model. Have somebody who reads both languages check it',
   'translated-twice': 'Translated by way of English, which loses more than a direct model',
+  'text-did-not-fit': 'Some translated text did not fit on the page even at a smaller size',
+  'translation-not-placed': 'Some translated text could not be placed and was left as before',
   'detail-invented': 'Fine detail was made up by a local model. Not for evidence or identity photos',
+  'invented-detail': 'The filled part is made up from its surroundings.',
   'check-edges': 'Look closely at hair, glass and fine edges',
   'no-scanned-pages': 'Every page already contains text',
   'av1-instead':
@@ -420,6 +429,8 @@ const detailed: Record<string, string> = {
   'html-no-pages': 'A web page has no pages, so margins, headers, footers and page numbers are left out',
   'markdown-no-look': 'Only the source and its files leave, without page settings',
   'svg-drawings-only': 'Only drawings leave. Text, tables and formulas do not',
+  'transitions-not-applied': 'Transitions were left out of this video. The clips were joined one after another',
+  'subtitles-not-applied': 'Subtitles were left out of this video. Save them as a subtitle file instead',
 };
 export function note(w: Warning): string {
   if (w.code === 'media-repaired') return `Saved without converting: ${w.detail}`;
@@ -460,6 +471,20 @@ export function note(w: Warning): string {
   if (w.code === 'direction-unknown') return 'It has too few clear letters to tell which way is up';
   if (w.code === 'crop-hides') return 'The hidden part of the picture stays in the file';
   if (w.code === 'pictures-skipped') return `Pictures not extracted: ${w.detail}`;
+  if (w.code === 'same-words-elsewhere')
+    return `The same words are also on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail}. Mark them too if they are private.`;
+  if (w.code === 'rebuilt-page-pictures')
+    return `The copy keeps only the visible background on pages ${w.detail}. The text above it stays selectable.`;
+  if (w.code === 'kept-pages-rasterized')
+    return `To remove hidden information, the copy also saves these unmarked pages as pictures — ${w.detail}.`;
+  if (w.code === 'searchable-text-removed')
+    return `Hidden text was removed from unmarked pages ${w.detail}. Run text recognition to search them again.`;
+  if (w.code === 'annotations-flattened')
+    return `Forms or comments on pages ${w.detail} are now part of the page and cannot be edited separately.`;
+  if (w.code === 'comments-left-out')
+    return w.detail
+      ? `Comments on ${w.detail.includes(',') ? 'pages' : 'page'} ${w.detail} could not be drawn and were left out`
+      : 'Comments on other pages could not be drawn and were left out';
   if (w.code === 'comments-skipped') return `Comments not taken over: ${w.detail}`;
   if (w.code === 'comments-known')
     return `${plural(Number(w.detail), 'comment was', 'comments were')} already there and left alone`;
@@ -473,6 +498,10 @@ export function note(w: Warning): string {
       .join(', ')}`;
   if (w.code === 'columns-unused') return `Columns without a matching field: ${w.detail}`;
   if (w.code === 'font-similar') return `A similar font was used in place of ${w.detail}`;
+  if (w.code === 'table-split')
+    return w.detail
+      ? `The table below was not moved, because ${w.detail}`
+      : 'The table below was not moved, because it would be split';
   if (w.code === 'archive-removed') return `Removed for archiving: ${w.detail}`;
   if (w.code === 'numbers-differ') return `Numbers differ in ${w.detail}`;
   if (w.code === 'references-differ') return `A reference or address differs in ${w.detail}`;

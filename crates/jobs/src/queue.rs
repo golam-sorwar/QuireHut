@@ -3,7 +3,7 @@
 use crate::{
     id, memory,
     process::{hold, start, stop, Program, Worker},
-    profile::{bounds, uses_card, Bounds, Computer},
+    profile::{bounds, is_video, uses_card, video_threads, Bounds, Computer},
     Notes,
 };
 use ff_core::{
@@ -946,17 +946,26 @@ impl Inner {
             }
         }
         self.announce(job, i);
-        {
+        let threads = {
             let mut s = self.open()?;
             let j = s.jobs.get_mut(job).ok_or(FfError::Cancelled)?;
             j.slots[i].input_started = true;
-        }
+            let video = s
+                .jobs
+                .values()
+                .flat_map(|j| j.slots.iter())
+                .filter(|x| x.taken && !x.view.held && is_video(&x.item.steps))
+                .count();
+            let c = s.computer.map(|(_, c)| c).unwrap_or_else(Computer::now);
+            video_threads(s.resource, c.cores, c.battery, video)
+        };
         send(
             &mut input,
             &Work {
                 inputs: item.inputs.clone(),
                 steps: item.steps.clone(),
                 out: dir.into(),
+                threads,
             },
             &[],
         )

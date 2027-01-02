@@ -54,6 +54,8 @@ pub struct Source {
     pub variable: bool,
     pub hdr: bool,
     pub alpha: bool,
+    /// The picture carries more than 8 bits per colour.
+    pub deep: bool,
     /// The file says how long it is instead of leaving it to an estimate.
     pub exact: bool,
     pub tracks: Vec<Track>,
@@ -94,6 +96,13 @@ impl Source {
             return Err(damage());
         }
         let mut report: Value = serde_json::from_slice(&output.stdout).map_err(|_| damage())?;
+        if report["streams"].as_array().is_some_and(|v| v.len() > MOST_TRACKS)
+            || report["chapters"].as_array().is_some_and(|v| v.len() > MOST_CHAPTERS)
+        {
+            return Err(FfError::unsupported(
+                "there are too many tracks or chapters to keep them all",
+            ));
+        }
         // Matroska may omit the transfer function that the decoder sees on the pictures.
         // Probe only high-depth video without a known transfer, before choosing a codec.
         if let Some(video) = report["streams"].as_array_mut().and_then(|streams| {
@@ -247,6 +256,10 @@ impl Source {
             })
             .filter(|c| c.start.is_finite() && c.end.is_finite() && c.start >= 0. && c.end > c.start)
             .collect();
+        let deep = main["pix_fmt"]
+            .as_str()
+            .is_some_and(|p| ["10", "12", "14", "16"].iter().any(|d| p.contains(d)))
+            || tracks.iter().any(|t| t.kind == Kind::Video && t.bits > 8);
         Some(Self {
             path: path.to_path_buf(),
             bytes: path.metadata().ok()?.len(),
@@ -262,6 +275,7 @@ impl Source {
                 || main["pix_fmt"].as_str().is_some_and(|p| {
                     p.starts_with("yuva") || p.contains("rgba") || p.contains("argb") || p.contains("bgra")
                 }),
+            deep,
             exact: report["format"]["format_name"]
                 .as_str()
                 .is_some_and(|f| f.contains("mov")),

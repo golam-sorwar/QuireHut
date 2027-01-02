@@ -24,7 +24,7 @@ Desktop alert actions depend on the notification service reporting clicks to the
 | --- | --- | --- |
 | Written answers and summaries (C03) | Models small enough for an ordinary computer invent facts | Passages and key sentences are quoted from the document with their pages |
 | Scanning on Windows, and photographing with a camera (C01) | Needs WIA, which exists only on Windows | Build and test there. Phone photos and scanner files work today |
-| Camera RAW files (I01) | The available decoders have a licence that doesn't fit this project | Develop the photo in another program first |
+| Camera RAW files (I01) | The available full raw decoders have a licence that doesn't fit this project | macOS and Windows try the system decoder first (not yet tried on real Mac/Windows hardware); Linux and fallback open the largest embedded JPEG preview (`raw-preview-used`) |
 | Import from a web address (C02) | Left out on purpose: document processing stays local | Save the page in a browser, then open it here |
 | Signing with a system keychain (S02) | macOS and Windows only | A .p12 or .pfx file works |
 | 7z archives | No 7z engine is bundled | Extract it with another program |
@@ -38,7 +38,7 @@ A crash during folder sync can leave a hidden partial file beside the destinatio
 
 ## Media and background jobs
 
-Clips can be joined one after the other, but there is no timeline with several layers. Subtitles can be moved, added and drawn, but their words are not edited here.
+Clips can be joined one after the other, but there is no timeline with several layers. Subtitles can be edited, moved, added, styled and drawn.
 
 **A person can't be cut out of an ordinary room in a video.** The background model for pictures was tried on made-up frames: it took about two seconds for each, and its outline changed by up to 17 % of the figure from one frame to the next. Replacing an evenly lit green or blue wall works.
 
@@ -70,7 +70,7 @@ On Linux and macOS the folders a copy stands in are also written to the drive be
 | Letters missing from a font | The same font is looked for in the document and then on this computer, if its licence allows embedding. Otherwise you see a similar one and decide. A PDF often holds only the letters it uses, so this can't be avoided without the original font |
 | Arranging a page | PDF has no groups, locks or guides, so they last while the document is open. Opacity applies to pictures and shapes. Things inside a clipped area can't leave it |
 | Forms | Existing radio groups can be filled, not changed. No XFA. Scripts in a form never run; sums and checks are stored as data |
-| Redaction | Every page of the copy becomes a picture, not just the marked ones. Words can be recognised again in the finished pictures, so nothing hidden returns |
+| Redaction | Normally, only marked pages become pictures. If hidden data remains after cleaning, QuireHut also turns the affected page into a picture. Check unmarked pages for private information before sharing. They usually keep their text and may keep links. Text recognition can make the remaining words on marked pages searchable again |
 | Accessibility | For PDFs from elsewhere, a reading structure is made from the layout, so check it before relying on it |
 | Printing | Letters stay letters on Linux and macOS. Windows, and the system dialog, print pages as pictures. Trays, paper and state are what the system says about a printer. Margins are only known where its description may be read, and nothing is known on Windows. Printing to the very edge needs a printer that names such paper |
 | Office to PDF, built in | Lines can break in other places than in Office. Charts are drawn from the numbers stored in the file, but the automatic scale of an axis can differ, and 3D charts are drawn flat. Surface charts and the newest kinds, such as waterfalls, become an empty frame, equations plain text, and tracked changes are shown as accepted. Embedded objects, Windows drawings (EMF, WMF), shadows and some fills are left out. RTF and OpenDocument lose drawings, and RTF shows a table inside a table as text. Every result names what it lost |
@@ -132,7 +132,7 @@ On Linux and macOS the folders a copy stands in are also written to the drive be
 
 - **H.264** is written by the encoder of the system on macOS and Windows. Linux has no such encoder, so OpenH264 is included there. On Windows it also steps in when the system has none.
 - **HEVC** is written only by macOS, or on Windows by a graphics card that can. Linux does not offer it.
-- **HEVC videos, such as those of recent phones, can be copied into another format with Original, and their sound can be taken out. They cannot be converted or trimmed yet**, because the patents on HEVC need a decision first.
+- **HEVC videos, such as those of recent phones, can be copied into another format with Original and have their sound extracted on every system.** Converting or trimming uses the system decoder on macOS and Windows when available (not yet tried on real Mac or Windows hardware); Linux cannot decode HEVC with the included engine.
 - A codec you choose is never replaced by another. When the choice is left open and H.264 cannot be written, an MP4, M4V or MKV is saved as AV1 and the result says so.
 - The encoders of Windows, and of Intel Macs, know only bitrates, so a chosen quality is turned into a bitrate for them.
 - A size limit is met by measuring the finished file. VP8 and VP9 look at the video twice, the others once.

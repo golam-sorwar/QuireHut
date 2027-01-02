@@ -31,15 +31,23 @@ pub(crate) struct Placed {
     pub m: Matrix,
     /// Nothing is painted outside this part of the sheet.
     pub clip: Option<[f64; 4]>,
+    pub radius: f64,
 }
 pub(crate) fn sheet(doc: &mut Doc, w: f64, h: f64, items: &[Placed], extra: &str) -> Result<ObjectId> {
+    sheet_bg(doc, w, h, items, extra, None)
+}
+
+fn sheet_bg(doc: &mut Doc, w: f64, h: f64, items: &[Placed], extra: &str, bg: Option<[f64; 3]>) -> Result<ObjectId> {
     let id = pages::blank_page(doc, w, h, None)?;
     let mut x = Dictionary::new();
     let mut c = String::new();
+    if let Some([r, g, b]) = bg {
+        c += &format!("{r:.4} {g:.4} {b:.4} rg 0 0 {w:.2} {h:.2} re f\n");
+    }
     for (i, p) in items.iter().enumerate() {
         x.set(format!("Pg{i}"), p.form);
-        let clip = p.clip.map_or(String::new(), |c| {
-            format!("{:.2} {:.2} {:.2} {:.2} re W n ", c[0], c[1], c[2] - c[0], c[3] - c[1])
+        let clip = p.clip.map_or(String::new(), |b| {
+            rounded_clip(b[0], b[1], b[2] - b[0], b[3] - b[1], p.radius)
         });
         c += &format!("q {clip}{} cm /Pg{i} Do Q\n", p.m.ops());
     }
@@ -75,35 +83,180 @@ fn cell(form: (ObjectId, f64, f64), x: f64, y: f64, w: f64, h: f64) -> Placed {
             y + (h - form.2 * k) / 2.0,
         )),
         clip: None,
+        radius: 0.0,
     }
 }
 
-pub fn n_up(doc: &mut Doc, cols: u32, rows: u32, w: f64, h: f64, gap: f64) -> Result<()> {
-    if cols == 0 || rows == 0 || cols == 1 && rows == 1 {
-        return Err(FfError::invalid("choose 2 or more pages per sheet"));
+fn rounded_clip(x: f64, y: f64, w: f64, h: f64, r: f64) -> String {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    if r <= 0.0 {
+        return format!("{x:.2} {y:.2} {w:.2} {h:.2} re W n ");
     }
-    let (cw, ch) = (
-        (w - gap * (cols + 1) as f64) / cols as f64,
-        (h - gap * (rows + 1) as f64) / rows as f64,
-    );
-    if cw < 5.0 || ch < 5.0 || gap < 0.0 {
-        return Err(FfError::invalid(
-            "so many columns, rows and gaps leave less than 2 mm for each page; use fewer or a larger sheet",
-        ));
+    let k = 0.5522847498 * r;
+    let (x2, y2) = (x + w, y + h);
+    format!(
+        "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} l {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} l {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} l {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h W n ",
+        x + r,
+        y,
+        x2 - r,
+        y,
+        x2 - r + k,
+        y,
+        x2,
+        y + r - k,
+        x2,
+        y + r,
+        x2,
+        y2 - r,
+        x2,
+        y2 - r + k,
+        x2 - r + k,
+        y2,
+        x2 - r,
+        y2,
+        x + r,
+        y2,
+        x + r - k,
+        y2,
+        x,
+        y2 - r + k,
+        x,
+        y2 - r,
+        x,
+        y + r,
+        x,
+        y + r - k,
+        x + r - k,
+        y,
+        x + r,
+        y,
+    )
+}
+
+fn bg_colour(s: Option<&str>) -> Option<[f64; 3]> {
+    let s = s?.trim();
+    if s.is_empty() {
+        return None;
     }
+    let c = ff_imaging::geometry::colour(s).ok()?;
+    Some([c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0])
+}
+
+fn place_cell(
+    form: (ObjectId, f64, f64),
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+    p: Option<&ff_core::PagePlacement>,
+) -> Placed {
+    let p = p.cloned().unwrap_or_default();
+    let zoom = (p.zoom as f64).clamp(0.2, 8.0);
+    let k = (w / form.1).min(h / form.2) * zoom;
+    let (dw, dh) = (form.1 * k, form.2 * k);
+    let slack_x = (w - dw) / 2.0;
+    let slack_y = (h - dh) / 2.0;
+    let px = (p.x as f64).clamp(-1.0, 1.0);
+    let py = (p.y as f64).clamp(-1.0, 1.0);
+    let tx = x + slack_x + px * slack_x.abs();
+    let ty = y + slack_y + py * slack_y.abs();
+    Placed {
+        form: form.0,
+        m: Matrix::scale(k, k).then(Matrix::translate(tx, ty)),
+        clip: Some([x, y, x + w, y + h]),
+        radius,
+    }
+}
+
+pub struct NUpStyle<'a> {
+    pub gap: f64,
+    pub background: Option<&'a str>,
+    pub radius: f64,
+    pub slots: &'a [ff_core::PageSlot],
+    pub placements: &'a [ff_core::PagePlacement],
+}
+
+pub fn n_up(doc: &mut Doc, cols: u32, rows: u32, w: f64, h: f64, style: &NUpStyle<'_>) -> Result<()> {
+    let NUpStyle {
+        gap,
+        background,
+        radius,
+        slots,
+        placements,
+    } = *style;
+    let bg = bg_colour(background);
+    let radius = radius.clamp(0.0, 500.0);
     let f = forms(doc)?;
+    if slots.is_empty() {
+        if cols == 0 || rows == 0 || cols == 1 && rows == 1 {
+            return Err(FfError::invalid("choose 2 or more pages per sheet"));
+        }
+        let (cw, ch) = (
+            (w - gap * (f64::from(cols) + 1.)) / f64::from(cols),
+            (h - gap * (f64::from(rows) + 1.)) / f64::from(rows),
+        );
+        if cw < 5.0 || ch < 5.0 || gap < 0.0 {
+            return Err(FfError::invalid(
+                "so many columns, rows and gaps leave less than 2 mm for each page; use fewer or a larger sheet",
+            ));
+        }
+        let per = cols
+            .checked_mul(rows)
+            .ok_or_else(|| FfError::invalid("too many places on one sheet"))? as usize;
+        let sheets = f
+            .chunks(per)
+            .enumerate()
+            .map(|(page_no, c)| {
+                let items: Vec<_> = c
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let (cx, cy) = (i as u32 % cols, i as u32 / cols);
+                        let idx = page_no * per + i;
+                        place_cell(
+                            *p,
+                            gap + cx as f64 * (cw + gap),
+                            h - (cy + 1) as f64 * (ch + gap),
+                            cw,
+                            ch,
+                            radius,
+                            placements.get(idx),
+                        )
+                    })
+                    .collect();
+                sheet_bg(doc, w, h, &items, "", bg)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return finish(doc, &sheets);
+    }
+
+    if slots.iter().any(|s| s.w <= 0.0 || s.h <= 0.0) {
+        return Err(FfError::invalid("each place needs a width and height"));
+    }
+    let per = slots.len();
     let sheets = f
-        .chunks((cols * rows) as usize)
-        .map(|c| {
+        .chunks(per)
+        .enumerate()
+        .map(|(page_no, c)| {
             let items: Vec<_> = c
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let (x, y) = (i as u32 % cols, i as u32 / cols);
-                    cell(*p, gap + x as f64 * (cw + gap), h - (y + 1) as f64 * (ch + gap), cw, ch)
+                    let s = &slots[i % slots.len()];
+                    let idx = page_no * per + i;
+                    place_cell(
+                        *p,
+                        s.x as f64,
+                        s.y as f64,
+                        s.w as f64,
+                        s.h as f64,
+                        radius,
+                        placements.get(idx),
+                    )
                 })
                 .collect();
-            sheet(doc, w, h, &items, "")
+            sheet_bg(doc, w, h, &items, "", bg)
         })
         .collect::<Result<Vec<_>>>()?;
     finish(doc, &sheets)
@@ -182,6 +335,7 @@ pub fn poster(doc: &mut Doc, cols: u32, rows: u32, w: f64, h: f64, overlap: f64,
                         form: f.0,
                         m,
                         clip: None,
+                        radius: 0.0,
                     }],
                     &extra,
                 )?);
@@ -255,6 +409,7 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
             form: p.0,
             m: Matrix::scale(k, k).then(Matrix::translate(x + (w - p.1 * k) / 2.0, y + (h - p.2 * k) / 2.0)),
             clip: Some([x, y, x + w, y + h]),
+            radius: 0.0,
         }
     };
     let small = || FfError::invalid("the margins and gaps leave no room on the paper");
@@ -357,6 +512,7 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
                             form: p.0,
                             m,
                             clip: Some([edge, edge, w - edge, h - edge]),
+                            radius: 0.0,
                         };
                         sheets.push(sheet(doc, w, h, &[item], &extra)?);
                     }

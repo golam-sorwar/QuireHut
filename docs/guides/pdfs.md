@@ -115,9 +115,9 @@ Remove names, account numbers or private sections so nothing remains hidden unde
 - **Mark areas by hand.** Open the PDF, select **Redact** and drag over each area you want to remove. Check the marks, choose **Remove marked content**, then **Save copy**.
 - **Find words across pages.** Choose **Find and redact**, enter the words and select **Find places**. Review the matches and choose which ones to remove. Choose **Redact**, then **Save as…**.
 
-QuireHut rebuilds every page of the copy as a picture and checks the result before saving it. Reopen the copy and inspect each marked area. Check for any information the search missed, especially in pictures and scans.
+Only marked pages become pictures. Other pages usually keep their text. Reopen the copy and inspect each marked area. Check the other pages for the same information, including in pictures and scans that a search can miss.
 
-Because every page becomes a picture, text is no longer selectable anywhere in the copy unless you run [text recognition](images-scans.md#make-a-scan-searchable) afterwards. [Check hidden text and privacy](../privacy.md#share-a-file-safely)
+To select or search the remaining words on marked pages, run [text recognition](images-scans.md#make-a-scan-searchable) afterwards. [Check hidden text and privacy](../privacy.md#share-a-file-safely)
 
 ## Fill and sign a PDF {#fill-and-sign-a-pdf}
 

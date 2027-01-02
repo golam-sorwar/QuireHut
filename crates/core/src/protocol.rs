@@ -24,12 +24,19 @@ impl Input {
     }
 }
 
+fn default_threads() -> u16 {
+    2
+}
+
 /// One unit of heavy work, run by a process of its own.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Work {
     pub inputs: Vec<Input>,
     pub steps: Vec<Operation>,
     pub out: PathBuf,
+    /// CPU threads a media job may use. The broker sets this from the profile and load.
+    #[serde(default = "default_threads")]
+    pub threads: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,6 +171,10 @@ pub enum Ask {
     },
     /// Corners of a photographed sheet, if one is recognised.
     FindPage {
+        id: String,
+    },
+    /// Suggested adjustments from the picture's histogram.
+    AutoAdjust {
         id: String,
     },
     /// Outlines of the separate things on a scan, such as photos on the glass.
@@ -333,6 +344,7 @@ pub enum Answer {
     Media(serde_json::Value),
     Hits(Vec<SearchHit>),
     Corners(Option<Vec<crate::Point>>),
+    AutoAdjust(crate::Adjust),
     Outlines(Vec<Vec<crate::Point>>),
     Names(Vec<String>),
     Differences(Vec<PageDifference>),

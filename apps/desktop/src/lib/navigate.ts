@@ -32,6 +32,8 @@ export const FRESH_HOME = [
   'resize-image',
   'data-studio',
   'markdown-studio',
+  'adjust-image',
+  'convert-video',
 ] as const;
 
 /** The places on All tools, in the order they are shown. */

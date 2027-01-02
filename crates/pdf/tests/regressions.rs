@@ -779,7 +779,21 @@ fn comments_without_a_drawing_reach_the_sheets_they_are_printed_on() {
     let src = d.save().unwrap();
 
     let mut n = Doc::open(&src, None).unwrap();
-    impose::n_up(&mut n, 2, 1, 600.0, 400.0, 0.0).unwrap();
+    impose::n_up(
+        &mut n,
+        2,
+        1,
+        600.0,
+        400.0,
+        &impose::NUpStyle {
+            gap: 0.0,
+            background: None,
+            radius: 0.0,
+            slots: &[],
+            placements: &[],
+        },
+    )
+    .unwrap();
     assert!(
         n.warnings.iter().all(|w| w.code != "comments-without-appearance"),
         "{:?}",

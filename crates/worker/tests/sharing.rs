@@ -20,7 +20,15 @@ fn input(dir: &Path, name: &str, b: &[u8]) -> Input {
 fn job(dir: &Path, inputs: Vec<Input>, steps: Vec<Operation>) -> Result<Vec<Produced>> {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    pipeline::run(&Work { inputs, steps, out }, &|_, _, _| {})
+    pipeline::run(
+        &Work {
+            inputs,
+            steps,
+            out,
+            threads: 2,
+        },
+        &|_, _, _| {},
+    )
 }
 fn words(b: &[u8]) -> String {
     let v = Pdfium::get().unwrap().open(b.to_vec(), None).unwrap();

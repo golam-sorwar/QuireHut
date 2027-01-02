@@ -10,32 +10,14 @@ const part = number(-10, 10),
   colour = (v: unknown) => typeof v === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v),
   level = number(-1000, 1000),
   curve = list(spot, 1000),
-  // Pictures are named by their number among the further files.
-  picture = whole(0, 7);
-const valid = shape({
-  page: whole(0, 100_000),
-  cutout: maybe(
-    shape({
-      strokes: list(shape({ keep: flag, width: number(0, 1), points: list(spot, 200_000, 1) }), 200_000),
-      edge: shape({ soft: level, grow: level, fine: flag, clean: flag }),
-      wall: maybe(shape({ colour: maybe(colour), reach: level, spill: level })),
-      fill: one('clear', 'colour', 'gradient', 'blur', 'picture'),
-      colour,
-      second: colour,
-      angle: level,
-      blur: level,
-      picture: maybe(picture),
-    }),
-  ),
-  logo: maybe(shape({ file: picture, x: part, y: part, width: part, opacity: part, angle: level, tile: flag })),
-  turn: (v) => [0, 90, 180, 270].includes(v as number),
-  straighten: number(-180, 180),
-  flipH: flag,
-  flipV: flag,
-  sheet: maybe(list(spot, 4, 4)),
-  look: one('keep', 'colour', 'grey', 'black-white'),
-  crop: maybe(area),
-  adjust: shape({
+  stroke = shape({ keep: flag, width: number(0, 1), points: list(spot, 200_000, 1) }),
+  colourRange = shape({
+    colour: one('red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'),
+    hue: level,
+    saturation: level,
+    brightness: level,
+  }),
+  adjust = shape({
     exposure: level,
     brightness: level,
     contrast: level,
@@ -54,7 +36,54 @@ const valid = shape({
     curveRed: curve,
     curveGreen: curve,
     curveBlue: curve,
+    highlights: level,
+    shadows: level,
+    whites: level,
+    blacks: level,
+    clarity: level,
+    vignette: level,
+    fade: level,
+    grain: level,
+    colours: list(colourRange, 8),
   }),
+  partMask = shape({
+    kind: one('subject', 'background', 'brush', 'linear', 'radial', 'luminance'),
+    invert: maybe(flag),
+    soft: maybe(level),
+    strokes: maybe(list(stroke, 200_000)),
+    from: maybe(spot),
+    to: maybe(spot),
+    centre: maybe(spot),
+    radius: maybe(number(0, 10)),
+    low: maybe(number(0, 1)),
+    high: maybe(number(0, 1)),
+  }),
+  // Pictures are named by their number among the further files.
+  picture = whole(0, 7);
+const valid = shape({
+  page: whole(0, 100_000),
+  cutout: maybe(
+    shape({
+      strokes: list(stroke, 200_000),
+      edge: shape({ soft: level, grow: level, fine: flag, clean: flag }),
+      wall: maybe(shape({ colour: maybe(colour), reach: level, spill: level })),
+      fill: one('clear', 'colour', 'gradient', 'blur', 'picture'),
+      colour,
+      second: colour,
+      angle: level,
+      blur: level,
+      picture: maybe(picture),
+    }),
+  ),
+  logo: maybe(shape({ file: picture, x: part, y: part, width: part, opacity: part, angle: level, tile: flag })),
+  turn: (v) => [0, 90, 180, 270].includes(v as number),
+  straighten: number(-180, 180),
+  flipH: flag,
+  flipV: flag,
+  sheet: maybe(list(spot, 4, 4)),
+  look: one('keep', 'colour', 'grey', 'black-white'),
+  crop: maybe(area),
+  adjust,
   hide: shape({ areas: list(area, 10_000), mode: one('opaque', 'blur', 'pixelate') }),
   labels: list(
     shape({ text: text(), x: part, y: part, size: part, colour, opacity: part, angle: level, tile: flag, bold: flag }),
@@ -70,6 +99,16 @@ const valid = shape({
       opacity: part,
     }),
     10_000,
+  ),
+  parts: list(
+    shape({
+      id: text(),
+      name: text(),
+      hidden: flag,
+      adjust,
+      mask: partMask,
+    }),
+    100,
   ),
   size: maybe(shape({ w: whole(1, 65_000), h: whole(1, 65_000) })),
   locked: flag,
@@ -107,7 +146,17 @@ export function unpackPicture(data: string, extras: OpenedFile[], info: ImageInf
   }
   if (!record(raw)) return null;
   // A setting that came later has the value it starts with.
-  const s = { ...fresh(info.format, info.alpha), ...raw, adjust: { ...neutral, ...(raw.adjust as object) } };
+  if (raw.adjust !== undefined && !record(raw.adjust)) return null;
+  if (raw.parts !== undefined && !Array.isArray(raw.parts)) return null;
+  const rawParts = Array.isArray(raw.parts)
+    ? raw.parts.map((p) => (record(p) && record(p.adjust) ? { ...p, adjust: { ...neutral, ...p.adjust } } : p))
+    : [];
+  const s = {
+    ...fresh(info.format, info.alpha),
+    ...raw,
+    adjust: { ...neutral, ...(raw.adjust as Record<string, unknown> | undefined) },
+    parts: rawParts,
+  };
   if (!valid(s) || s.page >= Math.max(1, info.pageSizes.length)) return null;
   const file = (n: unknown) => {
     const f = extras[n as number];

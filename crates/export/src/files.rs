@@ -6,8 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const IMAGES: [&str; 15] = [
+pub const IMAGES: [&str; 23] = [
     "jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "gif", "ico", "svg", "jfif", "psd",
+    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
 ];
 pub const DOCUMENTS: [&str; 18] = [
     "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp", "html", "htm", "md",

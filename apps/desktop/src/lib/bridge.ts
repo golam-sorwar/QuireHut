@@ -4,6 +4,7 @@ import type { WorkKept } from '@/bindings/WorkKept';
 import type { WorkKind } from '@/bindings/WorkKind';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
+import type { Adjust } from '@/bindings/Adjust';
 import type { Area } from '@/bindings/Area';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { Components } from '@/bindings/Components';
@@ -132,6 +133,7 @@ interface Results {
   draft: TextDraft | null;
   search: SearchHit[];
   findPage: Point[] | null;
+  autoAdjust: Adjust;
   findThings: Point[][];
   fonts: string[];
   addFont: string[] | null;

@@ -52,9 +52,53 @@ struct ImageDoc {
     page: u32,
     /// What belongs to the subject, found once for the page.
     guess: Option<image::GrayImage>,
-    /// Pictures laid over this one.
-    tops: Vec<(std::path::PathBuf, Vec<u8>)>,
     full: Option<DynamicImage>,
+    cache: PreviewCache,
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    before: Option<CachedStep>,
+    denoised: Option<CachedStep>,
+}
+
+struct CachedStep {
+    key: Vec<u8>,
+    picture: Picture,
+    k: f32,
+    full: (u32, u32),
+    moved: bool,
+    bytes: usize,
+}
+
+impl PreviewCache {
+    const LIMIT: usize = 512 << 20;
+
+    fn bytes(&self) -> usize {
+        self.before.as_ref().map_or(0, |c| c.bytes) + self.denoised.as_ref().map_or(0, |c| c.bytes)
+    }
+
+    fn trim(&mut self) {
+        if self.bytes() > Self::LIMIT {
+            self.before = None;
+            self.denoised = None;
+        }
+    }
+
+    fn drop(&mut self) {
+        self.before = None;
+        self.denoised = None;
+    }
+}
+
+fn pic_bytes(p: &Picture) -> usize {
+    p.frames.iter().map(|f| f.image.as_bytes().len()).sum::<usize>()
+        + p.icc.as_ref().map_or(0, |v| v.len())
+        + p.exif.as_ref().map_or(0, |v| v.len())
+}
+
+fn step_key<T: serde::Serialize>(v: &T) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap_or_default()
 }
 enum Open {
     Pdf(Box<PdfDoc>),
@@ -169,8 +213,8 @@ fn small(b: Vec<u8>, max: u32) -> Result<(Answer, Vec<u8>)> {
         proxy: None,
         page: 0,
         guess: None,
-        tops: vec![],
         full: None,
+        cache: PreviewCache::default(),
     };
     let (i, full, w) = d.preview(&[], max.clamp(16, 4096), &[])?;
     Ok(pixels(i, full, w))
@@ -375,6 +419,12 @@ fn pipeline_open(i: &Input, b: &[u8]) -> Result<Doc> {
     Doc::open(b, (!i.password.0.is_empty()).then_some(i.password.0.as_str()))
 }
 
+struct PreviewState {
+    k: f32,
+    full: (u32, u32),
+    moved: bool,
+}
+
 impl ImageDoc {
     fn full(&mut self) -> Result<&DynamicImage> {
         if self.full.is_none() {
@@ -399,6 +449,7 @@ impl ImageDoc {
         };
         if page != self.page {
             (self.page, self.proxy, self.guess) = (page, None, None);
+            self.cache.drop();
         }
         if self
             .proxy
@@ -417,117 +468,246 @@ impl ImageDoc {
                 p.map(|i| geometry::scale(i, (0, 0, w, h), px(w, k), px(h, k), Filter::Lanczos))?;
             }
             self.proxy = Some((p, k, (w, h)));
+            self.cache.drop();
         }
         let Some((p, k, size)) = &self.proxy else {
             return Err(FfError::WorkerCrashed);
         };
-        let (mut p, mut k, mut full) = (p.clone(), *k, *size);
-        let mut moved = false;
-        for s in steps {
-            let mut s = crate::ready::exact(s, full)?;
-            match &mut s {
-                Operation::Encode { .. }
-                | Operation::Orient { .. }
-                | Operation::Density { .. }
-                | Operation::PickPage { .. } => continue,
-                Operation::PictureOverlay { input, .. } => {
-                    let i = input
-                        .checked_sub(1)
-                        .and_then(|i| extras.get(i))
-                        .ok_or_else(|| FfError::invalid("a file this step needs is missing"))?;
-                    if self.tops.iter().all(|t| t.0 != i.path) {
-                        self.tops.truncate(3);
-                        self.tops.insert(0, (i.path.clone(), pipeline::read(i)?));
-                    }
-                    let b = self.tops.iter().find(|t| t.0 == i.path).map_or(&[][..], |t| &t.1);
-                    let top = pipeline::overlay_picture(b, &mut p)?;
-                    ff_imaging::overlay::picture(&mut p, &top, &s)?;
-                    continue;
+        let (mut p, mut k, mut full, mut moved) = (p.clone(), *k, *size, false);
+
+        let extras_key: Vec<Vec<u8>> = extras
+            .iter()
+            .map(|e| {
+                let mut v = e.path.to_string_lossy().into_owned().into_bytes();
+                v.extend_from_slice(b"\0");
+                v.extend_from_slice(e.password.0.as_bytes());
+                v
+            })
+            .collect();
+        let adjust_at = steps.iter().position(|s| matches!(s, Operation::Adjust { .. }));
+        if let Some(ai) = adjust_at {
+            let pre_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), &steps[..ai], &extras_key));
+            if self.cache.before.as_ref().is_some_and(|c| c.key == pre_key) {
+                let c = self.cache.before.as_ref().unwrap();
+                p = c.picture.clone();
+                k = c.k;
+                full = c.full;
+                moved = c.moved;
+            } else {
+                let mut st = PreviewState { k, full, moved };
+                for s in &steps[..ai] {
+                    self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
                 }
-                Operation::RemoveBackground { wall, .. } => {
-                    if self.guess.is_none() && !moved && wall.is_none() {
-                        self.guess = Some(crate::cutout::guess(p.image())?);
-                    }
-                    let known = self.guess.as_ref().filter(|_| !moved);
-                    crate::cutout::remove(&mut p, &s, known)?;
-                    continue;
-                }
-                Operation::Crop { x, y, width, height } => {
-                    if *width == 0
-                        || *height == 0
-                        || x.checked_add(*width).is_none_or(|v| v > full.0)
-                        || y.checked_add(*height).is_none_or(|v| v > full.1)
-                    {
-                        return Err(FfError::invalid("the crop lies outside the picture"));
-                    }
-                    full = (*width, *height);
-                    let (pw, ph) = p.size();
-                    (*x, *y) = (
-                        ((*x as f32 * k) as u32).min(pw - 1),
-                        ((*y as f32 * k) as u32).min(ph - 1),
-                    );
-                    (*width, *height) = (px(*width, k).min(pw - *x), px(*height, k).min(ph - *y));
-                }
-                Operation::Resize { .. } => {
-                    // The export's own plan is carried out on the reduced picture, so both agree.
-                    let mut plan = geometry::plan(full.0, full.1, &s)?;
-                    let Operation::Resize { filter, background, .. } = &s else {
-                        continue;
-                    };
-                    let (pw, ph) = p.size();
-                    let (x, y) = (px(plan.src.0 + 1, k).min(pw) - 1, px(plan.src.1 + 1, k).min(ph) - 1);
-                    plan.src = (x, y, px(plan.src.2, k).min(pw - x), px(plan.src.3, k).min(ph - y));
-                    full = plan.canvas;
-                    k = (max as f32 / full.0.max(full.1) as f32).min(1.0);
-                    let canvas = (px(full.0, k), px(full.1, k));
-                    plan.scaled = (px(plan.scaled.0, k).min(canvas.0), px(plan.scaled.1, k).min(canvas.1));
-                    let shift = |v: u32, room: u32| ((v as f32 * k).round() as u32).min(room);
-                    plan.offset = (
-                        shift(plan.offset.0, canvas.0 - plan.scaled.0),
-                        shift(plan.offset.1, canvas.1 - plan.scaled.1),
-                    );
-                    plan.canvas = canvas;
-                    geometry::carry_out(&mut p, &plan, *filter, background.as_deref())?;
-                    continue;
-                }
-                Operation::Canvas { width, height, .. } => {
-                    full = (*width, *height);
-                    (*width, *height) = (px(*width, k), px(*height, k));
-                }
-                Operation::StraightenPage { corners } => {
-                    let q = match corners {
-                        Some(c) => scan::check(c)?,
-                        None => match scan::find(p.image()) {
-                            Some(q) => q,
-                            None => continue,
-                        },
-                    };
-                    full = scan::size(full.0, full.1, &q);
-                    *corners = Some(q.to_vec());
-                }
-                Operation::Obscure { areas, .. } => areas
-                    .iter_mut()
-                    .for_each(|a| (a.x, a.y, a.w, a.h) = (a.x * k, a.y * k, a.w * k, a.h * k)),
-                Operation::Adjust { settings } => {
-                    settings.blur *= k;
-                }
-                _ => {}
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
+                self.cache.before = Some(CachedStep {
+                    key: pre_key.clone(),
+                    picture: p.clone(),
+                    k,
+                    full,
+                    moved,
+                    bytes: pic_bytes(&p),
+                });
+                self.cache.denoised = None;
             }
-            let before = p.size();
-            ff_imaging::apply(&mut p, &s)?;
-            moved = true;
-            if matches!(s, Operation::Rotate { .. }) {
-                let now = p.size();
-                full = if now == (before.1, before.0) {
-                    (full.1, full.0)
+
+            let mut s = crate::ready::exact(&steps[ai], full)?;
+            if let Operation::Adjust { settings } = &mut s {
+                settings.blur *= k;
+                let denoise = settings.denoise;
+                if denoise > 0.0 {
+                    let denoise_key = step_key(&(
+                        page,
+                        p.size().0,
+                        p.size().1,
+                        k.to_bits(),
+                        &steps[..ai],
+                        denoise.to_bits(),
+                        &extras_key,
+                    ));
+                    if self.cache.denoised.as_ref().is_some_and(|c| c.key == denoise_key) {
+                        p = self.cache.denoised.as_ref().unwrap().picture.clone();
+                    } else {
+                        let mut dp = p.clone();
+                        ff_imaging::adjust::denoise_only(&mut dp, denoise)?;
+                        self.cache.denoised = Some(CachedStep {
+                            key: denoise_key,
+                            picture: dp.clone(),
+                            k,
+                            full,
+                            moved,
+                            bytes: pic_bytes(&dp),
+                        });
+                        p = dp;
+                    }
+                    ff_imaging::adjust::adjust_without_denoise(&mut p, settings)?;
                 } else {
-                    ((now.0 as f32 / k).round() as u32, (now.1 as f32 / k).round() as u32)
-                };
+                    ff_imaging::apply(&mut p, &s)?;
+                    self.cache.denoised = None;
+                }
+                moved = true;
+            } else {
+                let mut st = PreviewState { k, full, moved };
+                self.apply_preview_step(&mut p, &mut st, &steps[ai], extras, max)?;
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
+            }
+
+            let mut st = PreviewState { k, full, moved };
+            for s in &steps[ai + 1..] {
+                self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
+            }
+            full = st.full;
+        } else {
+            let flat_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), steps, &extras_key));
+            if self.cache.before.as_ref().is_some_and(|c| c.key == flat_key) {
+                let c = self.cache.before.as_ref().unwrap();
+                p = c.picture.clone();
+                full = c.full;
+            } else {
+                let mut st = PreviewState { k, full, moved };
+                for s in steps {
+                    self.apply_preview_step(&mut p, &mut st, s, extras, max)?;
+                }
+                k = st.k;
+                full = st.full;
+                moved = st.moved;
+                self.cache.before = Some(CachedStep {
+                    key: flat_key,
+                    picture: p.clone(),
+                    k,
+                    full,
+                    moved,
+                    bytes: pic_bytes(&p),
+                });
+                self.cache.denoised = None;
             }
         }
+        self.cache.trim();
         metadata::to_srgb(&mut p)?;
         let w = std::mem::take(&mut p.warnings);
         Ok((p.frames.swap_remove(0).image, full, w))
+    }
+
+    fn apply_preview_step(
+        &mut self,
+        p: &mut Picture,
+        st: &mut PreviewState,
+        step: &Operation,
+        extras: &[Input],
+        max: u32,
+    ) -> Result<()> {
+        let PreviewState { k, full, moved } = st;
+        let mut s = crate::ready::exact(step, *full)?;
+        match &mut s {
+            Operation::Encode { .. }
+            | Operation::Orient { .. }
+            | Operation::Density { .. }
+            | Operation::PickPage { .. } => return Ok(()),
+            Operation::PictureOverlay { input, .. } => {
+                let i = input
+                    .checked_sub(1)
+                    .and_then(|i| extras.get(i))
+                    .ok_or_else(|| FfError::invalid("a file this step needs is missing"))?;
+                let b = pipeline::read(i)?;
+                let top = pipeline::overlay_picture(&b, p)?;
+                ff_imaging::overlay::picture(p, &top, &s)?;
+                return Ok(());
+            }
+            Operation::AdjustPart { adjust, .. } => {
+                adjust.blur *= *k;
+                let known = self.guess.as_ref().filter(|_| !*moved);
+                if let Some(guess) = crate::cutout::adjust_part(p, &s, known)? {
+                    if !*moved {
+                        self.guess = Some(guess);
+                    }
+                }
+                *moved = true;
+                return Ok(());
+            }
+            Operation::RemoveBackground { wall, .. } => {
+                if self.guess.is_none() && !*moved && wall.is_none() {
+                    self.guess = Some(crate::cutout::guess(p.image())?);
+                }
+                let known = self.guess.as_ref().filter(|_| !*moved);
+                crate::cutout::remove(p, &s, known)?;
+                return Ok(());
+            }
+            Operation::Crop { x, y, width, height } => {
+                if *width == 0
+                    || *height == 0
+                    || x.checked_add(*width).is_none_or(|v| v > full.0)
+                    || y.checked_add(*height).is_none_or(|v| v > full.1)
+                {
+                    return Err(FfError::invalid("the crop lies outside the picture"));
+                }
+                *full = (*width, *height);
+                let (pw, ph) = p.size();
+                (*x, *y) = (
+                    ((*x as f32 * *k) as u32).min(pw - 1),
+                    ((*y as f32 * *k) as u32).min(ph - 1),
+                );
+                (*width, *height) = (px(*width, *k).min(pw - *x), px(*height, *k).min(ph - *y));
+            }
+            Operation::Resize { .. } => {
+                // The export's own plan is carried out on the reduced picture, so both agree.
+                let mut plan = geometry::plan(full.0, full.1, &s)?;
+                let Operation::Resize { filter, background, .. } = &s else {
+                    return Ok(());
+                };
+                let (pw, ph) = p.size();
+                let (x, y) = (px(plan.src.0 + 1, *k).min(pw) - 1, px(plan.src.1 + 1, *k).min(ph) - 1);
+                plan.src = (x, y, px(plan.src.2, *k).min(pw - x), px(plan.src.3, *k).min(ph - y));
+                *full = plan.canvas;
+                *k = (max as f32 / full.0.max(full.1) as f32).min(1.0);
+                let canvas = (px(full.0, *k), px(full.1, *k));
+                plan.scaled = (px(plan.scaled.0, *k).min(canvas.0), px(plan.scaled.1, *k).min(canvas.1));
+                let shift = |v: u32, room: u32| ((v as f32 * *k).round() as u32).min(room);
+                plan.offset = (
+                    shift(plan.offset.0, canvas.0 - plan.scaled.0),
+                    shift(plan.offset.1, canvas.1 - plan.scaled.1),
+                );
+                plan.canvas = canvas;
+                geometry::carry_out(p, &plan, *filter, background.as_deref())?;
+                return Ok(());
+            }
+            Operation::Canvas { width, height, .. } => {
+                *full = (*width, *height);
+                (*width, *height) = (px(*width, *k), px(*height, *k));
+            }
+            Operation::StraightenPage { corners } => {
+                let q = match corners {
+                    Some(c) => scan::check(c)?,
+                    None => match scan::find(p.image()) {
+                        Some(q) => q,
+                        None => return Ok(()),
+                    },
+                };
+                *full = scan::size(full.0, full.1, &q);
+                *corners = Some(q.to_vec());
+            }
+            Operation::Obscure { areas, .. } => areas
+                .iter_mut()
+                .for_each(|a| (a.x, a.y, a.w, a.h) = (a.x * *k, a.y * *k, a.w * *k, a.h * *k)),
+            Operation::Adjust { settings } => {
+                settings.blur *= *k;
+            }
+            _ => {}
+        }
+        let before = p.size();
+        ff_imaging::apply(p, &s)?;
+        *moved = true;
+        if matches!(s, Operation::Rotate { .. }) {
+            let now = p.size();
+            *full = if now == (before.1, before.0) {
+                (full.1, full.0)
+            } else {
+                ((now.0 as f32 / *k).round() as u32, (now.1 as f32 / *k).round() as u32)
+            };
+        }
+        Ok(())
     }
 }
 fn px(v: u32, k: f32) -> u32 {
@@ -813,8 +993,8 @@ impl Viewer {
                             proxy: None,
                             page: 0,
                             guess: None,
-                            tops: vec![],
                             full: None,
+                            cache: PreviewCache::default(),
                         })),
                     );
                     just(Answer::Info {
@@ -973,6 +1153,10 @@ impl Viewer {
             },
             Ask::FindPage { id } => match self.docs.get_mut(&id) {
                 Some(Open::Image(d)) => just(Answer::Corners(ff_imaging::scan::find(d.full()?).map(|c| c.to_vec()))),
+                _ => Err(FfError::invalid("this is not an image")),
+            },
+            Ask::AutoAdjust { id } => match self.docs.get_mut(&id) {
+                Some(Open::Image(d)) => just(Answer::AutoAdjust(ff_imaging::adjust::auto_adjust(d.full()?))),
                 _ => Err(FfError::invalid("this is not an image")),
             },
             Ask::FindThings { input } => {
@@ -1252,5 +1436,120 @@ mod tests {
             assert!(e.to_string().contains(instead), "{name}: {e}");
             assert!(document(&old, name, true).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn cached_preview_matches_fresh_and_is_per_picture() {
+        fn png(seed: u8) -> Vec<u8> {
+            let mut img = image::RgbaImage::new(96, 64);
+            for (x, y, p) in img.enumerate_pixels_mut() {
+                *p = image::Rgba([
+                    (x as u8).wrapping_mul(3).wrapping_add(seed),
+                    (y as u8).wrapping_mul(5).wrapping_add(seed / 2),
+                    (x as u8 + y as u8).wrapping_mul(2),
+                    255,
+                ]);
+            }
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        }
+        fn open(v: &mut Viewer, id: &str, bytes: &[u8]) {
+            let path = std::env::temp_dir().join(format!("qh-g08-{id}.png"));
+            std::fs::write(&path, bytes).unwrap();
+            v.go(Ask::Open {
+                id: id.into(),
+                input: Input {
+                    path,
+                    name: format!("{id}.png"),
+                    ..Input::default()
+                },
+                edits: vec![],
+                at: 0,
+            })
+            .unwrap();
+        }
+        fn preview(v: &mut Viewer, id: &str, settings: Adjust) -> (Answer, Vec<u8>) {
+            v.go(Ask::Preview {
+                id: id.into(),
+                steps: vec![Operation::Adjust { settings }],
+                max: 256,
+                extras: vec![],
+            })
+            .unwrap()
+        }
+        fn base() -> Adjust {
+            Adjust {
+                denoise: 40.0,
+                sharpen: 30.0,
+                ..Default::default()
+            }
+        }
+        fn next(r: &mut u32) -> u32 {
+            *r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            *r
+        }
+
+        let a = png(10);
+        let b = png(200);
+        let mut warm = Viewer::default();
+        open(&mut warm, "a", &a);
+        let _ = preview(&mut warm, "a", base());
+
+        let mut rng = 1u32;
+        for _ in 0..50 {
+            let mut s = base();
+            s.exposure = ((next(&mut rng) % 600) as f32 / 100.0) - 3.0;
+            s.brightness = ((next(&mut rng) % 200) as f32) - 100.0;
+            s.contrast = ((next(&mut rng) % 200) as f32) - 100.0;
+            s.saturation = ((next(&mut rng) % 200) as f32) - 100.0;
+            s.temperature = ((next(&mut rng) % 200) as f32) - 100.0;
+            s.tint = ((next(&mut rng) % 200) as f32) - 100.0;
+            s.gamma = Some(0.5 + ((next(&mut rng) % 200) as f32 / 100.0));
+            let (aw, dw) = preview(&mut warm, "a", s.clone());
+            let mut fresh = Viewer::default();
+            open(&mut fresh, "a", &a);
+            let (af, df) = preview(&mut fresh, "a", s);
+            match (&aw, &af) {
+                (
+                    Answer::Pixels {
+                        width: w1,
+                        height: h1,
+                        full: f1,
+                        ..
+                    },
+                    Answer::Pixels {
+                        width: w2,
+                        height: h2,
+                        full: f2,
+                        ..
+                    },
+                ) => assert_eq!((w1, h1, f1), (w2, h2, f2)),
+                _ => panic!("expected pixels"),
+            }
+            assert_eq!(dw, df, "cached preview must equal fresh preview byte for byte");
+        }
+
+        // Another picture never gets the kept result.
+        open(&mut warm, "b", &b);
+        let (_bw, db) = preview(&mut warm, "b", base());
+        let mut fresh_b = Viewer::default();
+        open(&mut fresh_b, "b", &b);
+        let (_bf, dfb) = preview(&mut fresh_b, "b", base());
+        assert_eq!(db, dfb);
+        let (_aa, da) = preview(&mut warm, "a", base());
+        assert_ne!(da, db, "different pictures must not share cached pixels");
+
+        // Memory returns after closing.
+        match warm.docs.get("a") {
+            Some(Open::Image(d)) => assert!(d.cache.bytes() > 0),
+            _ => panic!("missing image"),
+        }
+        warm.go(Ask::Close { id: "a".into() }).unwrap();
+        assert!(!warm.docs.contains_key("a"));
+        warm.go(Ask::Close { id: "b".into() }).unwrap();
+        assert!(!warm.docs.contains_key("b"));
     }
 }

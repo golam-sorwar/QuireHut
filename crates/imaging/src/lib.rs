@@ -18,6 +18,8 @@ pub mod metadata;
 pub mod network;
 pub mod overlay;
 mod psd;
+pub mod raw;
+pub mod remove_object;
 pub mod scan;
 pub mod solve;
 #[cfg(any(target_os = "macos", windows))]
@@ -159,6 +161,15 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
         Operation::RemoveBackground { .. } | Operation::PictureOverlay { .. } | Operation::PickPage { .. } => Err(
             ff_core::FfError::invalid("this step needs more than the picture itself"),
         ),
+        Operation::AdjustPart { adjust, mask: spec } => match spec.kind {
+            ff_core::PartKind::Subject | ff_core::PartKind::Background => Err(ff_core::FfError::invalid(
+                "this step needs more than the picture itself",
+            )),
+            _ => {
+                let m = mask::part_mask(pic.image(), spec)?;
+                mask::apply_part(pic, adjust, &m)
+            }
+        },
         Operation::TextOverlay { .. } => overlay::text(pic, op),
         Operation::ShapeOverlay {
             kind:

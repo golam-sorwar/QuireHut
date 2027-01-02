@@ -57,20 +57,24 @@ import {
 } from '@/lib/store';
 import * as studio from '@/lib/studio';
 import type { Panel, SizeUnit, Studio } from '@/lib/studio';
+import { builtInLooks, mixAdjust, previewFilter, type PhotoLook } from '@/lib/looks';
+import type { Adjust } from '@/bindings/Adjust';
 const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
 const info = props.tab.session.info as ImageInfo & { type: 'image' },
   session = props.tab.session.session;
 const panels: { id: Panel; label: string; icon: IconName }[] = [
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
+  { id: 'looks', label: 'Looks', icon: 'contrast' },
+  { id: 'parts', label: 'Parts', icon: 'brush' },
   { id: 'crop', label: 'Crop', icon: 'crop' },
   { id: 'rotate', label: 'Rotate', icon: 'rotate' },
-  { id: 'resize', label: 'Resize', icon: 'resize' },
   { id: 'cutout', label: 'Background', icon: 'cutout' },
   { id: 'mark', label: 'Annotate', icon: 'stamp' },
+  { id: 'resize', label: 'Resize', icon: 'resize' },
   { id: 'export', label: 'Export', icon: 'convert' },
   { id: 'page', label: 'Scan', icon: 'scan' },
 ];
-const panel = ref<Panel>(panels.find((p) => p.id === props.tab.mode)?.id ?? 'resize');
+const panel = ref<Panel>(panels.find((p) => p.id === props.tab.mode)?.id ?? 'adjust');
 watch(
   () => props.tab.mode,
   (mode) => {
@@ -138,7 +142,9 @@ function commit() {
 function restore(text: string) {
   clearTimeout(settle);
   quiet = true;
-  Object.assign(s, JSON.parse(text) as Studio);
+  const next = JSON.parse(text) as Studio;
+  if (!Array.isArray(next.parts)) next.parts = [];
+  Object.assign(s, next);
   picked.value = -1;
 }
 function applyStep(result: ReturnType<typeof jumpHistory>) {
@@ -239,6 +245,62 @@ const placing = ref(!s.sheet),
   aiming = computed(() => panel.value === 'page' && !!s.sheet && placing.value);
 /** The finished file is shown beside the picture before it was packed. */
 const comparing = ref(false);
+const peeking = ref(false);
+let peekTimer = 0;
+let suppressCompareClick = false;
+function startPeek() {
+  if (comparing.value) return;
+  suppressCompareClick = false;
+  clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => {
+    peekTimer = 0;
+    suppressCompareClick = true;
+    peeking.value = true;
+    void preview();
+  }, 180);
+}
+function endPeek() {
+  clearTimeout(peekTimer);
+  peekTimer = 0;
+  if (peeking.value) {
+    peeking.value = false;
+    void preview();
+  }
+}
+function onCompareClick() {
+  if (suppressCompareClick) {
+    suppressCompareClick = false;
+    return;
+  }
+  if (peeking.value) peeking.value = false;
+  comparing.value = !comparing.value;
+}
+function peekOn(e: KeyboardEvent) {
+  if (e.key !== '\\' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target as HTMLElement | null;
+  const tag = t?.tagName;
+  if (t && (t.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
+  e.preventDefault();
+  if (!peeking.value && !comparing.value) {
+    peeking.value = true;
+    void preview();
+  }
+}
+function peekOff(e: KeyboardEvent) {
+  if (e.key !== '\\') return;
+  if (peeking.value) {
+    peeking.value = false;
+    void preview();
+  }
+}
+function peekCancel() {
+  if (!peeking.value) return;
+  peeking.value = false;
+  void preview();
+}
+window.addEventListener('keydown', peekOn);
+window.addEventListener('keyup', peekOff);
+window.addEventListener('blur', peekCancel);
 const visible = useVisible(),
   picked = ref(-1),
   marking = ref<'hide' | 'shape' | 'text' | 'picture'>('hide');
@@ -273,9 +335,13 @@ const wantedSize = (): [number, number] => {
   if (panel.value === 'crop' || panel.value === 'page') return d.g;
   return panel.value === 'resize' || panel.value === 'export' ? d.o : d.c;
 };
+const coarse = ref(false);
+let fullSoon = 0,
+  bumpFull = false;
 const detail = computed(() => {
   const need = Math.max(...shown.value) * zoom.value * Math.min(2, devicePixelRatio);
-  return [1024, 1600, 2560, 4096].find((n) => n >= need) ?? 4096;
+  const full = [1024, 1600, 2560, 4096].find((n) => n >= need) ?? 4096;
+  return coarse.value ? Math.min(1024, full) : full;
 });
 let drawing = false,
   again = false,
@@ -289,32 +355,42 @@ async function preview() {
   drawing = true;
   do {
     again = false;
+    const peek = peeking.value;
     const size = wantedSize();
     try {
       const p = await draw('preview', {
           session,
-          steps: JSON.parse(JSON.stringify(wantedSteps())),
+          steps: peek ? [] : JSON.parse(JSON.stringify(wantedSteps())),
           max: detail.value,
-          extras: studio.extras(s).map((f) => f.handle),
+          extras: peek ? [] : studio.extras(s).map((f) => f.handle),
         }),
         c = canvas.value;
-      if (c && alive) {
+      if (c && alive && peeking.value === peek) {
         c.width = p.width;
         c.height = p.height;
         c.getContext('2d')?.putImageData(new ImageData(p.data, p.width, p.height), 0, 0);
-        shown.value = size;
+        shown.value = peek ? [p.width, p.height] : size;
         previewFault.value = '';
+        if (!lookThumb.value && !peek) {
+          try {
+            lookThumb.value = c.toDataURL('image/jpeg', 0.72);
+          } catch {
+            /* ignore */
+          }
+        }
       }
     } catch (e) {
-      previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
+      if (peeking.value === peek) {
+        previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
+      }
     }
   } while (again && alive);
   drawing = false;
 }
 let soon = 0;
-const later = () => {
+const later = (ms = 110) => {
   clearTimeout(soon);
-  soon = window.setTimeout(() => void preview(), 110);
+  soon = window.setTimeout(() => void preview(), ms);
 };
 watch(
   s,
@@ -325,6 +401,13 @@ watch(
       settle = window.setTimeout(commit, 450);
     }
     props.tab.session.dirty = needsCopy ? snapshot.value !== savedCopy?.settings : changed.value;
+    coarse.value = true;
+    clearTimeout(fullSoon);
+    fullSoon = window.setTimeout(() => {
+      const was = detail.value;
+      coarse.value = false;
+      if (detail.value !== was) bumpFull = true;
+    }, 200);
     later();
     touch();
     keepSoon();
@@ -332,7 +415,13 @@ watch(
   { deep: true },
 );
 watch([panel, detail, visible, aiming], () => {
-  if (visible.value) later();
+  if (!visible.value) return;
+  if (bumpFull) {
+    bumpFull = false;
+    later(0);
+    return;
+  }
+  later();
 });
 watch(panel, () => {
   picked.value = -1;
@@ -344,8 +433,13 @@ onUnmounted(() => {
   imageEdits.delete(props.tab.id);
   alive = false;
   clearTimeout(soon);
+  clearTimeout(fullSoon);
   clearTimeout(settle);
+  clearTimeout(peekTimer);
   window.removeEventListener('pointerdown', outsideHistory, true);
+  window.removeEventListener('keydown', peekOn);
+  window.removeEventListener('keyup', peekOff);
+  window.removeEventListener('blur', peekCancel);
 });
 
 // Resize
@@ -553,6 +647,91 @@ const fills: [studio.Cutout['fill'], string][] = [
   ['picture', 'Picture'],
 ];
 const brush = reactive({ keep: false, width: 0.06 });
+const partBrush = reactive({ keep: true, width: 0.06 });
+const partId = ref<string | null>(null);
+const part = computed(() => s.parts.find((p) => p.id === partId.value) ?? null);
+const partKinds: [import('@/bindings/PartKind').PartKind, string][] = [
+  ['subject', 'Subject'],
+  ['background', 'Background'],
+  ['brush', 'Brush'],
+  ['linear', 'Straight'],
+  ['radial', 'Round'],
+  ['luminance', 'Brightness'],
+];
+function newPart(
+  name: string,
+  kind: import('@/bindings/PartKind').PartKind,
+  adjust: Partial<typeof s.adjust>,
+  mask: Partial<import('@/bindings/PartMask').PartMask> = {},
+) {
+  const id = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+  const p: studio.Part = {
+    id,
+    name,
+    hidden: false,
+    adjust: { ...studio.neutral, ...adjust },
+    mask: {
+      kind,
+      invert: false,
+      soft: 20,
+      strokes: [],
+      from: { x: 0.3, y: 0.2 },
+      to: { x: 0.7, y: 0.8 },
+      centre: { x: 0.5, y: 0.5 },
+      radius: 0.35,
+      low: 0.2,
+      high: 0.8,
+      ...mask,
+    },
+  };
+  s.parts.push(p);
+  if (kind === 'brush') partBrush.keep = true;
+  partId.value = id;
+  return p;
+}
+function addPart(kind: import('@/bindings/PartKind').PartKind) {
+  const name = partKinds.find((x) => x[0] === kind)?.[1] ?? 'Part';
+  newPart(
+    name,
+    kind,
+    {},
+    kind === 'linear'
+      ? { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 } }
+      : kind === 'radial'
+        ? { centre: { x: 0.5, y: 0.5 }, radius: 0.35 }
+        : {},
+  );
+}
+function dragPartRadius(e: PointerEvent) {
+  if (!part.value || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
+  const r = el.getBoundingClientRect();
+  const move = (m: PointerEvent) => {
+    const p = partPoint('centre');
+    const dx = (m.clientX - r.left) / r.width - p.x;
+    const dy = (m.clientY - r.top) / r.height - p.y;
+    if (part.value) part.value.mask = { ...part.value.mask, radius: Math.min(1.5, Math.max(0.02, Math.hypot(dx, dy))) };
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+function nudgePartRadius(e: KeyboardEvent) {
+  if (!part.value) return;
+  const step = e.shiftKey ? 0.05 : 0.01;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    part.value.mask = { ...part.value.mask, radius: Math.min(1.5, (part.value.mask.radius ?? 0.35) + step) };
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    part.value.mask = { ...part.value.mask, radius: Math.max(0.02, (part.value.mask.radius ?? 0.35) - step) };
+  }
+}
 async function choosePicture() {
   const f = (await call('pickFiles', { many: false, kinds: ['image'] }))[0];
   if (!f) return null;
@@ -573,7 +752,9 @@ async function chooseLogo() {
   if (f) s.logo = { ...(s.logo ?? { x: 0.85, y: 0.88, width: 0.2, opacity: 1, angle: 0, tile: false }), file: f };
 }
 function stroke(e: PointerEvent) {
-  if (!s.cutout || e.button !== 0) return;
+  const target = panel.value === 'parts' ? part.value : panel.value === 'cutout' ? s.cutout : null;
+  if (!target || e.button !== 0) return;
+  if (panel.value === 'parts' && !part.value) return;
   const el = e.currentTarget as HTMLElement,
     r = el.getBoundingClientRect(),
     at = (m: PointerEvent): Point => ({ x: (m.clientX - r.left) / r.width, y: (m.clientY - r.top) / r.height });
@@ -586,12 +767,53 @@ function stroke(e: PointerEvent) {
     el.removeEventListener('pointermove', move);
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', up);
-    s.cutout?.strokes.push({ ...brush, points: trace.value });
+    if (panel.value === 'parts' && part.value) {
+      part.value.mask.strokes = [...(part.value.mask.strokes ?? []), { ...partBrush, points: trace.value }];
+    } else {
+      s.cutout?.strokes.push({ ...brush, points: trace.value });
+    }
     trace.value = [];
   };
   el.addEventListener('pointermove', move);
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
+}
+
+function partPoint(which: 'from' | 'to' | 'centre') {
+  const m = part.value?.mask;
+  if (!m) return { x: 0.5, y: 0.5 };
+  return (
+    (m[which] as Point | undefined) ??
+    (which === 'from' ? { x: 0.5, y: 0 } : which === 'to' ? { x: 0.5, y: 1 } : { x: 0.5, y: 0.5 })
+  );
+}
+function setPartPoint(which: 'from' | 'to' | 'centre', p: Point) {
+  if (!part.value) return;
+  part.value.mask = { ...part.value.mask, [which]: { x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)) } };
+}
+function dragPartPoint(which: 'from' | 'to' | 'centre', e: PointerEvent) {
+  if (!part.value || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = (e.currentTarget as HTMLElement).parentElement as HTMLElement,
+    r = el.getBoundingClientRect(),
+    at = (m: PointerEvent): Point => ({ x: (m.clientX - r.left) / r.width, y: (m.clientY - r.top) / r.height });
+  const move = (m: PointerEvent) => setPartPoint(which, at(m));
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+function nudgePartPoint(which: 'from' | 'to' | 'centre', e: KeyboardEvent) {
+  const step = e.shiftKey ? 0.05 : 0.01;
+  const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+  const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+  if (!dx && !dy) return;
+  e.preventDefault();
+  const p = partPoint(which);
+  setPartPoint(which, { x: p.x + dx, y: p.y + dy });
 }
 
 // Colour picker and pixel grid
@@ -626,6 +848,12 @@ function take() {
   const c = seen.value?.hex;
   if (!c?.startsWith('#')) return;
   picking.value = false;
+  if (panel.value === 'adjust') {
+    colourBand.value = bandFromHex(c);
+    void navigator.clipboard?.writeText(c).catch(() => null);
+    notify(`Colour ${c}`, `Selected ${BANDS.find((b) => b.id === colourBand.value)?.name ?? 'colour'}.`);
+    return;
+  }
   if (panel.value === 'mark' && label.value) label.value.colour = c;
   else if (panel.value === 'mark') restyle({ colour: c });
   else if (panel.value === 'cutout' && s.cutout?.wall && aimWall.value) {
@@ -635,6 +863,210 @@ function take() {
   else s.background = c;
   void navigator.clipboard?.writeText(c).catch(() => null);
   notify(`Colour ${c}`, 'It is now the colour of this panel, and was copied.');
+}
+
+// Auto light and colour
+const autoBefore = ref<typeof s.adjust | null>(null);
+const autoBusy = ref(false);
+const moreLight = ref(false);
+
+type ColourBandName = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta';
+const BANDS: { id: ColourBandName; name: string; tone: string; center: number }[] = [
+  { id: 'red', name: 'Red', tone: '#e35d5b', center: 0 },
+  { id: 'orange', name: 'Orange', tone: '#e89a3c', center: 30 },
+  { id: 'yellow', name: 'Yellow', tone: '#e6c84c', center: 60 },
+  { id: 'green', name: 'Green', tone: '#7fbf6a', center: 120 },
+  { id: 'aqua', name: 'Aqua', tone: '#6bc7c7', center: 180 },
+  { id: 'blue', name: 'Blue', tone: '#5b8fd9', center: 240 },
+  { id: 'purple', name: 'Purple', tone: '#8a6fd6', center: 285 },
+  { id: 'magenta', name: 'Magenta', tone: '#d46fae', center: 330 },
+];
+const colourBand = ref<ColourBandName>('red');
+function bandValue(field: 'hue' | 'saturation' | 'brightness') {
+  return (s.adjust.colours ?? []).find((c) => c.colour === colourBand.value)?.[field] ?? 0;
+}
+function setBand(field: 'hue' | 'saturation' | 'brightness', value: number) {
+  const list = (s.adjust.colours ?? []).map((c) => ({ ...c }));
+  let entry = list.find((c) => c.colour === colourBand.value);
+  if (!entry) {
+    entry = { colour: colourBand.value, hue: 0, saturation: 0, brightness: 0 };
+    list.push(entry);
+  }
+  entry[field] = value;
+  s.adjust.colours = list.filter((c) => c.hue !== 0 || c.saturation !== 0 || c.brightness !== 0);
+}
+function hexToHue(hex: string): number | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return null;
+  const n = parseInt(m[1] ?? '000000', 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b),
+    min = Math.min(r, g, b),
+    d = max - min;
+  if (d < 0.0001) return null;
+  let h = 0;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+  else if (max === g) h = ((b - r) / d + 2) * 60;
+  else h = ((r - g) / d + 4) * 60;
+  return h;
+}
+function bandFromHex(hex: string): ColourBandName {
+  const h = hexToHue(hex);
+  if (h == null) return colourBand.value;
+  let best: ColourBandName = 'red';
+  let bestD = 999;
+  for (const b of BANDS) {
+    const d = Math.abs(((h - b.center + 540) % 360) - 180);
+    if (d < bestD) {
+      bestD = d;
+      best = b.id;
+    }
+  }
+  return best;
+}
+async function toggleAuto() {
+  if (autoBefore.value) {
+    s.adjust = { ...autoBefore.value };
+    autoBefore.value = null;
+    return;
+  }
+  autoBusy.value = true;
+  try {
+    const a = await call('autoAdjust', { session });
+    autoBefore.value = { ...s.adjust };
+    s.adjust = {
+      ...s.adjust,
+      exposure: a.exposure ?? 0,
+      whites: a.whites ?? 0,
+      blacks: a.blacks ?? 0,
+      shadows: a.shadows ?? 0,
+      highlights: a.highlights ?? 0,
+      vibrance: a.vibrance ?? 0,
+    };
+  } catch (e) {
+    report(e);
+  } finally {
+    autoBusy.value = false;
+  }
+}
+
+// Looks
+const lookThumb = ref('');
+const lookId = ref<string | null>(null);
+const lookStrength = ref(100);
+const lookBase = ref<Required<Adjust> | null>(null);
+const lookName = ref('');
+const renamingLook = ref<string | null>(null);
+const renameLookName = ref('');
+function cloneAdjust(a: Required<Adjust>): Required<Adjust> {
+  return {
+    ...a,
+    curve: a.curve.map((p) => ({ ...p })),
+    curveRed: a.curveRed.map((p) => ({ ...p })),
+    curveGreen: a.curveGreen.map((p) => ({ ...p })),
+    curveBlue: a.curveBlue.map((p) => ({ ...p })),
+    colours: (a.colours ?? []).map((c) => ({ ...c })),
+  };
+}
+const ownLooks = computed<PhotoLook[]>(() =>
+  (settings.looks ?? []).map((l) => ({
+    id: `own:${l.name}`,
+    name: l.name,
+    adjust: {
+      ...studio.neutral,
+      ...l.adjust,
+      curve: (l.adjust.curve ?? []).map((p) => ({ ...p })),
+      curveRed: (l.adjust.curveRed ?? []).map((p) => ({ ...p })),
+      curveGreen: (l.adjust.curveGreen ?? []).map((p) => ({ ...p })),
+      curveBlue: (l.adjust.curveBlue ?? []).map((p) => ({ ...p })),
+      colours: (l.adjust.colours ?? []).map((c) => ({ ...c })),
+    } as Required<Adjust>,
+  })),
+);
+function lookById(id: string | null): PhotoLook | undefined {
+  if (!id) return undefined;
+  return builtInLooks.find((l) => l.id === id) ?? ownLooks.value.find((l) => l.id === id);
+}
+function applyLook(id: string) {
+  const look = lookById(id);
+  if (!look) return;
+  if (lookId.value === id) {
+    clearLook();
+    return;
+  }
+  if (!lookBase.value) lookBase.value = cloneAdjust(s.adjust);
+  lookId.value = id;
+  lookStrength.value = 100;
+  s.adjust = mixAdjust(lookBase.value, look.adjust, lookStrength.value);
+}
+function setLookStrength(v: number) {
+  lookStrength.value = v;
+  const look = lookById(lookId.value);
+  if (!look || !lookBase.value) return;
+  s.adjust = mixAdjust(lookBase.value, look.adjust, v);
+}
+function clearLook() {
+  if (lookBase.value) s.adjust = cloneAdjust(lookBase.value);
+  lookId.value = null;
+  lookBase.value = null;
+  lookStrength.value = 100;
+}
+function resetAdjust() {
+  s.adjust = { ...studio.neutral };
+  autoBefore.value = null;
+  lookId.value = null;
+  lookBase.value = null;
+  lookStrength.value = 100;
+}
+function saveLooks(looks: typeof settings.looks) {
+  return saveSettings({ looks }, undefined, (error) => {
+    throw error;
+  });
+}
+async function saveLook() {
+  const name = lookName.value.trim().slice(0, 80);
+  if (!name) return;
+  const looks = [...(settings.looks ?? [])];
+  const next = { name, adjust: cloneAdjust(s.adjust) };
+  const at = looks.findIndex((l) => l.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0) looks[at] = next;
+  else looks.push(next);
+  if (looks.length > 100) looks.splice(0, looks.length - 100);
+  await saveLooks(looks);
+  if (lookName.value.trim() === name) lookName.value = '';
+}
+async function deleteLook(name: string) {
+  await saveLooks(settings.looks.filter((l) => l.name !== name));
+  if (lookId.value === `own:${name}`) {
+    lookId.value = null;
+    lookBase.value = null;
+    lookStrength.value = 100;
+  }
+}
+function startRenameLook(name: string) {
+  renamingLook.value = name;
+  renameLookName.value = name;
+}
+async function renameLook(oldName: string) {
+  const name = renameLookName.value.trim().slice(0, 80);
+  if (!name) {
+    renamingLook.value = null;
+    return;
+  }
+  const looks = [...(settings.looks ?? [])];
+  const conflict = looks.find((l) => l.name.toLowerCase() === name.toLowerCase() && l.name !== oldName);
+  if (conflict) {
+    renamingLook.value = null;
+    renameLookName.value = '';
+    return;
+  }
+  await saveLooks(looks.map((l) => (l.name === oldName ? { ...l, name } : l)));
+  if (lookId.value === `own:${oldName}`) lookId.value = `own:${name}`;
+  if (renamingLook.value !== oldName) return;
+  renamingLook.value = null;
+  renameLookName.value = '';
 }
 
 // Tone curves
@@ -667,6 +1099,7 @@ function placed(change: () => void, sheet: Point[] | null = null) {
 /** Turns and mirrors act on what is shown, whatever was done before. */
 function quarter(right: boolean) {
   const by = right !== (s.flipH !== s.flipV) ? 90 : 270;
+  studio.turnParts(s, right ? 'right' : 'left', dims.value.g);
   placed(
     () => {
       s.turn = (s.turn + by) % 360;
@@ -675,6 +1108,7 @@ function quarter(right: boolean) {
   );
 }
 function mirror(axis: 'h' | 'v') {
+  studio.turnParts(s, axis, dims.value.g);
   placed(
     () => {
       if (axis === 'h') s.flipH = !s.flipH;
@@ -1077,13 +1511,20 @@ useShortcuts({
       v-model:zoom="zoom"
       :width="shown[0]"
       :height="shown[1]"
-      :pan="panel !== 'mark' && panel !== 'crop' && panel !== 'page' && !picking && !(panel === 'cutout' && !!s.cutout)"
+      :pan="
+        panel !== 'mark' &&
+        panel !== 'crop' &&
+        panel !== 'page' &&
+        !picking &&
+        !(panel === 'cutout' && !!s.cutout) &&
+        !(panel === 'parts' && !!part)
+      "
     >
       <template #default>
         <div class="sheet" :class="{ clipped: panel === 'crop' }">
           <canvas ref="canvas" class="checks" :class="{ exact: zoom >= 4 }" role="img" :aria-label="`${tab.title}, preview`" />
           <AreaBox
-            v-if="panel === 'crop'"
+            v-if="panel === 'crop' && !peeking"
             :area="box"
             :zoom="zoom"
             :max-w="shown[0]"
@@ -1094,9 +1535,9 @@ useShortcuts({
             @change="setCrop"
             @done="commit"
           />
-          <CornerBox v-if="aiming && s.sheet" :corners="s.sheet" @change="corner" @done="commit" />
+          <CornerBox v-if="aiming && s.sheet && !peeking" :corners="s.sheet" @change="corner" @done="commit" />
           <div v-if="zoom >= 8" class="pixels" aria-hidden="true" :style="{ backgroundSize: `${zoom}px ${zoom}px` }" />
-          <div v-if="head !== 'none' && (panel === 'crop' || panel === 'resize')" class="head" aria-hidden="true">
+          <div v-if="head !== 'none' && (panel === 'crop' || panel === 'resize') && !peeking" class="head" aria-hidden="true">
             <i
               v-for="(n, i) in [0, 2]"
               :key="n"
@@ -1109,7 +1550,7 @@ useShortcuts({
               >{{ i ? 'Chin' : 'Top of the head' }}</i
             >
           </div>
-          <div v-if="panel === 'cutout' && s.cutout" class="marks cross" @pointerdown="stroke">
+          <div v-if="panel === 'cutout' && s.cutout && !peeking" class="marks cross" @pointerdown="stroke">
             <svg v-if="trace.length" class="trace round" aria-hidden="true">
               <path
                 :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
@@ -1119,8 +1560,120 @@ useShortcuts({
               />
             </svg>
           </div>
-          <div v-if="picking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
-          <div v-if="panel === 'mark'" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
+          <div
+            v-if="panel === 'parts' && part && !peeking"
+            class="marks part-marks"
+            :class="{
+              cross:
+                part.mask.kind === 'brush' ||
+                part.mask.kind === 'subject' ||
+                part.mask.kind === 'background' ||
+                part.mask.kind === 'luminance',
+            }"
+            @pointerdown="
+              part.mask.kind === 'brush' ||
+              part.mask.kind === 'subject' ||
+              part.mask.kind === 'background' ||
+              part.mask.kind === 'luminance'
+                ? stroke($event)
+                : undefined
+            "
+          >
+            <div class="part-tint" aria-hidden="true"></div>
+            <svg class="trace round" aria-hidden="true">
+              <path
+                v-for="(st, i) in part.mask.strokes ?? []"
+                :key="i"
+                :d="
+                  st.points.map((p, j) => `${j ? 'L' : 'M'}${p.x * shown[0] * zoom} ${p.y * shown[1] * zoom}`).join('') +
+                  (st.points.length === 1 ? 'h0.1' : '')
+                "
+                :stroke="st.keep ? '#1a8f4b' : '#d92d20'"
+                fill="none"
+                stroke-opacity="0.6"
+                :stroke-width="st.width * Math.min(...shown) * zoom"
+                stroke-linecap="round"
+              />
+              <path
+                v-if="trace.length && part.mask.kind === 'brush'"
+                :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
+                :stroke="partBrush.keep ? '#1a8f4b' : '#d92d20'"
+                stroke-opacity="0.5"
+                :stroke-width="partBrush.width * Math.min(...shown) * zoom"
+              />
+              <g v-if="part.mask.kind === 'linear'">
+                <line
+                  :x1="partPoint('from').x * shown[0] * zoom"
+                  :y1="partPoint('from').y * shown[1] * zoom"
+                  :x2="partPoint('to').x * shown[0] * zoom"
+                  :y2="partPoint('to').y * shown[1] * zoom"
+                  stroke="#fff"
+                  stroke-width="2"
+                  stroke-dasharray="6 4"
+                />
+              </g>
+              <g v-if="part.mask.kind === 'radial'">
+                <circle
+                  :cx="partPoint('centre').x * shown[0] * zoom"
+                  :cy="partPoint('centre').y * shown[1] * zoom"
+                  :r="(part.mask.radius ?? 0.35) * Math.min(...shown) * zoom"
+                  fill="none"
+                  stroke="#fff"
+                  stroke-width="2"
+                  stroke-dasharray="6 4"
+                />
+                <line
+                  :x1="partPoint('centre').x * shown[0] * zoom"
+                  :y1="partPoint('centre').y * shown[1] * zoom"
+                  :x2="(partPoint('centre').x + (part.mask.radius ?? 0.35)) * shown[0] * zoom"
+                  :y2="partPoint('centre').y * shown[1] * zoom"
+                  stroke="#fff"
+                  stroke-width="1.5"
+                />
+              </g>
+            </svg>
+            <button
+              v-if="part.mask.kind === 'linear'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('from').x * 100 + '%', top: partPoint('from').y * 100 + '%' }"
+              aria-label="Start of gradient"
+              @pointerdown="dragPartPoint('from', $event)"
+              @keydown="nudgePartPoint('from', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'linear'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('to').x * 100 + '%', top: partPoint('to').y * 100 + '%' }"
+              aria-label="End of gradient"
+              @pointerdown="dragPartPoint('to', $event)"
+              @keydown="nudgePartPoint('to', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'radial'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('centre').x * 100 + '%', top: partPoint('centre').y * 100 + '%' }"
+              aria-label="Centre of round mask"
+              @pointerdown="dragPartPoint('centre', $event)"
+              @keydown="nudgePartPoint('centre', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'radial'"
+              type="button"
+              class="part-handle"
+              :style="{
+                left: (partPoint('centre').x + (part.mask.radius ?? 0.35)) * 100 + '%',
+                top: partPoint('centre').y * 100 + '%',
+              }"
+              aria-label="Edge of round mask"
+              @pointerdown="dragPartRadius($event)"
+              @keydown="nudgePartRadius($event)"
+            ></button>
+          </div>
+          <div v-if="picking && !peeking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
+          <div v-if="panel === 'mark' && !peeking" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
             <template v-if="marking === 'hide'"
               ><AreaBox
                 v-for="(a, i) in s.hide.areas"
@@ -1530,6 +2083,256 @@ useShortcuts({
             <span class="hint">Evens out light and shadow. Best for text, not for photos.</span>
           </div>
         </template>
+        <template v-else-if="panel === 'parts'">
+          <div class="row">
+            <h2 class="grow">Parts</h2>
+            <button v-if="part" type="button" class="link" @click="partId = null">Done</button>
+          </div>
+          <p class="muted">Change only one part of the picture. Pick a part, then adjust it.</p>
+          <div class="field">
+            <span class="label">Add a part</span>
+            <div class="chips">
+              <button v-for="[k, n] in partKinds" :key="k" type="button" @click="addPart(k)">{{ n }}</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="label">Ready parts</span>
+            <div class="chips">
+              <button
+                type="button"
+                @click="newPart('Brighten the person', 'subject', { exposure: 0.35, shadows: 20 }, { soft: 30 })"
+              >
+                Brighten the person
+              </button>
+              <button
+                type="button"
+                @click="
+                  newPart(
+                    'Darken the sky side',
+                    'linear',
+                    { exposure: -0.35, highlights: -20 },
+                    { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 }, soft: 35 },
+                  )
+                "
+              >
+                Darken the sky side
+              </button>
+            </div>
+          </div>
+          <div v-if="s.parts.length" class="field">
+            <span class="label">Parts in this picture</span>
+            <div class="part-list">
+              <div v-for="(p, i) in s.parts" :key="p.id" class="part-row" :class="{ on: p.id === partId }">
+                <button type="button" class="part-pick" :aria-pressed="p.id === partId" @click="partId = p.id">
+                  <span class="part-dot" aria-hidden="true"></span>
+                  <span class="clip">{{ p.name }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="p.hidden ? `Show ${p.name}` : `Hide ${p.name}`"
+                  @click="p.hidden = !p.hidden"
+                >
+                  {{ p.hidden ? 'Show' : 'Hide' }}
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="`Move ${p.name} up`"
+                  :disabled="i === 0"
+                  @click="s.parts.splice(i - 1, 0, s.parts.splice(i, 1)[0]!)"
+                >
+                  Up
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="`Move ${p.name} down`"
+                  :disabled="i === s.parts.length - 1"
+                  @click="s.parts.splice(i + 1, 0, s.parts.splice(i, 1)[0]!)"
+                >
+                  Down
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  :aria-label="`Delete ${p.name}`"
+                  title="Delete"
+                  @click="
+                    s.parts.splice(i, 1);
+                    if (partId === p.id) partId = s.parts[0]?.id ?? null;
+                  "
+                >
+                  <AppIcon name="trash" :size="16" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <template v-if="part">
+            <hr class="rule" />
+            <label class="field"
+              ><span class="label">Name</span><input v-model="part.name" class="input" aria-label="Part name" maxlength="60"
+            /></label>
+            <div class="field">
+              <span class="label">Area</span>
+              <div class="chips" role="radiogroup" aria-label="Area">
+                <button
+                  v-for="[k, n] in partKinds"
+                  :key="k"
+                  type="button"
+                  role="radio"
+                  :aria-checked="part.mask.kind === k"
+                  @click="
+                    part.mask = { ...part.mask, kind: k };
+                    if (k === 'brush') partBrush.keep = true;
+                  "
+                >
+                  {{ n }}
+                </button>
+              </div>
+            </div>
+            <SliderField
+              :model-value="part.mask.soft ?? 20"
+              label="Soft edge"
+              :min="0"
+              :max="100"
+              :rest="20"
+              @update:model-value="part.mask.soft = $event"
+            />
+            <ToggleSwitch
+              :model-value="!!part.mask.invert"
+              label="Use the other side"
+              @update:model-value="part.mask.invert = $event"
+            />
+            <template v-if="part.mask.kind === 'luminance'">
+              <SliderField
+                :model-value="Math.round((part.mask.low ?? 0.2) * 100)"
+                label="Dark from"
+                :min="0"
+                :max="100"
+                :rest="20"
+                @update:model-value="part.mask.low = $event / 100"
+              />
+              <SliderField
+                :model-value="Math.round((part.mask.high ?? 0.8) * 100)"
+                label="Light to"
+                :min="0"
+                :max="100"
+                :rest="80"
+                @update:model-value="part.mask.high = $event / 100"
+              />
+            </template>
+            <template v-if="part.mask.kind === 'brush'">
+              <SegmentedControl
+                :model-value="partBrush.keep ? 'keep' : 'remove'"
+                label="Brush"
+                :options="[
+                  { value: 'keep', label: 'Add' },
+                  { value: 'remove', label: 'Take away' },
+                ]"
+                @update:model-value="partBrush.keep = $event === 'keep'"
+              />
+              <p class="muted">Paint on the picture to choose this part.</p>
+              <SliderField
+                :model-value="Math.round(partBrush.width * 1000) / 10"
+                label="Brush size"
+                :min="0.5"
+                :max="30"
+                :step="0.5"
+                unit="%"
+                @update:model-value="partBrush.width = $event / 100"
+              />
+              <button
+                v-if="(part.mask.strokes?.length ?? 0) > 0"
+                type="button"
+                class="link start"
+                @click="
+                  part.mask.strokes = [];
+                  partBrush.keep = true;
+                "
+              >
+                Remove all brush strokes
+              </button>
+            </template>
+            <template v-if="part.mask.kind === 'linear' || part.mask.kind === 'radial'">
+              <p class="muted">
+                Drag the handles on the picture. Arrow keys move a selected handle, or ten times as far with Shift.
+              </p>
+            </template>
+            <template v-if="part.mask.kind !== 'brush'">
+              <details class="fold">
+                <summary class="fold-head">Extra brush</summary>
+                <div class="fold-body">
+                  <SegmentedControl
+                    :model-value="partBrush.keep ? 'keep' : 'remove'"
+                    label="Brush"
+                    :options="[
+                      { value: 'remove', label: 'Take away' },
+                      { value: 'keep', label: 'Add' },
+                    ]"
+                    @update:model-value="partBrush.keep = $event === 'keep'"
+                  />
+                  <SliderField
+                    :model-value="Math.round(partBrush.width * 1000) / 10"
+                    label="Brush size"
+                    :min="0.5"
+                    :max="30"
+                    :step="0.5"
+                    unit="%"
+                    @update:model-value="partBrush.width = $event / 100"
+                  />
+                  <button
+                    v-if="(part.mask.strokes?.length ?? 0) > 0"
+                    type="button"
+                    class="link start"
+                    @click="part.mask.strokes = []"
+                  >
+                    Remove all brush strokes
+                  </button>
+                </div>
+              </details>
+            </template>
+
+            <details class="fold" open>
+              <summary class="fold-head">Light</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" />
+                <SliderField v-model="part.adjust.contrast" label="Contrast" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.highlights" label="Highlights" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.shadows" label="Shadows" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.whites" label="Whites" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.blacks" label="Blacks" :min="-100" :rest="0" />
+              </div>
+            </details>
+            <details class="fold" open>
+              <summary class="fold-head">Colour</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.temperature" label="Warmth" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.tint" label="Tint" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.vibrance" label="Vibrance" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.saturation" label="Saturation" :min="-100" :rest="0" />
+                <ToggleSwitch v-model="part.adjust.grayscale" label="Black and white" />
+              </div>
+            </details>
+            <details class="fold">
+              <summary class="fold-head">Detail</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.clarity" label="Clarity" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.sharpen" label="Sharpen" :rest="0" />
+                <SliderField v-model="part.adjust.denoise" label="Reduce noise" :rest="0" />
+              </div>
+            </details>
+            <details class="fold">
+              <summary class="fold-head">Effects</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.vignette" label="Vignette" :rest="0" />
+                <SliderField v-model="part.adjust.fade" label="Fade" :rest="0" />
+                <SliderField v-model="part.adjust.grain" label="Grain" :rest="0" />
+                <SliderField v-model="part.adjust.blur" label="Blur" :rest="0" />
+              </div>
+            </details>
+          </template>
+        </template>
         <template v-else-if="panel === 'rotate'">
           <h2>Rotate and flip</h2>
           <div class="four">
@@ -1547,47 +2350,225 @@ useShortcuts({
         <template v-else-if="panel === 'adjust'">
           <div class="row">
             <h2 class="grow">Light and colour</h2>
-            <button type="button" class="link" @click="s.adjust = { ...studio.neutral }">Reset</button>
+            <div class="row gap">
+              <button type="button" class="btn" :disabled="autoBusy" @click="toggleAuto">
+                {{ autoBefore ? 'Undo Auto' : autoBusy ? 'Working…' : 'Auto' }}
+              </button>
+              <button type="button" class="link" @click="resetAdjust">Reset</button>
+            </div>
           </div>
-          <SliderField v-model="s.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" /><SliderField
-            v-model="s.adjust.brightness"
-            label="Brightness"
-            :min="-100"
-            :rest="0"
-          /><SliderField v-model="s.adjust.contrast" label="Contrast" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.gamma"
-            label="Midtones"
-            :min="0.3"
-            :max="3"
-            :step="0.01"
-            :rest="1"
+
+          <details class="fold" open>
+            <summary class="fold-head">Light</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" />
+              <SliderField v-model="s.adjust.contrast" label="Contrast" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.highlights" label="Highlights" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.shadows" label="Shadows" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.whites" label="Whites" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.blacks" label="Blacks" :min="-100" :rest="0" />
+              <button type="button" class="link start more" @click="moreLight = !moreLight">
+                {{ moreLight ? 'Less' : 'More' }}
+              </button>
+              <template v-if="moreLight">
+                <SliderField v-model="s.adjust.brightness" label="Brightness" :min="-100" :rest="0" />
+                <SliderField v-model="s.adjust.gamma" label="Midtones" :min="0.3" :max="3" :step="0.01" :rest="1" />
+              </template>
+            </div>
+          </details>
+
+          <details class="fold" open>
+            <summary class="fold-head">Colour</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.temperature" label="Warmth" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.tint" label="Tint" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.vibrance" label="Vibrance" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.saturation" label="Saturation" :min="-100" :rest="0" />
+              <ToggleSwitch v-model="s.adjust.grayscale" label="Black and white" />
+              <div class="field colour-mix">
+                <span class="label">Change one colour</span>
+                <div class="band-row" role="radiogroup" aria-label="Colour to change">
+                  <button
+                    v-for="b in BANDS"
+                    :key="b.id"
+                    type="button"
+                    role="radio"
+                    class="band"
+                    :class="{ on: colourBand === b.id }"
+                    :aria-checked="colourBand === b.id"
+                    :aria-label="b.name"
+                    :title="b.name"
+                    :style="{ '--tone': b.tone }"
+                    @click="colourBand = b.id"
+                  >
+                    <span class="band-dot"></span>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn band-pick"
+                    :aria-pressed="picking"
+                    :title="picking ? 'Picking a colour' : 'Pick a colour from the picture'"
+                    :aria-label="picking ? 'Picking a colour' : 'Pick a colour from the picture'"
+                    @click="picking = !picking"
+                  >
+                    <AppIcon name="brush" />
+                  </button>
+                </div>
+                <SliderField
+                  :model-value="bandValue('hue')"
+                  label="Hue"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('hue', $event)"
+                />
+                <SliderField
+                  :model-value="bandValue('saturation')"
+                  label="Colour saturation"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('saturation', $event)"
+                />
+                <SliderField
+                  :model-value="bandValue('brightness')"
+                  label="Colour brightness"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('brightness', $event)"
+                />
+              </div>
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Detail</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.clarity" label="Clarity" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.sharpen" label="Sharpen" :rest="0" />
+              <SliderField v-model="s.adjust.denoise" label="Reduce noise" :rest="0" />
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Effects</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.vignette" label="Vignette" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.fade" label="Fade" :rest="0" />
+              <SliderField v-model="s.adjust.grain" label="Grain" :rest="0" />
+              <SliderField v-model="s.adjust.blur" label="Blur" :rest="0" />
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Curves</summary>
+            <div class="fold-body">
+              <div class="field">
+                <span class="label">Tone curve</span>
+                <SegmentedControl
+                  v-model="tone"
+                  label="Curve"
+                  :options="Object.entries(tones).map(([value, [label]]) => ({ value: value as keyof typeof tones, label }))"
+                />
+                <CurveEditor :key="tone" v-model="s.adjust[tone]" :label="`${tones[tone][0]} tones`" :colour="tones[tone][1]" />
+              </div>
+            </div>
+          </details>
+        </template>
+        <template v-else-if="panel === 'looks'">
+          <h2>Looks</h2>
+          <p class="muted">Pick a look, then set how strong it is.</p>
+          <div class="looks" role="listbox" aria-label="Looks">
+            <button
+              v-for="l in builtInLooks"
+              :key="l.id"
+              type="button"
+              role="option"
+              class="look-card"
+              :aria-selected="lookId === l.id"
+              :class="{ active: lookId === l.id }"
+              @click="applyLook(l.id)"
+            >
+              <span class="look-thumb">
+                <img v-if="lookThumb" :src="lookThumb" alt="" loading="lazy" :style="{ filter: previewFilter(l.adjust) }" />
+                <span v-else class="look-empty" aria-hidden="true"></span>
+              </span>
+              <span class="look-name">{{ l.name }}</span>
+            </button>
+          </div>
+          <SliderField
+            v-if="lookId && lookBase"
+            :model-value="lookStrength"
+            label="Strength"
+            :min="0"
+            :max="100"
+            :step="1"
+            unit="%"
+            :rest="100"
+            @update:model-value="setLookStrength"
           />
-          <div class="field">
-            <span class="label">Tone curve</span
-            ><SegmentedControl
-              v-model="tone"
-              label="Curve"
-              :options="Object.entries(tones).map(([value, [label]]) => ({ value: value as keyof typeof tones, label }))"
-            /><CurveEditor :key="tone" v-model="s.adjust[tone]" :label="`${tones[tone][0]} tones`" :colour="tones[tone][1]" />
+          <button v-if="lookId" type="button" class="link start" @click="clearLook">No look</button>
+
+          <div class="field own-looks">
+            <span class="label">Your looks</span>
+            <div v-if="ownLooks.length" class="looks" role="listbox" aria-label="Your looks">
+              <div v-for="l in ownLooks" :key="l.id" class="look-own">
+                <button
+                  type="button"
+                  role="option"
+                  class="look-card"
+                  :aria-selected="lookId === l.id"
+                  :class="{ active: lookId === l.id }"
+                  @click="applyLook(l.id)"
+                >
+                  <span class="look-thumb">
+                    <img v-if="lookThumb" :src="lookThumb" alt="" loading="lazy" :style="{ filter: previewFilter(l.adjust) }" />
+                    <span v-else class="look-empty" aria-hidden="true"></span>
+                  </span>
+                  <span class="look-name">{{ l.name }}</span>
+                </button>
+                <div class="look-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :aria-label="`Rename ${l.name}`"
+                    title="Rename"
+                    @click="startRenameLook(l.name)"
+                  >
+                    <AppIcon name="pen" :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :aria-label="`Delete ${l.name}`"
+                    title="Delete"
+                    @click="deleteLook(l.name).catch(report)"
+                  >
+                    <AppIcon name="trash" :size="14" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p v-else class="muted">No saved looks yet.</p>
+            <form v-if="renamingLook" class="row" @submit.prevent="renameLook(renamingLook).catch(report)">
+              <input
+                v-model="renameLookName"
+                class="input grow"
+                aria-label="New name for this look"
+                placeholder="Name"
+                maxlength="80"
+              />
+              <button class="btn" :disabled="!renameLookName.trim()">Save</button>
+            </form>
+            <form class="row" @submit.prevent="saveLook().catch(report)">
+              <input
+                v-model="lookName"
+                class="input grow"
+                aria-label="Name for this look"
+                placeholder="Name this look"
+                maxlength="80"
+              />
+              <button class="btn" :disabled="!lookName.trim()">Save as my look</button>
+            </form>
           </div>
-          <hr class="rule" />
-          <SliderField v-model="s.adjust.temperature" label="Warmth" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.tint"
-            label="Tint"
-            :min="-100"
-            :rest="0"
-          /><SliderField v-model="s.adjust.saturation" label="Saturation" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.vibrance"
-            label="Vibrance"
-            :min="-100"
-            :rest="0"
-          /><ToggleSwitch v-model="s.adjust.grayscale" label="Black and white" />
-          <hr class="rule" />
-          <SliderField v-model="s.adjust.sharpen" label="Sharpen" :rest="0" /><SliderField
-            v-model="s.adjust.denoise"
-            label="Reduce noise"
-            :rest="0"
-          /><SliderField v-model="s.adjust.blur" label="Blur" :rest="0" />
         </template>
         <template v-else-if="panel === 'mark'">
           <h2>Mark up</h2>
@@ -1816,8 +2797,12 @@ useShortcuts({
             type="button"
             class="btn grow"
             :aria-pressed="comparing"
-            title="Compare the finished file with the picture before saving"
-            @click="comparing = !comparing"
+            title="Hold to see the original, or click to compare"
+            @pointerdown="startPeek"
+            @pointerup="endPeek"
+            @pointerleave="endPeek"
+            @pointercancel="endPeek"
+            @click="onCompareClick"
           >
             <AppIcon :name="comparing ? 'pen' : 'compare'" :size="16" />{{ comparing ? 'Edit' : 'Compare' }}
           </button>
@@ -2123,6 +3108,67 @@ footer {
   fill: none;
   stroke-width: 2;
 }
+.part-marks {
+  cursor: default;
+}
+.part-tint {
+  position: absolute;
+  inset: 0;
+  background: rgb(74 144 226 / 0.16);
+  outline: 2px solid rgb(74 144 226 / 0.55);
+  pointer-events: none;
+}
+.part-handle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  background: var(--action);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25);
+  padding: 0;
+  cursor: grab;
+}
+.part-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.part-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.part-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.part-row.on .part-pick {
+  border-color: var(--action);
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+.part-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2);
+  background: var(--field);
+  color: var(--ink);
+  text-align: left;
+}
+.part-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #4a90e2;
+  flex: none;
+}
 .faint:not(:hover, :focus-visible) {
   outline-color: transparent;
 }
@@ -2275,6 +3321,154 @@ footer {
   }
 }
 /* A very short window, such as at 200% zoom: the panel scrolls as one, or the choices are squeezed away. */
+.fold {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.fold + .fold {
+  margin-top: 2px;
+}
+.fold-head {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+  user-select: none;
+}
+.fold-head::-webkit-details-marker {
+  display: none;
+}
+.fold-head::before {
+  content: '▸';
+  display: inline-block;
+  width: 14px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.fold[open] > .fold-head::before {
+  content: '▾';
+}
+.fold-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.more {
+  margin-top: -2px;
+  font-size: 12px;
+}
+.gap {
+  gap: 8px;
+}
+
+.colour-mix {
+  margin-top: 10px;
+}
+.band-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.band {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+.band-dot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tone);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+.band:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.band.on {
+  border-color: var(--ink);
+}
+.band-pick {
+  margin-left: 2px;
+}
+
+.looks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.look-card {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  min-width: 0;
+}
+.look-card:hover {
+  border-color: var(--ink-muted);
+}
+.look-card:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.look-card.active {
+  border-color: var(--accent, #2f6fde);
+  box-shadow: 0 0 0 1px var(--accent, #2f6fde);
+}
+.look-thumb {
+  display: block;
+  aspect-ratio: 4 / 3;
+  background: var(--bg, #e9e9e9);
+  overflow: hidden;
+}
+.look-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.look-empty {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.look-name {
+  padding: 0 6px 6px;
+  font-size: 11px;
+  color: var(--ink);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.look-own {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.look-actions {
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+}
+.own-looks {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
 @media (max-height: 480px) {
   .panel {
     overflow-y: auto;

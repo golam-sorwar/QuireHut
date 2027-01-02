@@ -8,6 +8,7 @@ import type { MarkdownView } from "./MarkdownView";
 import type { Motion } from "./Motion";
 import type { OcrProfile } from "./OcrProfile";
 import type { Resource } from "./Resource";
+import type { SavedLook } from "./SavedLook";
 import type { SavedPrint } from "./SavedPrint";
 import type { SavedSize } from "./SavedSize";
 import type { SavedSpaceReading } from "./SavedSpaceReading";
@@ -39,6 +40,10 @@ ocrLanguages: Array<string>,
  */
 sizes: Array<SavedSize>, 
 /**
+ * Photo looks kept under a name.
+ */
+looks: Array<SavedLook>, 
+/**
  * Ways of printing kept under a name.
  */
 prints: Array<SavedPrint>, ocrFavourites: Array<string>, ocrRecent: Array<string>, ocrProfile: OcrProfile, clipEmail: ClipLimit, clipMessaging: ClipLimit, markdown: MarkdownView, capture: CaptureSettings, 
@@ -50,6 +55,10 @@ pins: Array<string>,
  * `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
  */
 homeSet: string, spreadsheetNameSeen: boolean, 
+/**
+ * Shows a short suggestion after several files of one kind are opened.
+ */
+suggestOpenActions: boolean, 
 /**
  * Only a new profile has not seen the welcome. A file without this entry comes from an earlier version.
  */

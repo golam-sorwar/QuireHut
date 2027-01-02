@@ -51,6 +51,8 @@ pub enum FfError {
     DestinationExists,
     #[error("component not installed: {pack}")]
     PackMissing { pack: String },
+    #[error("Windows needs its HEVC extension to open this video. You can get it from the Microsoft Store.")]
+    SystemDecoderMissing,
     #[error("verification failed: {detail}")]
     VerificationFailed { detail: String },
     #[error("cancelled")]
@@ -85,6 +87,7 @@ impl FfError {
             Self::InputChanged => "inputChanged",
             Self::DestinationExists => "destinationExists",
             Self::PackMissing { .. } => "packMissing",
+            Self::SystemDecoderMissing => "systemDecoderMissing",
             Self::VerificationFailed { .. } => "verificationFailed",
             Self::Cancelled => "cancelled",
             Self::MemoryBudget { .. } => "memoryBudget",

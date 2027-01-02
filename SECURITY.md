@@ -118,6 +118,10 @@ Code images are read in the isolated worker. The reader checks the file size, im
 
 The per-request **Omit session cookies** option bypasses session cookie reads and writes, including on redirects. It does not remove an explicit Cookie header. The option lives only in the open session. Response masking and cross-origin redirect protections still apply.
 
+## Redaction
+
+Redaction rebuilds every marked page as a picture so removed text cannot remain selectable on those pages. Kept pages are copied through a fresh page table that strips parent-tree, structure, article-thread, metadata, piece-info and extra-action references, rewrites internal links and destinations to the new page objects, and keeps only `http:`, `https:` and `mailto:` web links with a strict allowlist of link keys. Before saving, QuireHut checks the result for the expected page counts, unreachable objects, removed terms and text taken from under each mark (including case-insensitive UTF-16). If the same words appear visibly on a kept page, or if comments or form text on a kept page were left out, QuireHut warns you and names the pages. Save a copy and search that copy for any word you removed.
+
 ## Supported versions
 
 Security fixes target the [latest stable release](https://github.com/golam-sorwar/QuireHut/releases/latest). Older versions have no guaranteed backports. Reports affecting the development branch are welcome. If you use 0.4.0, update before relying on redaction.

@@ -24,9 +24,13 @@ pub struct Settings {
     pub rotation: String,
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
+    /// Reduce camera shake.
+    pub deshake: bool,
     pub crop: String,
     /// What happens to a picture of another shape: "crop", "blur" or "bars".
     pub fit: String,
+    /// Where the visible part sits when cropping: "center", "top", "bottom", "left" or "right".
+    pub crop_position: String,
     /// "keep" stores HDR as 10-bit AV1, "standard" converts it for ordinary screens.
     pub hdr: String,
     pub speed: Option<f64>,
@@ -82,6 +86,14 @@ pub struct Settings {
     /// Which subtitle track, counted from 0. Without one, the second file holds them.
     pub caption_track: Option<usize>,
     pub caption_shift: f64,
+    /// Edited subtitle text (SRT or WebVTT). When present, it is used instead of a file or track.
+    pub caption_text: String,
+    /// How burned subtitles look: "plain", "box", "soft" or "outline".
+    pub caption_style: String,
+    /// Where burned subtitles sit: "bottom" or "top".
+    pub caption_place: String,
+    /// Burned subtitle size: "small", "medium" or "large".
+    pub caption_size: String,
 
     /// Colour behind the subject, or "auto".
     pub key: String,
@@ -150,6 +162,7 @@ fn changes_picture(raw: &Value) -> bool {
         || !matches!(text("rotation"), "" | "none")
         || flag("flipHorizontal")
         || flag("flipVertical")
+        || flag("deshake")
         || !matches!(text("crop"), "" | "none")
         || text("hdr") == "standard"
         || o.get("cuts").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
@@ -191,7 +204,21 @@ pub fn parse(settings: &Value) -> Result<Settings> {
         serde_json::from_value(raw.clone()).map_err(|_| FfError::invalid("check media settings and numeric values"))?;
     let one = |v: &str, all: &[&str]| v.is_empty() || all.contains(&v);
     if !one(&s.rotation, &["none", "right", "left", "half"])
-        || !one(&s.crop, &["none", "portrait", "square", "landscape"])
+        || !one(&s.crop, &["none", "portrait", "square", "landscape", "portrait45"])
+        || !one(
+            &s.crop_position,
+            &[
+                "center",
+                "top",
+                "bottom",
+                "left",
+                "right",
+                "top-left",
+                "top-right",
+                "bottom-left",
+                "bottom-right",
+            ],
+        )
         || s.speed.is_some_and(|x| !(0.25..=4.).contains(&x))
         || [&s.title, &s.artist, &s.album].iter().any(|tag| tag.contains('\0'))
     {
@@ -209,6 +236,9 @@ pub fn parse(settings: &Value) -> Result<Settings> {
         || !one(&s.by, &["duration", "count", "size", "chapters", "silence", "times"])
         || !one(&s.sound, &["mix", "replace", "add"])
         || !one(&s.captions, &["burn", "add", "drop", "extract"])
+        || !one(&s.caption_style, &["plain", "box", "soft", "outline"])
+        || !one(&s.caption_place, &["bottom", "top"])
+        || !one(&s.caption_size, &["small", "medium", "large"])
         || !one(&s.backdrop, &["colour", "file", "clear"])
         || s.bits.is_some_and(|b| b != 16 && b != 24)
     {

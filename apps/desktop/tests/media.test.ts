@@ -94,7 +94,9 @@ describe('video and sound', () => {
       height: 480,
       cuts: [[1, 2]],
     });
+    expect(settings('convert-video', { deshake: true })).toMatchObject({ deshake: true });
     expect(settings('convert-video', { preset: 'original', cuts: '1-2', fps: 30 })).not.toHaveProperty('cuts');
+    expect(settings('convert-video', { preset: 'original', deshake: true })).not.toHaveProperty('deshake');
     expect(settings('convert-video')).not.toHaveProperty('maxBytes');
     expect(settings('convert-audio', { normalize: true })).toMatchObject({ loudness: -16 });
     expect(settings('convert-audio')).not.toHaveProperty('loudness');

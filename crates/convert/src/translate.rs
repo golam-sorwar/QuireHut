@@ -406,6 +406,74 @@ impl Plan {
             .collect())
     }
 
+    /// Translates plain texts. Returns one translated text per input and warnings.
+    pub fn translate_plain(
+        &self,
+        texts: &[String],
+        say: &(dyn Fn(usize, usize) + Sync),
+    ) -> Result<(Vec<String>, Vec<Warning>)> {
+        let units: Vec<Vec<String>> = texts.iter().map(|s| digest::sentences(s)).collect();
+        let all: Vec<String> = units.iter().flat_map(|u| u.iter().cloned()).collect();
+        let made = self.sentences(&all, say)?;
+        if made.is_empty() {
+            return Err(FfError::invalid(
+                "none of this text is in the language you chose to translate from",
+            ));
+        }
+        let spaced = !matches!(self.to.as_str(), "zh" | "zh_hant" | "ja" | "th");
+        let mut kept = 0;
+        let mut found: HashMap<Doubt, usize> = HashMap::new();
+        let out: Vec<String> = units
+            .into_iter()
+            .map(|sentences| {
+                let mut parts = vec![];
+                for s in &sentences {
+                    match made.get(s) {
+                        Some(d) => {
+                            for x in &d.doubts {
+                                *found.entry(*x).or_default() += 1;
+                            }
+                            parts.push(d.text.as_str());
+                        }
+                        None => {
+                            kept += s.chars().any(char::is_alphabetic) as usize;
+                            parts.push(s);
+                        }
+                    }
+                }
+                parts.join(if spaced { " " } else { "" })
+            })
+            .collect();
+        let mut warnings = vec![Warning::new(
+            "machine-translation",
+            "somebody who reads both languages should check it before it is relied on",
+        )];
+        if self.models.len() > 1 {
+            warnings.push(Warning::new(
+                "translated-twice",
+                "by way of English, which loses more than a direct model",
+            ));
+        }
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_by_key(|f| f.0);
+        for (d, n) in found {
+            warnings.push(Warning::new(
+                d.code(),
+                format!("{n} {} {}", if n == 1 { "sentence" } else { "sentences" }, d.words()),
+            ));
+        }
+        if kept > 0 {
+            warnings.push(Warning::new(
+                "kept-original",
+                format!(
+                    "{kept} {} not in the chosen language",
+                    if kept == 1 { "sentence was" } else { "sentences were" }
+                ),
+            ));
+        }
+        Ok((out, warnings))
+    }
+
     /// Translates the text of a document. `paged` documents get marks for their pages.
     pub fn run(
         &self,
@@ -524,6 +592,7 @@ impl Plan {
             TranslationFormat::Markdown => ("md", as_markdown(&units, paged).into_bytes()),
             TranslationFormat::Bilingual => ("html", self.as_html(&units, title, paged).into_bytes()),
             TranslationFormat::BilingualDocx => ("docx", as_docx(&units, paged)?),
+            TranslationFormat::LayoutPdf => ("html", self.as_html(&units, title, paged).into_bytes()),
         };
         Ok(Output { ext, bytes, warnings })
     }

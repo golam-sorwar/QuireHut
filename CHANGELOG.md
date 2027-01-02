@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Photos now have **Auto**, new light sliders, ready-made **Looks**, one-colour changes and **Parts** for editing part of a picture. Hold **Compare** or press `\` to peek at the original.
+- Redaction now usually keeps unmarked pages as text while isolating them from redacted pages, and warns if the same words appear visibly elsewhere or if comments on kept pages were left out.
+- Opening several files of one kind offers a short suggestion for what to do next.
+- Contact sheets support custom layouts, spacing, rounding and background colour.
+- Subtitles can be edited and styled before burning them into a video, and burned captions keep their full-height size, top placement and measured box width.
+- Editing one column of a multi-column PDF no longer shifts the neighbouring column when a paragraph grows.
+- Camera RAW files fall back to the camera's embedded JPEG preview when the system decoder is not available (not yet tried on real macOS or Windows computers).
+- On the video conversion page, choices appear in a clear two-column grid, keep your chosen range when switching presets, move focus to the start slider on **Cut**, and keep the track summary visible.
+
 ## 1.10.0 · More room for pages in Browser
 
 - On a Mac and on Linux, put tabs at the side, as a list or a narrow strip. Collect tabs in groups with a name and a colour. Close a group and bring it back from the new tab page.

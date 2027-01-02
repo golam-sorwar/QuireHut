@@ -69,9 +69,21 @@ pub fn repair(input: &Input, format: &str, out: &Path, progress: &Progress<'_>) 
         }
         let _ = fs::remove_file(&file);
     }
-    if film && !readable(source.codec()) {
-        return Err(super::unreadable(&source));
-    }
+    let mut prepared: Option<std::path::PathBuf> = None;
+    let decode_source;
+    let work_source = if film && !readable(source.codec()) {
+        if !super::system::can_read(source.codec()) {
+            return Err(super::unreadable(&source));
+        }
+        let p = super::system::prepare(&source, out, progress)?;
+        decode_source = Source::read(&p).inspect_err(|_| {
+            let _ = fs::remove_file(&p);
+        })?;
+        prepared = Some(p);
+        &decode_source
+    } else {
+        &source
+    };
     let settings = Settings {
         captions: "drop".into(),
         quality: Some(18),
@@ -80,7 +92,7 @@ pub fn repair(input: &Input, format: &str, out: &Path, progress: &Progress<'_>) 
     };
     let made = make(
         Order {
-            source: &source,
+            source: work_source,
             join: None,
             extra: None,
             settings,
@@ -93,7 +105,11 @@ pub fn repair(input: &Input, format: &str, out: &Path, progress: &Progress<'_>) 
             part: String::new(),
         },
         progress,
-    )?;
+    );
+    if let Some(p) = prepared {
+        let _ = fs::remove_file(p);
+    }
+    let made = made?;
     let facts = Source::read(&made.file)?;
     produced(&file, &target, String::new(), notes("media-rebuilt", &facts), &facts)
 }
@@ -133,64 +149,82 @@ pub const LONGEST: f64 = 300.;
 /// A small copy in a format every web view plays. It is only shown, never saved.
 pub fn proxy(source: &Source, s: &Settings, out: &Path, progress: &Progress<'_>) -> Result<Produced> {
     let film = source.width > 0;
-    if film && !readable(source.codec()) {
-        return Err(super::unreadable(source));
-    }
-    let length = s
-        .duration
-        .unwrap_or(LONGEST)
-        .min(LONGEST)
-        .min((source.duration - s.start).max(0.1));
-    let file = out.join("000000");
-    let mut cmd = patient()?;
-    if s.start > 0. {
-        cmd.arg("-ss").arg(s.start.to_string());
-    }
-    cmd.arg("-t").arg(length.to_string());
-    local_input(&mut cmd, &source.path)?;
-    if film {
-        let colours = if source.hdr {
-            format!("{},", super::standard_filter()?)
-        } else {
-            String::new()
-        };
-        cmd.args(["-map", "0:V:0", "-vf"]).arg(format!(
-            "scale=-2:trunc(min(ih\\,480)/2)*2:flags=fast_bilinear,{colours}fps={}",
-            if source.fps > 0. { source.fps.min(30.) } else { 30. }
-        ));
+    let mut prepared_path: Option<std::path::PathBuf> = None;
+    let prepared_source;
+    let source = if film && !readable(source.codec()) {
+        if !super::system::can_read(source.codec()) {
+            return Err(super::unreadable(source));
+        }
+        let p = super::system::prepare(source, out, progress)?;
+        prepared_source = Source::read(&p).inspect_err(|_| {
+            let _ = fs::remove_file(&p);
+        })?;
+        prepared_path = Some(p);
+        &prepared_source
+    } else {
+        source
+    };
+    let result = (|| {
+        let length = s
+            .duration
+            .unwrap_or(LONGEST)
+            .min(LONGEST)
+            .min((source.duration - s.start).max(0.1));
+        let file = out.join("000000");
+        let mut cmd = patient()?;
+        if s.start > 0. {
+            cmd.arg("-ss").arg(s.start.to_string());
+        }
+        cmd.arg("-t").arg(length.to_string());
+        local_input(&mut cmd, &source.path)?;
+        if film {
+            let colours = if source.hdr {
+                format!("{},", super::standard_filter()?)
+            } else {
+                String::new()
+            };
+            cmd.args(["-map", "0:V:0", "-vf"]).arg(format!(
+                "scale=-2:trunc(min(ih\\,480)/2)*2:flags=fast_bilinear,{colours}fps={}",
+                if source.fps > 0. { source.fps.min(30.) } else { 30. }
+            ));
+            cmd.args([
+                "-c:v",
+                "libvpx",
+                "-pix_fmt",
+                "yuv420p",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+            ]);
+            cmd.args(["-b:v", "1200k", "-g", "60", "-threads:v", "2"]);
+        }
         cmd.args([
-            "-c:v",
-            "libvpx",
-            "-pix_fmt",
-            "yuv420p",
-            "-deadline",
-            "realtime",
-            "-cpu-used",
-            "8",
+            "-map", "0:a:0?", "-c:a", "libopus", "-b:a", "96k", "-ac", "2", "-sn", "-dn",
         ]);
-        cmd.args(["-b:v", "1200k", "-g", "60", "-threads:v", "2"]);
+        cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-n", "-f", "webm"])
+            .arg(&file);
+        if !execute(cmd, "preview", length, progress)? {
+            return Err(FfError::damaged("a preview could not be made"));
+        }
+        let made = Source::read(&file)?;
+        Ok(Produced {
+            ext: "webm".into(),
+            part: String::new(),
+            page: None,
+            facts: OutputFacts {
+                width: film.then_some(made.width as u32),
+                height: film.then_some(made.height as u32),
+                bytes: file.metadata()?.len(),
+                ..Default::default()
+            },
+            file,
+        })
+    })();
+    if let Some(p) = prepared_path {
+        let _ = fs::remove_file(p);
     }
-    cmd.args([
-        "-map", "0:a:0?", "-c:a", "libopus", "-b:a", "96k", "-ac", "2", "-sn", "-dn",
-    ]);
-    cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-n", "-f", "webm"])
-        .arg(&file);
-    if !execute(cmd, "preview", length, progress)? {
-        return Err(FfError::damaged("a preview could not be made"));
-    }
-    let made = Source::read(&file)?;
-    Ok(Produced {
-        ext: "webm".into(),
-        part: String::new(),
-        page: None,
-        facts: OutputFacts {
-            width: film.then_some(made.width as u32),
-            height: film.then_some(made.height as u32),
-            bytes: file.metadata()?.len(),
-            ..Default::default()
-        },
-        file,
-    })
+    result
 }
 
 /// Small pictures along the timeline, as data the page can show directly.
