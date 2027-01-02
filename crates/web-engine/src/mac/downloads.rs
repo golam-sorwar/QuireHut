@@ -136,7 +136,7 @@ impl Page {
                 return;
             }
             if let Some(request) = request(&url) {
-                self.start_download(&request);
+                self.start_download(request, None);
                 return;
             }
         }
@@ -165,7 +165,7 @@ impl Page {
             Verdict::Open => return true,
             Verdict::Secure(url) if !upgraded => {
                 if let Some(request) = request(&url) {
-                    self.start_download(&request);
+                    self.start_download(request, id);
                     return false;
                 }
             }
@@ -178,31 +178,71 @@ impl Page {
         false
     }
 
-    fn start_download(&self, request: &Retained<NSURLRequest>) {
+    pub(super) fn pending_downloads(&self) -> Vec<u64> {
+        let this = self.ivars();
+        let mut ids: Vec<_> = this.starting.borrow().iter().copied().collect();
+        ids.extend(this.downloads.borrow().iter().filter(|d| d.to.is_none()).map(|d| d.id));
+        ids.extend(
+            this.exports
+                .borrow()
+                .iter()
+                .filter(|(_, made)| made.wanted && made.to.is_none())
+                .map(|(&id, _)| id),
+        );
+        ids
+    }
+
+    fn begin_download(&self) -> Option<u64> {
+        let this = self.ivars();
+        if self.closed() || this.starting.borrow().len() + this.downloads.borrow().len() >= MOST_DOWNLOADS {
+            return None;
+        }
+        let id = this.shared.number();
+        self.report(id, DownloadState::Preparing);
+        Some(id)
+    }
+
+    fn start_download(&self, request: Retained<NSURLRequest>, previous: Option<u64>) {
+        // An upgrade replaces the request, not the file in the list.
+        let Some(id) = previous.or_else(|| self.begin_download()) else {
+            return;
+        };
+        self.ivars().starting.borrow_mut().insert(id);
         let page = Weak::new(self);
         let started = RcBlock::new(move |download: NonNull<WKDownload>| {
             // SAFETY: WebKit passes a download that is alive during this call.
             let download = unsafe { download.as_ref() };
             match page.load() {
-                Some(page) => page.take_download(download, true),
+                Some(page) => page.take_download(download, Some(id)),
                 // SAFETY: Called on the main thread.
                 None => unsafe { download.cancel(None) },
             }
         });
         // After WebKit has its answer about the first address.
-        let (view, request) = (self.ivars().view.clone(), request.clone());
-        // SAFETY: Called on the main thread. The block is copied.
-        later(0.0, move || unsafe {
-            view.startDownloadUsingRequest_completionHandler(&request, &started)
+        let page = Weak::new(self);
+        later(0.0, move || {
+            let Some(page) = page.load() else { return };
+            if page.ivars().starting.borrow().contains(&id) {
+                // SAFETY: Called on the main thread. The block is copied.
+                unsafe {
+                    page.ivars()
+                        .view
+                        .startDownloadUsingRequest_completionHandler(&request, &started)
+                };
+            }
         });
     }
 
-    pub(super) fn take_download(&self, file: &WKDownload, upgraded: bool) {
-        let mut downloads = self.ivars().downloads.borrow_mut();
-        if self.closed() || downloads.len() >= MOST_DOWNLOADS {
+    pub(super) fn take_download(&self, file: &WKDownload, started: Option<u64>) {
+        let id = match started {
+            Some(id) => self.ivars().starting.borrow_mut().remove(&id).then_some(id),
+            None => self.begin_download(),
+        };
+        let Some(id) = id else {
+            // Cancelled while WebKit was starting, or no room.
             // SAFETY: Called on the main thread.
             return unsafe { file.cancel(None) };
-        }
+        };
         let progress = file.progress();
         // SAFETY: The download keeps only a weak reference to its delegate. `remove` takes the observer away while
         // the progress is still alive.
@@ -215,13 +255,12 @@ impl Page {
                 null_mut(),
             );
         }
-        let id = self.ivars().shared.number();
         let file = Retained::from(file);
-        downloads.push(Download {
+        self.ivars().downloads.borrow_mut().push(Download {
             id,
             file,
             progress,
-            upgraded,
+            upgraded: started.is_some(),
             place: None,
             to: None,
             moved: false,
@@ -256,9 +295,11 @@ impl Page {
             if self.may_download(&url, upgraded, Some(id)) {
                 return WKDownloadRedirectPolicy::Allow;
             }
+            // The refusal or replacement was reported by `may_download`.
+            drop(self.remove_file(file));
+        } else {
+            self.lose(file);
         }
-        // Forgotten first, so that the end of it is not reported a second time.
-        drop(self.remove_file(file));
         WKDownloadRedirectPolicy::Cancel
     }
 
@@ -329,13 +370,16 @@ impl Page {
         if self.cancel_export(id) {
             return;
         }
-        if let Some(download) = self.remove(|d| d.id == id) {
+        if self.ivars().starting.borrow_mut().remove(&id) {
+            self.report(id, DownloadState::Cancelled);
+        } else if let Some(download) = self.remove(|d| d.id == id) {
             download.stop();
             self.report(id, DownloadState::Cancelled);
         }
     }
 
     pub(super) fn end_downloads(&self) {
+        self.ivars().starting.borrow_mut().clear();
         self.end_exports();
         while let Some(download) = self.remove(|_| true) {
             download.stop();
@@ -418,11 +462,14 @@ fn quarantine(path: &Path) -> bool {
     let Some(file) = NSURL::from_file_path(path) else {
         return false;
     };
+    write_mark(&file) && marked(path)
+}
+
+pub(super) fn write_mark(file: &NSURL) -> bool {
     let marks = NSDictionary::from_slices(
         &[ns_string!("LSQuarantineAgentName"), ns_string!("LSQuarantineType")],
         &[ns_string!("QuireHut"), ns_string!("LSQuarantineTypeWebDownload")],
     );
     // SAFETY: The key is a constant of the system, and its value is a dictionary of text, as it asks for.
-    let written = unsafe { file.setResourceValue_forKey_error(Some(&marks), NSURLQuarantinePropertiesKey) };
-    written.is_ok() && marked(path)
+    unsafe { file.setResourceValue_forKey_error(Some(&marks), NSURLQuarantinePropertiesKey) }.is_ok()
 }

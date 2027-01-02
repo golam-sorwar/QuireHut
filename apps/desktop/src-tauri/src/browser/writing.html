@@ -438,7 +438,7 @@
     if (closeDraft.open) closeDraft.close();
     else freezeEditing(false);
   };
-  window.checkDraft = (mode = 'window', session = '', prompt, watch) => {
+  window.checkDraft = (mode = 'window', session = '', prompt, watch, unfinishedPage = false) => {
     if (activePrompt !== undefined) return;
     activePrompt = prompt;
     function approveDiscard(discardVersion) {
@@ -452,7 +452,7 @@
     saveDraft();
     const cleared = !draft.value && (pendingVersion || checkpointVersion);
     const empty = !draft.value && !conflict && !cleared;
-    if (mode === 'window' && empty) return approveDiscard(0);
+    if (mode === 'window' && empty && !unfinishedPage) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
@@ -504,6 +504,15 @@
       }
       get('closeRecoveryNotice').textContent = 'Closing will discard any recovery copy of the cleared draft.';
     }
+    if (mode === 'studio' || unfinishedPage) {
+      const warning = 'Markdown Studio may not have saved the page text. Closing will discard Browser’s copy. Keep open to check or save it first.';
+      if (mode === 'studio' || (mode === 'window' && empty)) {
+        get('closeDraftTitle').textContent = mode === 'studio' ? 'Discard page text and close the tab?' : 'Discard page text and close Browser?';
+        get('closeDraftMessage').textContent = warning;
+      } else {
+        get('closeDraftMessage').textContent += ' ' + warning;
+      }
+    }
     describeTransfer();
     // Only the live prompt can answer, and only for the draft it asked about.
     const discardVersion = exiting && recovery && !conflict ? version : 0;
@@ -527,7 +536,7 @@
     sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting && transfer !== 'pending' && transfer !== 'closed') finishClose('send'); };
     discard.onclick = () => finishClose('discard');
     closeDraft.showModal();
-    if (mode === 'sleep') get('keepDraft').focus();
+    if (mode === 'sleep' || mode === 'studio' || unfinishedPage) get('keepDraft').focus();
     if (watch) {
       const asking = () => {
         if (activePrompt === prompt && closeDraft.open) emit('asking-draft:' + prompt);

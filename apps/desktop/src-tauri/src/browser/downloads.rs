@@ -376,8 +376,7 @@ impl Downloads {
             let flag = stop.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let size = finish(&stage).map_err(|_| WRITE_ERROR)?;
-                let checked = stage.verify(size, expected, &origin, &flag);
-                checked.map(|file| (file, size)).map_err(|_| broken)
+                stage.verify(size, expected, &origin, &flag).map_err(|_| broken)
             })
             .await;
             let Some(owner) = owner.upgrade().filter(|_| !stop.load(Ordering::Acquire)) else {
@@ -385,15 +384,15 @@ impl Downloads {
             };
             let saved = result
                 .unwrap_or(Err(broken))
-                .and_then(|(file, size)| Ok((file.publish().map_err(|_| WRITE_ERROR)?, size)));
+                .and_then(|file| file.publish().map_err(|_| WRITE_ERROR));
             match saved {
-                Ok((path, size)) => {
+                Ok((path, identity)) => {
                     owner.with(id, |work| {
                         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
                             name.clone_into(&mut work.status.name);
                         }
-                        work.status.bytes = size;
-                        work.status.path = Some(path);
+                        work.status.bytes = identity.len;
+                        work.status.path = Some((path, identity));
                     });
                     owner.end(id, Phase::Done, "");
                 }

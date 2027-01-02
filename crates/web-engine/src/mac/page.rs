@@ -3,7 +3,7 @@ use super::{
     address, content::Dark, downloads::Download, export::Made, later, leave::Leave, profiles::Store, questions::site,
     questions::Challenged, questions::Pending, questions::Reply, rules, view::watched, view::SiteView, words, Shared,
 };
-use crate::{Bounds, Event, Events, Failure, PageState, Place, Question, ViewId};
+use crate::{Bounds, DownloadState, Event, Events, Failure, PageState, Place, Question, ViewId};
 use block2::DynBlock;
 use objc2::{
     define_class, msg_send,
@@ -22,7 +22,7 @@ use objc2_foundation::{
 use objc2_web_kit::*;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     rc::Rc,
     time::Instant,
@@ -76,6 +76,8 @@ pub(super) struct Ivars {
     pub muted: Cell<bool>,
     pub search: RefCell<String>,
     pub questions: RefCell<HashMap<u64, Pending>>,
+    /// Requests made here that WebKit has not handed back as downloads yet.
+    pub starting: RefCell<HashSet<u64>>,
     pub downloads: RefCell<Vec<Download>>,
     pub exports: RefCell<HashMap<u64, Made>>,
     changed: Cell<bool>,
@@ -256,12 +258,12 @@ define_class!(
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_downloads(&self, _view: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
-            self.take_download(download, false);
+            self.take_download(download, None);
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_downloads(&self, _view: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
-            self.take_download(download, false);
+            self.take_download(download, None);
         }
     }
 
@@ -434,6 +436,7 @@ impl Page {
             muted: Cell::new(false),
             search: RefCell::default(),
             questions: RefCell::default(),
+            starting: RefCell::default(),
             downloads: RefCell::default(),
             exports: RefCell::default(),
             changed: Cell::new(false),
@@ -477,6 +480,17 @@ impl Page {
 
     /// Only the outbox and the clock below call this, so the application is never in the middle of something.
     pub fn tell(&self, event: Event) {
+        // A cancellation or failure can overtake the announcement or the request for a destination.
+        if let Event::Download {
+            id,
+            state: DownloadState::Preparing | DownloadState::Named { .. } | DownloadState::Saving { .. },
+            ..
+        } = &event
+        {
+            if !self.pending_downloads().contains(id) {
+                return;
+            }
+        }
         if !self.closed() {
             (self.ivars().events)(event);
         }
@@ -551,6 +565,9 @@ impl Page {
             || this.missed.get()
             || this.leave.get() != Leave::Idle
             || !this.questions.borrow().is_empty()
+            || !this.starting.borrow().is_empty()
+            || !this.downloads.borrow().is_empty()
+            || this.exports.borrow().values().any(|made| made.wanted)
             || this.panel.borrow().load().is_some()
             || this
                 .view

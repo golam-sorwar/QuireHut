@@ -7805,11 +7805,13 @@ name = "web-engine"
 version = "1.10.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
  "tao",
+ "tempfile",
  "url",
  "webview2-com",
  "windows",

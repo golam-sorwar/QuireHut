@@ -14,7 +14,19 @@ use objc2_app_kit::{
     NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
 };
 use objc2_foundation::{NSCopying, NSData, NSDictionary, NSError, NSPoint, NSRect, NSSize, NSURL};
-use std::{ffi::c_void, fs, path::PathBuf, ptr::null_mut, thread::JoinHandle};
+use std::{
+    ffi::{c_void, CStr, CString},
+    fs,
+    io::{self, Write},
+    os::fd::{AsRawFd, FromRawFd},
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    sync::Arc,
+    thread::JoinHandle,
+};
+use tempfile::TempDir;
 use url::Url;
 
 /// A picture of more would fill the memory of a small computer.
@@ -27,10 +39,10 @@ const BETWEEN_PRINTS: f64 = 0.5;
 
 pub(super) struct Made {
     what: Export,
-    to: Option<PathBuf>,
-    wanted: bool,
+    pub to: Option<Arc<Destination>>,
+    pub wanted: bool,
     prints: u8,
-    size: u64,
+    size: usize,
     /// The one that the file is named after.
     page: (u64, Option<Url>),
 }
@@ -52,7 +64,7 @@ impl Page {
         };
         self.ivars().exports.borrow_mut().insert(id, made);
         let name = what.name(&state.title, &url);
-        self.report(id, DownloadState::Named { name, url, total: None });
+        self.report(id, DownloadState::Saving { name, url });
     }
 
     /// True when this number belongs to a file of this kind.
@@ -63,30 +75,34 @@ impl Page {
             let Some(made) = exports.get_mut(&id) else {
                 return false;
             };
-            // Nothing that is there already is written over.
-            made.to = to.filter(|path| fs::symlink_metadata(path).is_err()).cloned();
+            // Open Downloads once, before printing or taking a snapshot can yield to the window.
+            made.to = to.and_then(|path| Destination::open(path.parent()?));
             (made.to.is_some() && made.page == here).then_some(made.what)
         };
         match what {
             Some(Export::Pdf) => self.paper(id),
             Some(Export::View) => self.screen(id),
             Some(Export::Page) => self.whole(id),
-            None => self.end_export(id, false),
+            None => self.end_export(id, None),
         }
         true
     }
 
     pub(super) fn cancel_export(&self, id: u64) -> bool {
-        let found = self
-            .ivars()
-            .exports
-            .borrow_mut()
-            .get_mut(&id)
-            .map(|made| std::mem::take(&mut made.wanted));
-        if found == Some(true) {
+        let wanted = {
+            let mut exports = self.ivars().exports.borrow_mut();
+            let Some(made) = exports.get_mut(&id) else { return false };
+            let wanted = std::mem::take(&mut made.wanted);
+            // Before the name reaches the application there is no job to clean up later.
+            if made.to.is_none() {
+                exports.remove(&id);
+            }
+            wanted
+        };
+        if wanted {
             self.report(id, DownloadState::Cancelled);
         }
-        found.is_some()
+        true
     }
 
     /// Whatever is still on its way goes away when it arrives.
@@ -96,20 +112,15 @@ impl Page {
         }
     }
 
-    fn end_export(&self, id: u64, worked: bool) {
+    fn end_export(&self, id: u64, output: Option<Output>) {
         let made = self.ivars().exports.borrow_mut().remove(&id);
         let Some(made) = made else { return };
-        let there = |path: &PathBuf| fs::metadata(path).is_ok_and(|file| file.len() > 0);
-        let good = worked && made.wanted && made.to.as_ref().is_some_and(there);
-        if let (false, Some(path)) = (good, &made.to) {
-            let _ = fs::remove_file(path);
-        }
         if made.wanted {
-            let state = if good {
-                DownloadState::Finished
-            } else {
-                DownloadState::NotMade
-            };
+            let state = output
+                .filter(|file| made.page == self.here() && file.mark())
+                .map_or(DownloadState::NotMade, |file| DownloadState::Exported {
+                    file: file.into(),
+                });
             self.report(id, state);
         }
     }
@@ -124,18 +135,25 @@ impl Page {
     }
 
     /// Where the file goes, as long as the page is still the one that it is named after.
-    fn place_of(&self, id: u64) -> Option<PathBuf> {
+    fn place_of(&self, id: u64) -> Option<Arc<Destination>> {
         let here = self.here();
         let exports = self.ivars().exports.borrow();
-        exports.get(&id).filter(|made| made.page == here)?.to.clone()
+        exports
+            .get(&id)
+            .filter(|made| made.wanted && made.page == here)?
+            .to
+            .clone()
     }
 
     fn paper(&self, id: u64) {
         let view = &self.ivars().view;
-        let to = self.ivars().exports.borrow().get(&id).and_then(|made| made.to.clone());
+        // The print system can replace an existing file. Give each attempt its own private folder.
+        let Ok(folder) = tempfile::tempdir() else {
+            return self.end_export(id, None);
+        };
         let started = view
             .window()
-            .zip(to.and_then(NSURL::from_file_path))
+            .zip(NSURL::from_file_path(folder.path().join("page.pdf")))
             .and_then(|(window, to)| {
                 let info: Retained<NSPrintInfo> = NSPrintInfo::sharedPrintInfo().copy();
                 // SAFETY: Called on the main thread. The key is a constant of the system that takes a file URL. WebKit has
@@ -154,7 +172,7 @@ impl Page {
                     if let Some(paper) = job.view() {
                         paper.setFrame(view.bounds());
                     }
-                    let context = Box::into_raw(Box::new((objc2::Message::retain(self), id)));
+                    let context = Box::into_raw(Box::new((objc2::Message::retain(self), id, folder)));
                     job.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                         &window,
                         Some(self),
@@ -165,7 +183,7 @@ impl Page {
                 Some(())
             });
         if started.is_none() {
-            self.end_export(id, false);
+            self.end_export(id, None);
         }
     }
 
@@ -178,43 +196,48 @@ impl Page {
         // After the window has let go of the job.
         later(0.0, move || {
             // SAFETY: As above, and this runs on the main thread, where the box was made.
-            let (page, id) = *unsafe { Box::from_raw(context as *mut (Retained<Self>, u64)) };
+            let (page, id, folder) = *unsafe { Box::from_raw(context as *mut (Retained<Self>, u64, TempDir)) };
             let Some(to) = page.place_of(id).filter(|_| worked) else {
-                return page.end_export(id, false);
+                return page.end_export(id, None);
             };
-            let path = to.clone();
-            let work = std::thread::spawn(move || fs::read(path).is_ok_and(|pdf| anything_on(&pdf)));
-            wait(Weak::new(&page), id, to, work, Self::paper_read);
+            let Some((size, prints)) = page
+                .ivars()
+                .exports
+                .borrow()
+                .get(&id)
+                .map(|made| (made.size, made.prints))
+            else {
+                return;
+            };
+            let work = std::thread::spawn(move || {
+                let pdf = fs::read(folder.path().join("page.pdf")).ok()?;
+                let anything = anything_on(&pdf);
+                if (pdf.len() > size + size / 50 || !anything) && prints + 1 < MOST_PRINTS {
+                    return Some(Rendered::Retry(pdf.len()));
+                }
+                if !anything {
+                    return None;
+                }
+                stage(to, &pdf)
+            });
+            wait(Weak::new(&page), id, work);
         });
     }
 
     /// Ends with a paper that has something on it and did not grow since the one before.
-    fn paper_read(&self, id: u64, anything: bool) {
-        let again = {
+    fn paper_again(&self, id: u64, size: usize) {
+        {
             let mut exports = self.ivars().exports.borrow_mut();
             let Some(made) = exports.get_mut(&id) else { return };
-            let size = made
-                .to
-                .as_ref()
-                .and_then(|path| fs::metadata(path).ok())
-                .map_or(0, |file| file.len());
-            let grew = size > made.size + made.size / 50;
             made.size = size;
             made.prints += 1;
-            let again = made.wanted && (grew || !anything) && made.prints < MOST_PRINTS;
-            again.then(|| made.to.clone()).flatten()
-        };
-        let Some(to) = again else {
-            return self.end_export(id, anything);
-        };
+        }
         let page = Weak::new(self);
         later(BETWEEN_PRINTS, move || match page.load() {
             Some(page) if !page.closed() && page.place_of(id).is_some() => page.paper(id),
             // The person went on. What is there can lack pictures.
-            Some(page) => page.end_export(id, false),
-            None => {
-                let _ = fs::remove_file(to);
-            }
+            Some(page) => page.end_export(id, None),
+            None => {}
         });
     }
 
@@ -252,25 +275,212 @@ impl Page {
     /// Writes the picture beside the window, because a long page takes a moment.
     fn draw(&self, id: u64, data: Option<Retained<NSData>>) {
         let (Some(data), Some(to)) = (data, self.place_of(id)) else {
-            return self.end_export(id, false);
+            return self.end_export(id, None);
         };
-        let (data, path) = (data.to_vec(), to.clone());
-        let work = std::thread::spawn(move || picture(&data).is_some_and(|png| fs::write(path, png).is_ok()));
-        wait(Weak::new(self), id, to, work, Self::end_export);
+        let data = data.to_vec();
+        let work = std::thread::spawn(move || stage(to, &picture(&data)?));
+        wait(Weak::new(self), id, work);
     }
 }
 
-fn wait(page: Weak<Page>, id: u64, to: PathBuf, work: JoinHandle<bool>, then: fn(&Page, u64, bool)) {
+enum Rendered {
+    Retry(usize),
+    Ready(Output),
+}
+
+#[derive(Debug)]
+pub(super) struct Destination {
+    path: PathBuf,
+    handle: fs::File,
+}
+
+impl Destination {
+    fn open(path: &Path) -> Option<Arc<Self>> {
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?;
+        Some(Arc::new(Self {
+            path: path.into(),
+            handle,
+        }))
+    }
+}
+
+const PAGE: &CStr = c"page";
+
+fn stage(to: Arc<Destination>, bytes: &[u8]) -> Option<Rendered> {
+    // SAFETY: The random number only chooses a name. mkdirat refuses any existing entry.
+    let leaf = format!(".quirehut-{:08x}{:08x}", unsafe { libc::arc4random() }, unsafe {
+        libc::arc4random()
+    });
+    let name = CString::new(leaf.as_bytes()).ok()?;
+    let parent = to.handle.as_raw_fd();
+    // SAFETY: The directory stays open and the name is one terminated component.
+    if unsafe { libc::mkdirat(parent, name.as_ptr(), 0o700) } != 0 {
+        return None;
+    }
+    let handle = open_in(&to.handle, &name, libc::O_DIRECTORY | libc::O_RDONLY)?;
+    let folder = EmptyFolder {
+        handle,
+        path: to.path.join(leaf),
+        name,
+        to,
+    };
+    let meta = folder.handle.metadata().ok()?;
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    let mut file = Output(
+        open_in(&folder.handle, PAGE, libc::O_CREAT | libc::O_EXCL | libc::O_RDWR)?,
+        folder,
+    );
+    file.0.write_all(bytes).ok()?;
+    file.0.sync_all().ok()?;
+    Some(Rendered::Ready(file))
+}
+
+fn open_in(parent: &fs::File, name: &CStr, flags: i32) -> Option<fs::File> {
+    // SAFETY: Each name is a single terminated component. A successful call gives us the descriptor to close.
+    unsafe {
+        let fd = libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            0o600,
+        );
+        (fd >= 0).then(|| fs::File::from_raw_fd(fd))
+    }
+}
+
+/// Never recursively remove a directory by name in Downloads, even on cancellation.
+#[derive(Debug)]
+struct EmptyFolder {
+    path: PathBuf,
+    handle: fs::File,
+    name: CString,
+    to: Arc<Destination>,
+}
+
+impl Drop for EmptyFolder {
+    fn drop(&mut self) {
+        if same_entry(&self.to.handle, &self.name, &self.handle) {
+            // SAFETY: The original parent stays open. Only the empty directory can be removed.
+            unsafe { libc::unlinkat(self.to.handle.as_raw_fd(), self.name.as_ptr(), libc::AT_REMOVEDIR) };
+        }
+    }
+}
+
+fn same(file: &fs::File, path: &Path) -> bool {
+    let (Ok(saved), Ok(now)) = (file.metadata(), fs::symlink_metadata(path)) else {
+        return false;
+    };
+    (saved.dev(), saved.ino()) == (now.dev(), now.ino())
+}
+
+/// The queued result owns its file and drops it before its private directory.
+#[derive(Debug)]
+pub struct Output(fs::File, EmptyFolder);
+
+fn same_entry(parent: &fs::File, name: &CStr, file: &fs::File) -> bool {
+    let mut found = std::mem::MaybeUninit::uninit();
+    // SAFETY: The folder and name live through the call. Only a successful stat fills the buffer.
+    let found = unsafe {
+        if libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            found.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) != 0
+        {
+            return false;
+        }
+        found.assume_init()
+    };
+    file.metadata()
+        .is_ok_and(|saved| saved.dev() == found.st_dev as u64 && saved.ino() == found.st_ino)
+}
+
+impl Output {
+    pub fn file(&self) -> &fs::File {
+        &self.0
+    }
+
+    fn mark(&self) -> bool {
+        // WebKit does not mark a print or snapshot. Use a file reference so a rename cannot redirect the mark.
+        let Some(file) = NSURL::from_file_path(self.1.path.join("page")).and_then(|url| url.fileReferenceURL()) else {
+            return false;
+        };
+        if !self
+            .file()
+            .metadata()
+            .is_ok_and(|saved| saved.len() > 0 && saved.nlink() == 1)
+            || !file.to_file_path().is_some_and(|path| same(self.file(), &path))
+            || !super::downloads::write_mark(&file)
+        {
+            return false;
+        }
+        // SAFETY: The file stays open and this only asks for the size of the attribute.
+        unsafe {
+            libc::fgetxattr(
+                self.file().as_raw_fd(),
+                c"com.apple.quarantine".as_ptr(),
+                null_mut(),
+                0,
+                0,
+                0,
+            ) > 0
+        }
+    }
+
+    /// The only public name is the finished file. Each collision requires another check.
+    pub fn publish(&self, to: &Path) -> io::Result<()> {
+        if to.parent() != Some(&self.1.to.path)
+            || !same(&self.1.to.handle, &self.1.to.path)
+            || !same_entry(&self.1.handle, PAGE, self.file())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let target = CString::new(to.file_name().ok_or(io::ErrorKind::InvalidData)?.as_bytes())?;
+        // SAFETY: Both names are terminated and the directory stays open for the call.
+        if unsafe {
+            libc::linkat(
+                self.1.handle.as_raw_fd(),
+                PAGE.as_ptr(),
+                self.1.to.handle.as_raw_fd(),
+                target.as_ptr(),
+                0,
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if same_entry(&self.1.handle, PAGE, self.file()) {
+            // SAFETY: The checked name has no separator and the original directory is still open.
+            unsafe { libc::unlinkat(self.1.handle.as_raw_fd(), PAGE.as_ptr(), 0) };
+        }
+    }
+}
+
+fn wait(page: Weak<Page>, id: u64, work: JoinHandle<Option<Rendered>>) {
     later(0.05, move || {
         if !work.is_finished() {
-            return wait(page, id, to, work, then);
+            return wait(page, id, work);
         }
-        let worked = work.join().unwrap_or(false);
-        match page.load() {
-            Some(page) => then(&page, id, worked),
-            None => {
-                let _ = fs::remove_file(to);
-            }
+        let Some(page) = page.load() else { return };
+        match work.join().ok().flatten() {
+            Some(Rendered::Retry(size)) => page.paper_again(id, size),
+            Some(Rendered::Ready(output)) => page.end_export(id, Some(output)),
+            None => page.end_export(id, None),
         }
     });
 }
@@ -338,4 +548,56 @@ fn canvas(width: usize, height: usize, draw: impl FnOnce(NSRect)) -> Option<Reta
     context.flushGraphics();
     NSGraphicsContext::setCurrentContext(None);
     Some(drawn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replacement_is_neither_published_nor_removed_when_an_export_finishes() {
+        let folder = tempfile::tempdir().unwrap();
+        let to = folder.path().join("page.pdf");
+        let Some(Rendered::Ready(output)) = stage(Destination::open(folder.path()).unwrap(), b"page") else {
+            panic!()
+        };
+        let path = output.1.path.join("page");
+        fs::rename(&path, folder.path().join("moved")).unwrap();
+        fs::write(&path, b"mine").unwrap();
+        assert!(output.publish(&to).is_err());
+        drop(output);
+        assert!(!to.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn cancelling_a_result_leaves_a_replacement_folder_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let Some(Rendered::Ready(output)) = stage(Destination::open(folder.path()).unwrap(), b"page") else {
+            panic!()
+        };
+        let path = output.1.path.clone();
+        fs::rename(&path, folder.path().join("moved")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("other"), b"mine").unwrap();
+        drop(output);
+        assert_eq!(fs::read(path.join("other")).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(folder.path().join("moved")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_redirected_downloads_folder_never_receives_a_saved_page() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("Downloads");
+        fs::create_dir(&downloads).unwrap();
+        let Some(Rendered::Ready(output)) = stage(Destination::open(&downloads).unwrap(), b"page") else {
+            panic!()
+        };
+        fs::rename(&downloads, root.path().join("original")).unwrap();
+        std::os::unix::fs::symlink(root.path(), &downloads).unwrap();
+        assert!(output.publish(&downloads.join("page.pdf")).is_err());
+        drop(output);
+        assert!(!root.path().join("page.pdf").exists());
+        assert_eq!(fs::read_dir(root.path().join("original")).unwrap().count(), 0);
+    }
 }

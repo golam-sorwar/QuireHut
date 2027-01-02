@@ -404,6 +404,7 @@ impl Navigation {
             "current": project.map(|p| p.url().filter(|_| p.live()).map_or_else(|| p.origin(), |url| url.to_string())),
             "serial":self.serial,
             "loading":status.loading,
+            "complete":project.is_some_and(|p| p.complete()),
             "progress":status.progress,
             "blocked":status.blocked || status.failure.is_some_and(refused),
             "message":message,

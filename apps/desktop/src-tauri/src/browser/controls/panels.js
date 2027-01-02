@@ -273,11 +273,8 @@ window.updateResources = next => {
     renderDownloads();
     renderProfiles();
   }
-  const transferChanged = next.studioSource !== state.studioSource || next.studioState !== state.studioState;
-  if (transferChanged || (changed && state.studioSource)) {
-    state.studioSource = next.studioSource;
-    state.studioState = next.studioState;
-    if (transferChanged) state.studioNotice = next.studioNotice;
+  const transferChanged = updateTransfer(next);
+  if (transferChanged || (changed && (state.studioSource || state.studioPrevious))) {
     const current = state.readers.find(reader => reader.current);
     const wasHidden = sendStudio.hidden;
     renderArticle(current);
@@ -324,19 +321,29 @@ function renderSiteTools(privateTab) {
 let ownerNotice = '';
 const sendStudio = byId('sendStudio');
 const sendingStates = ['pending', 'reading'];
+function updateTransfer({studioSource, studioPrevious, studioState, studioNotice}) {
+  if (studioSource === state.studioSource && studioPrevious === state.studioPrevious && studioState === state.studioState) return false;
+  Object.assign(state, {studioSource, studioPrevious, studioState, studioNotice});
+  return true;
+}
 function renderArticle(current) {
-  const {studioSource, studioState} = state;
+  const {studioSource, studioPrevious, studioState} = state;
+  const target = studioPrevious ?? studioSource;
   const available = studioState !== 'closed' && !ownerNotice && !state.resources && !state.libraryOpen && !state.siteSelection &&
-    current && !current.private && !current.local && current.loaded && state.active === 'Web' && !!studioSource?.startsWith(current.id + ':');
+    current && !current.private && !current.local && current.loaded && state.active === 'Web' && !!target?.startsWith(current.id + ':');
   const pending = sendingStates.includes(studioState);
   const show = studioState === 'opened' || studioState === 'durable';
+  // A receipt can free the next page while More is open. Never swap the action under a click.
+  if (popup === extraTools && sendStudio.dataset.action && !sendStudio.dataset.action.endsWith(':' + target)) closePopup(true);
   if ((!available || pending) && document.activeElement === sendStudio) closePopup(true);
   sendStudio.hidden = !available;
   sendStudio.disabled = pending;
-  sendStudio.querySelector('span').textContent = pending ? 'Sending to Markdown Studio…' : show ? 'Show in Markdown Studio' :
+  sendStudio.querySelector('span').textContent = studioPrevious ?
+    (pending ? 'Sending previous page to Studio…' : show ? 'Show previous page in Studio' : 'Retry previous page in Studio') :
+    pending ? 'Sending to Markdown Studio…' : show ? 'Show in Markdown Studio' :
     studioState === 'retry' ? 'Retry sending to Markdown Studio' : 'Send to Markdown Studio';
   if (!available || pending) delete sendStudio.dataset.action;
-  else sendStudio.dataset.action = (show ? 'show-studio:' : 'send-studio:') + studioSource;
+  else sendStudio.dataset.action = (show ? 'show-studio:' : 'send-studio:') + target;
 }
 window.ownerDisconnected = () => {
   ownerNotice = 'Browser lost contact with QuireHut. Copy unsaved work, paste it into another document and save it before closing Browser.';
@@ -352,11 +359,13 @@ window.ownerDisconnected = () => {
   reportChrome();
 };
 function renderNotices(privateTab, failed) {
+  const previous = state.studioPrevious;
+  const sending = previous ? 'Sending the previous page to Markdown Studio…' : 'Sending to Markdown Studio…';
   const article = state.studioState === 'closed' ? 'The Studio document closed. Reload the page to send a new copy.' : !sendStudio.hidden && {
-    pending:'Sending to Markdown Studio…',
-    reading:'Sending to Markdown Studio…',
-    retry:'Markdown Studio did not confirm the page. Choose Retry under More.',
-    opened:'Opened in Markdown Studio. Save your document before closing.',
+    pending:sending,
+    reading:sending,
+    retry:previous ? 'Markdown Studio did not confirm the previous page. Choose Retry under More.' : 'Markdown Studio did not confirm the page. Choose Retry under More.',
+    opened:previous ? 'The previous page opened in Markdown Studio. Save your document before closing.' : 'Opened in Markdown Studio. Save your document before closing.',
     durable:'Opened in Markdown Studio. A recovery copy is available.'
   }[state.studioState];
   const text = [!privateTab && !ownerNotice && (article || state.studioNotice), !privateTab && state.sessionNotice,
@@ -757,10 +766,11 @@ byId('eraseData').onclick = () => {
   renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
   send('erase-profile:' + scope.join(':'));
 };
-window.eraseResult = ({id, worked, busy}) => {
+window.eraseResult = ({id, worked, busy, studio}) => {
   const entry = profileList().find(item => item.id === id);
   const name = entry ? profileLabel(entry) : 'this profile';
   profileMessage = worked ? 'Removed the selected data from ' + name + '.' :
+    studio ? 'A page in ' + name + ' is waiting for Markdown Studio. Check or save the text before erasing site data.' :
     busy ? 'A download in ' + name + ' is still running. Stop it or let it finish, then erase the site data.' :
     'Not everything in ' + name + ' could be erased. Try again.';
   renderProfiles();

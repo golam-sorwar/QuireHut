@@ -12,6 +12,8 @@ mod questions;
 mod rules;
 mod view;
 
+pub use export::Output;
+
 use crate::{Engine, EngineError, EngineView, Event, Events, OpenSpec, Profile, Support, ViewId};
 use block2::RcBlock;
 use objc2::{

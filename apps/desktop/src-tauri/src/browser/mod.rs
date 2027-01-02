@@ -197,7 +197,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     host.layout(&toolbar, &tabs)?;
     listen(events.create_proxy())?;
     let mut started = false;
-    let mut pending: Option<Action> = None;
+    let mut pending: Option<(Action, _, &str, bool)> = None;
     #[cfg(feature = "project-preview")]
     let mut quitting: Option<quit::Round> = None;
     #[cfg(feature = "project-preview")]
@@ -205,9 +205,6 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     // The last question of a page whether it may be left, by tab and number.
     #[cfg(feature = "project-preview")]
     let mut parting: Option<(u64, u64)> = None;
-    // The open question is about a tab whose page does not answer.
-    #[cfg(feature = "project-preview")]
-    let mut given_up = false;
     let proxy = events.create_proxy();
     let live_problem = project::Project::live_problem();
     let mut nav = Navigation::new(live_problem.is_none());
@@ -222,8 +219,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let _ = toolbar.evaluate_script(&format!("window.siteFound?.({result})"));
     };
     #[cfg(feature = "project-preview")]
-    let erase_result = |id, worked: bool, busy: bool| {
-        let result = serde_json::json!({"id":profile_id::spell(id),"worked":worked,"busy":busy});
+    let erase_result = |id, worked: bool, busy: bool, studio: bool| {
+        let result = serde_json::json!({"id":profile_id::spell(id),"worked":worked,"busy":busy,"studio":studio});
         let _ = toolbar.evaluate_script(&format!("window.eraseResult?.({result})"));
     };
     // Return so that the views are dropped before the host and its profile directory.
@@ -309,7 +306,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Erased(ticket, worked)) => {
                 if let Some(id) = host.finish_data(ticket, DataRequest::Erase) {
-                    erase_result(id, worked, false);
+                    erase_result(id, worked, false, false);
                     if !worked { exit_after_erase = false; }
                     if exit_after_erase && !host.erasing() {
                         exit_after_erase = false;
@@ -721,8 +718,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             _ => return,
         };
         let action = if let Action::DiscardDraft(_, revision) = action {
-            let Some(confirmed) = pending.take() else { return };
+            let Some((confirmed, target, mode, warned)) = pending.take() else { return };
             tabs.dialog = false;
+            // Permission covers the page and the risks named in this question only.
+            let new_download = matches!(tabs.prompt(&confirmed), Some("download" | "downloads"))
+                && !matches!(mode, "download" | "downloads");
+            if target != confirmed.sleep_target(&tabs) || (!warned && tabs.discards_page(&confirmed)) || new_download {
+                if let Some(id) = owner_close.take() { close_reply(id, "stay"); }
+                tabs.stop_closing();
+                #[cfg(feature = "project-preview")]
+                tabs.stay();
+                let _ = toolbar.evaluate_script(&format!("window.cancelDraftClose?.('{prompt}')"));
+                let _ = host.layout(&toolbar, &tabs);
+                let _ = proxy.send_event(Action::ResourceTick);
+                return;
+            }
             if matches!(confirmed, Action::Exit) {
                 if let Some(id) = owner_close {
                     tabs.dialog = true;
@@ -740,7 +750,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             // Giving up a download does not give up what the person typed into the page.
             #[cfg(feature = "project-preview")]
-            if let Some(project) = tabs.closes(&confirmed).filter(|_| !given_up) {
+            if let Some(project) = tabs.closes(&confirmed).filter(|_| !matches!(mode, "site" | "studio")) {
                 project.stop_downloads();
                 // The page comes back into view, because it may ask something now.
                 let _ = host.layout(&toolbar, &tabs);
@@ -753,6 +763,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     _ => return,
                 }
             }
+            if warned { tabs.discard_page(&confirmed); }
             confirmed
         } else {
             if tabs.dialog
@@ -798,28 +809,26 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             let mode = tabs.prompt(&action);
             #[cfg(feature = "project-preview")]
-            let mode = match tabs.closes(&action).filter(|_| mode.is_none()).map(project::Project::close) {
+            let mode = match tabs.closes(&action).filter(|_| matches!(mode, None | Some("studio"))).map(project::Project::close) {
                 None | Some(web_engine::Closing::Free) => mode,
                 Some(web_engine::Closing::Silent) => Some("site"),
                 Some(_) => return,
             };
             if let Some(mode) = mode {
+                // A tab question must not take over the window's pending close prompt.
                 #[cfg(feature = "project-preview")]
-                {
-                    // A tab question must not take over the window's pending close prompt.
-                    if quitting.is_some() && !matches!(action, Action::Exit) { return; }
-                    given_up = mode == "site";
-                }
+                if quitting.is_some() && !matches!(action, Action::Exit) { return; }
+                let unfinished = tabs.discards_page(&action);
+                let target = action.sleep_target(&tabs);
                 let session = match &action {
-                    Action::Reader(readers::Command::Tab("suspend-tab" | "reset-tab", id)) => {
+                    Action::Reader(readers::Command::Tab("suspend-tab", _)) => {
+                        let Some((_, url)) = &target else { return };
+                        url.origin().ascii_serialization()
+                    }
+                    Action::Reader(readers::Command::Tab("reset-tab", id)) => {
                         let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == *id) else { return };
                         let Some(project) = &tab.project else { return };
-                        if mode == "sleep" {
-                            if !tab.can_sleep(tabs.readers.active().id, tabs.readers.split) { return; }
-                            project.origin()
-                        } else {
-                            format!("Session {id} · {}", project.origin())
-                        }
+                        format!("Session {id} · {}", project.origin())
                     }
                     _ => String::new(),
                 };
@@ -830,7 +839,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || toolbar.focus().is_err()
                     || toolbar
                         .evaluate_script(&format!(
-                            "window.checkDraft('{mode}', {}, '{prompt}', {})",
+                            "window.checkDraft('{mode}', {}, '{prompt}', {}, {unfinished})",
                             serde_json::json!(session),
                             owner_close.is_some() && matches!(action, Action::Exit)
                         ))
@@ -840,7 +849,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     tabs.dialog = false;
                     let _ = host.layout(&toolbar, &tabs);
                 } else {
-                    pending = Some(action);
+                    pending = Some((action, target, mode, unfinished));
                 }
                 return;
             }
@@ -965,12 +974,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::SiteFound(..) | Action::Erased(..) => return,
             #[cfg(feature = "project-preview")]
             Action::EraseProfile(id, _) if tabs.downloads_into(id, host.first_profile(id)) => {
-                erase_result(id, false, true);
+                erase_result(id, false, true, false);
+            }
+            #[cfg(feature = "project-preview")]
+            Action::EraseProfile(id, _) if tabs.sending_from(id, host.first_profile(id)) => {
+                erase_result(id, false, false, true);
             }
             #[cfg(feature = "project-preview")]
             Action::EraseProfile(id, scope) => {
                 let Ok((ticket, session)) = host.begin_data(id, DataRequest::Erase) else {
-                    erase_result(id, false, false);
+                    erase_result(id, false, false, false);
                     return;
                 };
                 tabs.sleep_profile(id, host.first_profile(id));

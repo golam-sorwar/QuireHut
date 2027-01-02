@@ -68,62 +68,74 @@ impl Sent {
     }
 }
 
+impl Tab {
+    /// Opening in Studio is not a recovery receipt. Even after navigation the old copy belongs to this tab.
+    pub fn unfinished_page(&self) -> bool {
+        self.sent
+            .as_ref()
+            .is_some_and(|sent| !matches!(sent.state, State::Durable | State::Closed))
+    }
+}
+
 fn sendable(tab: &Tab) -> Option<Url> {
-    let project = tab.project.as_ref().filter(|p| p.live() && !tab.private)?;
-    let status = project.status();
+    let status = tab.project.as_ref()?.status();
     status
         .url
         .filter(|_| !status.loading && status.failure.is_none() && tab.document != 0)
 }
 
 impl<V> Tabs<V> {
-    /// The tab and the page that can be sent, when it is in front.
-    pub fn studio_source(&self) -> Option<(u64, u64)> {
+    /// A failed navigation rules out reading the page, not retrying a text this tab already holds.
+    fn studio_tab(&self) -> Option<&Tab> {
         let tab = self.readers.active();
         let front = self.selected == Some(Page::Web) && !self.dialog && !self.resources && !self.library_open;
-        (front && sendable(tab).is_some()).then_some((tab.id, tab.document))
+        (front && !tab.private && tab.project.as_ref()?.live()).then_some(tab)
     }
 
     pub fn studio_snapshot(&self, snapshot: &mut serde_json::Value) {
-        let Some((id, document)) = self.studio_source() else {
-            return;
-        };
-        snapshot["studioSource"] = format!("{id}:{document}").into();
-        let sent = self
-            .readers
-            .active()
-            .sent
-            .as_ref()
-            .filter(|sent| sent.document == document);
-        snapshot["studioState"] = sent
-            .map(|sent| match sent.state {
-                State::Reading(_) => "reading",
-                State::Pending(_) => "pending",
-                State::Retry => "retry",
-                State::Opened => "opened",
-                State::Durable => "durable",
-                State::Closed => "closed",
-            })
-            .into();
+        let Some(tab) = self.studio_tab() else { return };
+        let current = sendable(tab).map(|_| tab.document);
+        if let Some(document) = current {
+            snapshot["studioSource"] = format!("{}:{document}", tab.id).into();
+        }
+        let Some(sent) = &tab.sent else { return };
+        if current != Some(sent.document) {
+            if !tab.unfinished_page() {
+                return;
+            }
+            snapshot["studioPrevious"] = format!("{}:{}", tab.id, sent.document).into();
+        }
+        snapshot["studioState"] = match sent.state {
+            State::Reading(_) => "reading",
+            State::Pending(_) => "pending",
+            State::Retry => "retry",
+            State::Opened => "opened",
+            State::Durable => "durable",
+            State::Closed => "closed",
+        }
+        .into();
     }
 
     /// Sends a page for the first time, or the same text again. `show` only brings back what Studio already has.
     pub fn send_page(&mut self, id: u64, document: u64, show: bool) -> Result<Step, &'static str> {
-        if self.studio_source() != Some((id, document)) {
-            return Err(CHANGED);
-        }
+        let tab = self.studio_tab().filter(|tab| tab.id == id).ok_or(CHANGED)?;
+        let current = sendable(tab).filter(|_| tab.document == document);
         let tab = self.readers.active_mut();
-        let url = sendable(tab).ok_or(CHANGED)?;
         if let Some(sent) = tab.sent.as_mut().filter(|sent| sent.document == document) {
             match sent.state {
                 State::Reading(_) | State::Pending(_) => return Err("This page is already on its way to Studio."),
                 State::Retry if !show => return sent.frame().map(Step::Write),
-                State::Opened | State::Durable => return sent.frame().map(Step::Write),
+                State::Opened => return sent.frame().map(Step::Write),
+                State::Durable if current.is_some() => return sent.frame().map(Step::Write),
                 _ => {}
             }
         }
         if show {
             return Err(CHANGED);
+        }
+        let url = current.ok_or(CHANGED)?;
+        if tab.unfinished_page() {
+            return Err("Markdown Studio hasn’t confirmed a saved copy of the previous page. Check More in this tab.");
         }
         tab.sent = Some(Sent {
             id: transfer_id()?,
@@ -198,6 +210,12 @@ impl<V> Tabs<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        groups,
+        project::{fake::Pretend, Project},
+        readers::Command,
+        Action,
+    };
     use super::*;
 
     const TEXT: &str = "বাংলা\n\n| أ | ب |\n| --- | --- |\n| 一 | 二 |";
@@ -220,32 +238,98 @@ mod tests {
         (frame, id)
     }
 
-    fn state(tabs: &Tabs<()>) -> serde_json::Value {
+    fn snapshot(tabs: &Tabs<()>) -> serde_json::Value {
         let mut snapshot = serde_json::json!({});
         tabs.studio_snapshot(&mut snapshot);
-        snapshot["studioState"].clone()
+        snapshot
+    }
+
+    fn state(tabs: &Tabs<()>) -> serde_json::Value {
+        snapshot(tabs)["studioState"].clone()
     }
 
     #[test]
     fn only_the_page_in_front_that_is_not_private_can_be_sent() {
         let (mut tabs, document) = open("https://example.org/guide?part=2");
-        assert_eq!(tabs.studio_source(), Some((1, document)));
+        assert_eq!(snapshot(&tabs)["studioSource"], format!("1:{document}"));
         assert!(tabs.send_page(1, document + 1, false).is_err());
         tabs.resources = true;
-        assert_eq!(tabs.studio_source(), None);
+        assert_eq!(snapshot(&tabs), serde_json::json!({}));
         tabs.resources = false;
-        // Another page in the same tab has to be sent for itself, even while the first one is read.
+        // A send from a new page must not replace a transfer still being read.
         assert!(tabs.send_page(1, document, false).is_ok());
         tabs.readers
             .active_mut()
             .visit(Url::parse("https://example.org/next").unwrap());
         tabs.readers.turn(1, false);
+        let next = tabs.readers.active().document;
         assert!(tabs.send_page(1, document, false).is_err());
-        assert!(state(&tabs).is_null());
+        assert!(tabs.send_page(1, next, false).is_err());
+        assert!(tabs.discards_page(&Action::Exit));
+        assert_eq!(state(&tabs), "reading");
+        assert!(tabs
+            .page_text(1, next, Ok(("New".into(), "Different".into())))
+            .is_none());
+        let frame = tabs
+            .page_text(1, document, Ok(("Guide.md".into(), TEXT.into())))
+            .unwrap()
+            .unwrap();
+        let id = tabs.readers.active().sent.as_ref().unwrap().id.clone();
+        tabs.page_receipt(&id, document, Receipt::Unconfirmed).unwrap();
+        assert_eq!(
+            snapshot(&tabs),
+            serde_json::json!({
+                "studioSource":format!("1:{next}"), "studioPrevious":format!("1:{document}"), "studioState":"retry"
+            })
+        );
+        assert!(tabs.send_page(1, next, false).is_err());
+        assert!(tabs.send_page(1, document, true).is_err());
+        assert!(matches!(tabs.send_page(1, document, false), Ok(Step::Write(again)) if again == frame));
+        assert_eq!(tabs.page_receipt(&id, next, Receipt::Durable), None);
+        assert!(tabs.discards_page(&Action::Exit));
+        tabs.page_receipt(&id, document, Receipt::Durable).unwrap();
+        assert!(snapshot(&tabs)["studioPrevious"].is_null());
+        assert!(tabs.send_page(1, document, true).is_err());
+        assert!(matches!(tabs.send_page(1, next, false), Ok(Step::Read(_))));
         tabs.readers.active_mut().private = true;
-        assert_eq!(tabs.studio_source(), None);
+        assert_eq!(snapshot(&tabs), serde_json::json!({}));
         tabs.start(false);
-        assert_eq!(tabs.studio_source(), None);
+        assert_eq!(snapshot(&tabs), serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_failed_navigation_can_only_retry_or_show_the_text_already_sent() {
+        let (mut tabs, document) = open("https://example.org/guide");
+        let (frame, id) = sent(&mut tabs, document);
+        tabs.page_receipt(&id, document, Receipt::Unconfirmed).unwrap();
+        // The engine can keep the same document number when the new site does not open.
+        let failed = Pretend {
+            failed: true,
+            ..Pretend::default()
+        };
+        tabs.readers.active_mut().show(Project::pretend(
+            Url::parse("https://example.org/guide").unwrap(),
+            failed,
+        ));
+        tabs.readers.turn(1, false);
+        assert_eq!(
+            snapshot(&tabs),
+            serde_json::json!({"studioPrevious":format!("1:{document}"), "studioState":"retry"})
+        );
+        assert!(tabs.send_page(2, document, false).is_err());
+        tabs.readers.active_mut().private = true;
+        assert!(tabs.send_page(1, document, false).is_err());
+        tabs.readers.active_mut().private = false;
+        assert!(matches!(tabs.send_page(1, document, false), Ok(Step::Write(again)) if again == frame));
+        tabs.page_receipt(&id, document, Receipt::Opened).unwrap();
+        assert!(matches!(tabs.send_page(1, document, true), Ok(Step::Write(again)) if again == frame));
+        assert!(tabs.discards_page(&Action::Exit));
+        tabs.readers
+            .active_mut()
+            .visit(Url::parse("http://localhost/").unwrap());
+        tabs.page_receipt(&id, document, Receipt::Unconfirmed).unwrap();
+        assert_eq!(snapshot(&tabs), serde_json::json!({}));
+        assert!(tabs.send_page(1, document, false).is_err());
     }
 
     #[test]
@@ -255,6 +339,7 @@ mod tests {
         assert_eq!(state(&tabs), "pending");
         assert!(tabs.send_page(1, document, false).is_err());
         assert_eq!(tabs.page_receipt("wrong", document, Receipt::Durable), None);
+        assert!(tabs.discards_page(&Action::Exit));
         let due = tabs.readers.active().sent.as_ref().unwrap().deadline().unwrap();
         assert_eq!(tabs.expire(due), None);
         assert_eq!(state(&tabs), "retry");
@@ -265,13 +350,67 @@ mod tests {
         assert!(tabs.page_receipt(&id, document, Receipt::Durable).is_some());
         assert_eq!(state(&tabs), "durable");
         assert!(tabs.page_receipt(&id, document, Receipt::Unconfirmed).is_none());
+        assert!(!tabs.discards_page(&Action::Exit));
         tabs.page_recovery_off();
         assert_eq!(state(&tabs), "opened");
+        assert!(tabs.discards_page(&Action::Exit));
         assert!(tabs.page_receipt(&id, document, Receipt::Closed).is_some());
+        assert!(!tabs.discards_page(&Action::Exit));
         // A late answer cannot bring a closed document back. The next send is a fresh copy.
         assert!(tabs.page_receipt(&id, document, Receipt::Durable).is_none());
         assert!(tabs.send_page(1, document, true).is_err());
         assert!(matches!(tabs.send_page(1, document, false), Ok(Step::Read(_))));
+    }
+
+    #[test]
+    fn closing_a_group_or_browser_cannot_silently_discard_a_retry() {
+        let (mut tabs, document) = open("https://example.org/guide");
+        let (frame, id) = sent(&mut tabs, document);
+        tabs.page_receipt(&id, document, Receipt::Unconfirmed).unwrap();
+        assert_eq!(state(&tabs), "retry");
+        tabs.start(false);
+        let mut kept = groups::Kept::default();
+        tabs.group(groups::Command::New(1, Some(2)), &mut kept).unwrap();
+        tabs.group(groups::Command::Close(1), &mut kept).unwrap();
+        assert_eq!(tabs.next_to_close(Instant::now()), Some(1));
+        let close = Action::Reader(Command::Tab("close-tab", 1));
+        assert_eq!(tabs.prompt(&close), Some("studio"));
+        assert!(tabs.discards_page(&Action::Exit));
+        assert!(!tabs.discards_page(&Action::Reader(Command::Tab("close-tab", 2))));
+        tabs.tab("close-tab", 1);
+        assert_eq!(tabs.readers.slots.len(), 2);
+        assert!(!tabs.readers.can_reopen());
+        tabs.stop_closing();
+        assert_eq!(tabs.next_to_close(Instant::now()), None);
+        tabs.tab("select-tab", 1);
+        assert!(matches!(tabs.send_page(1, document, false), Ok(Step::Write(text)) if text == frame));
+        tabs.discard_page(&close);
+        tabs.tab("close-tab", 1);
+        assert_eq!(tabs.readers.slots.len(), 1);
+        assert_eq!(tabs.page_receipt(&id, document, Receipt::Durable), None);
+    }
+
+    #[test]
+    fn a_page_cannot_sleep_or_lose_its_profile_until_studio_confirms_recovery() {
+        let (mut tabs, document) = open("https://example.org/guide");
+        let (_, id) = sent(&mut tabs, document);
+        tabs.start(false);
+        tabs.tab("suspend-tab", 1);
+        assert!(tabs.readers.slots[0].loaded());
+        tabs.page_receipt(&id, document, Receipt::Opened).unwrap();
+        assert_eq!(tabs.readers.describe(true)[0]["canSuspend"], false);
+        #[cfg(feature = "project-preview")]
+        {
+            assert!(tabs.sending_from([1; 16], true));
+            assert!(!tabs.sending_from([2; 16], false));
+            tabs.sleep_profile([1; 16], true);
+            assert!(tabs.readers.slots[0].loaded());
+        }
+        tabs.page_receipt(&id, document, Receipt::Durable).unwrap();
+        #[cfg(feature = "project-preview")]
+        assert!(!tabs.sending_from([1; 16], true));
+        tabs.tab("suspend-tab", 1);
+        assert!(!tabs.readers.slots[0].loaded());
     }
 
     #[test]

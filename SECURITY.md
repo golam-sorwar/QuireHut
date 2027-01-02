@@ -156,11 +156,11 @@ Browser opens live websites on Linux and on macOS 14 or later. This is a Preview
 
 - A kept profile holds cookies and site data until it is erased. They have no encryption beyond that of the account and the drive. Private tabs share one store in memory. On macOS, bare site names can remain as deleted bytes in database files of WebKit after erasing.
 - Bookmarks, saved tabs, kept tab groups and addresses handed to another program use strict cleaning. Queries, fragments, opaque codes and sign-in addresses are left out. It cannot identify every secret. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application.
-- A download is written under an unfinished name, gets its own name without replacing a file, and carries the mark of the system for files from the internet. These checks do not certify the contents as safe.
+- A download is written under an unfinished name, gets its own name without replacing a file, and carries the mark of the system for files from the internet. This includes PDFs and pictures saved from a page. **Open in QuireHut** carries the file identity recorded at completion to the broker. The broker checks the opened file before registering it and refuses links, folders and replacements. These checks do not certify the contents as safe.
 
 Typed words are checked before a search. Words that look like a secret ask first, and addresses of local devices are refused when they are typed alone. Browser does not recognise every name of a device. A sign-in handoff must not use a later history entry or an unopened restored address. Changes to theme and search engine in a private tab stay in memory until the last private tab closes.
 
-Websites see the normal name of the system's web engine and not the name QuireHut, because some sites refuse names they do not know. Browser does not add a name of another product beyond what that engine and system send.
+Browser includes QuireHut and its version in the system engine’s identification on every public site. It does not change its name for individual sites. Some sites refuse browsers they do not recognise.
 
 The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider. The main window, file broker and document workers keep their existing restrictions and make no connection for Browser.
 

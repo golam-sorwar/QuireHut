@@ -257,8 +257,9 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
             match (opener, state) {
                 // This window opened only for the file. It closes, and the page that opened it has the file.
                 (Some(opener), DownloadState::Named { name, url, total }) if !page.arrived() => {
+                    page.saves.borrow_mut().retain(|save| save.item.id != id);
                     page.heir.replace(Rc::downgrade(&opener));
-                    opener.receive(id, &name, &url, total, Some(page.clone()));
+                    opener.receive(id, &name, &url, total, Some(page.clone()), false);
                     opener.listed();
                     page.closed.set(true);
                     let _ = channel.send_event(Action::Engine(Event::Close(view)));
@@ -288,9 +289,48 @@ fn hear(channel: &EventLoopProxy<Action>, event: Event) {
 /// A file that a page gives. It has an unfinished name until it is complete.
 struct Save {
     item: Item,
+    /// Empty until the website supplies a name and the destination has been checked.
     part: PathBuf,
+    /// A page save has no unfinished file in Downloads to remove or rename.
+    export: bool,
     /// The window that opened for this file. The engine ends the download with it.
     carrier: Option<Rc<Page>>,
+}
+
+/// Reserve a single place from the first event, even if the website never sends its headers.
+fn reserve(saves: &mut Vec<Save>, id: u64) -> bool {
+    if let Some(save) = saves.iter().find(|save| save.item.id == id) {
+        return save.item.phase.busy() && save.part.as_os_str().is_empty();
+    }
+    if !room(saves.iter().map(|save| &save.item)) {
+        return false;
+    }
+    saves.push(Save {
+        item: Item {
+            id,
+            phase: Phase::Receiving,
+            origin: String::new(),
+            name: String::new(),
+            bytes: 0,
+            total: None,
+            message: "",
+            path: None,
+        },
+        part: PathBuf::new(),
+        export: false,
+        carrier: None,
+    });
+    true
+}
+
+/// A view may already have the request before the first event, and keep it until we answer `Named`.
+fn active_downloads(saves: &[Save], mut pending: Vec<u64>) -> Vec<u64> {
+    for save in saves {
+        if save.item.phase.busy() && !pending.contains(&save.item.id) {
+            pending.push(save.item.id);
+        }
+    }
+    pending
 }
 
 struct Page {
@@ -413,9 +453,19 @@ impl Page {
 
     fn download(&self, id: u64, state: DownloadState) {
         if let DownloadState::Named { name, url, total } = state {
-            self.receive(id, &name, &url, total, None);
+            self.receive(id, &name, &url, total, None, false);
+        } else if let DownloadState::Saving { name, url } = state {
+            self.receive(id, &name, &url, None, None, true);
+        } else if matches!(state, DownloadState::Preparing) {
+            if !reserve(&mut self.saves.borrow_mut(), id) {
+                return self.view.cancel_download(id);
+            }
         } else {
             let mut saves = self.saves.borrow_mut();
+            // The address itself may have been refused before WebKit started the download.
+            if matches!(state, DownloadState::Failed) {
+                reserve(&mut saves, id);
+            }
             let Some(save) = saves
                 .iter_mut()
                 .find(|save| save.item.id == id && save.item.phase.busy())
@@ -427,32 +477,59 @@ impl Page {
                     save.item.bytes = received;
                     save.item.total = total.or(save.item.total);
                 }
-                DownloadState::Finished => match keep(&save.part, &save.item.name) {
-                    Ok(name) => {
-                        // A small file can finish before the engine ever reports how much is there.
-                        if let Ok(file) = fs::metadata(save.part.with_file_name(&name)) {
-                            save.item.bytes = file.len();
-                        }
-                        save.item.path = Some(save.part.with_file_name(&name));
+                #[cfg(target_os = "macos")]
+                DownloadState::Exported { file } => {
+                    let saved = ff_broker::Identity::of_file(file.file());
+                    let result = saved.ok().filter(|_| save.export).and_then(|identity| {
+                        let (name, path) = keep(&save.part, &save.item.name, |to| file.publish(to)).ok()?;
+                        crate::browser_process::unchanged(&path, &identity).then_some((name, path, identity))
+                    });
+                    if let Some((name, path, identity)) = result {
+                        save.item.bytes = identity.len;
+                        save.item.path = Some((path, identity));
                         save.item.name = name;
                         save.item.phase = Phase::Done;
-                    }
-                    Err(_) => {
-                        let _ = fs::remove_file(&save.part);
+                    } else {
                         save.item.phase = Phase::Failed;
-                        save.item.message = WRITE_ERROR;
+                        save.item.message = NOT_MADE;
                     }
-                },
+                }
+                DownloadState::Finished if !save.export => {
+                    let saved = ff_broker::Identity::of(&save.part);
+                    match finish(&save.part, &save.item.name) {
+                        Ok((name, path)) => {
+                            // A small file can finish before the engine ever reports how much is there.
+                            if let Ok(identity) = saved {
+                                save.item.bytes = identity.len;
+                                save.item.path = Some((path, identity));
+                            } else {
+                                save.item.message = crate::browser_process::UNVERIFIED;
+                            }
+                            save.item.name = name;
+                            save.item.phase = Phase::Done;
+                        }
+                        Err(_) => {
+                            if saved
+                                .as_ref()
+                                .is_ok_and(|identity| crate::browser_process::unchanged(&save.part, identity))
+                            {
+                                let _ = fs::remove_file(&save.part);
+                            }
+                            save.item.phase = Phase::Failed;
+                            save.item.message = WRITE_ERROR;
+                        }
+                    }
+                }
                 DownloadState::Cancelled => save.item.phase = Phase::Cancelled,
                 DownloadState::Failed => {
                     save.item.phase = Phase::Failed;
                     save.item.message = INCOMPLETE;
                 }
-                DownloadState::NotMade => {
+                DownloadState::Finished | DownloadState::NotMade => {
                     save.item.phase = Phase::Failed;
                     save.item.message = NOT_MADE;
                 }
-                DownloadState::Named { .. } => {}
+                DownloadState::Preparing | DownloadState::Named { .. } | DownloadState::Saving { .. } => {}
             }
             if !save.item.phase.busy() {
                 self.done.borrow_mut().extend(save.carrier.take());
@@ -467,30 +544,38 @@ impl Page {
         }
     }
 
-    fn receive(&self, id: u64, name: &str, url: &Url, total: Option<u64>, carrier: Option<Rc<Page>>) {
+    fn receive(&self, id: u64, name: &str, url: &Url, total: Option<u64>, carrier: Option<Rc<Page>>, export: bool) {
         let page = self.view.state().url.map(String::from).unwrap_or_default();
         let origin = source(url.as_str(), &page);
-        if !room(self.saves.borrow().iter().map(|save| &save.item)) {
+        if !reserve(&mut self.saves.borrow_mut(), id) {
             return carrier.as_deref().unwrap_or(self).view.save_download(id, None);
         }
         let folder = folder().unwrap_or_default();
-        sweep(&folder);
+        if folder.is_absolute() && !export {
+            sweep(&folder);
+        }
         let part = folder.join(format!("{UNFINISHED}{}-{id}.part", std::process::id()));
         let ready = origin.is_some() && part.is_absolute();
-        self.saves.borrow_mut().push(Save {
-            item: Item {
-                id,
-                phase: if ready { Phase::Receiving } else { Phase::Failed },
-                origin: origin.unwrap_or_default(),
-                name: suggested(name),
-                bytes: 0,
-                total,
-                message: if ready { "" } else { NO_FOLDER },
-                path: None,
-            },
-            part: part.clone(),
-            carrier: carrier.clone(),
-        });
+        {
+            let mut saves = self.saves.borrow_mut();
+            let Some(save) = saves
+                .iter_mut()
+                .find(|save| save.item.id == id && save.item.phase.busy())
+            else {
+                return;
+            };
+            save.item.origin = origin.unwrap_or_default();
+            save.item.name = suggested(name);
+            save.item.total = total;
+            if ready {
+                save.part = part.clone();
+                save.export = export;
+                save.carrier = carrier.clone();
+            } else {
+                save.item.phase = Phase::Failed;
+                save.item.message = NO_FOLDER;
+            }
+        }
         carrier
             .as_deref()
             .unwrap_or(self)
@@ -501,10 +586,16 @@ impl Page {
     fn cancel(&self, id: u64) {
         let carrier = self
             .saves
-            .borrow()
-            .iter()
+            .borrow_mut()
+            .iter_mut()
             .find(|save| save.item.id == id)
-            .and_then(|save| save.carrier.clone());
+            .and_then(|save| {
+                // A finished page can still be in the event queue. Refuse it before asking the engine to stop.
+                if save.export && save.item.phase.busy() {
+                    save.item.phase = Phase::Cancelled;
+                }
+                save.carrier.clone()
+            });
         carrier.as_deref().unwrap_or(self).view.cancel_download(id);
     }
 
@@ -578,9 +669,7 @@ fn marks(file: &fs::File) -> bool {
 }
 
 /// Gives a finished file its name. A file that is there already keeps its own, and this one gets a number.
-fn keep(part: &Path, name: &str) -> io::Result<String> {
-    #[cfg(windows)]
-    mark(part)?;
+fn keep(part: &Path, name: &str, publish: impl Fn(&Path) -> io::Result<()>) -> io::Result<(String, PathBuf)> {
     let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
     for n in 1..=1000 {
         let name = if n == 1 {
@@ -589,31 +678,35 @@ fn keep(part: &Path, name: &str) -> io::Result<String> {
             numbered(stem, n, extension)
         };
         let to = part.with_file_name(&name);
-        // A second name for the same file never replaces another file, which renaming could.
-        match fs::hard_link(part, &to) {
-            Ok(()) => {
-                // Another program may still read the first name. `sweep` removes it the next time.
-                let _ = fs::remove_file(part);
-                return Ok(name);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) => {}
-        }
-        // Some disks know no second names. An empty file then holds the place, and only that one is replaced.
-        match fs::File::create_new(&to) {
-            Ok(_) => {}
+        match publish(&to) {
+            Ok(()) => return Ok((name, to)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
-        return match fs::rename(part, &to) {
-            Ok(()) => Ok(name),
-            Err(error) => {
-                let _ = fs::remove_file(&to);
-                Err(error)
-            }
-        };
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn finish(part: &Path, name: &str) -> io::Result<(String, PathBuf)> {
+    #[cfg(windows)]
+    mark(part)?;
+    keep(part, name, |to| {
+        // A second name for the same file never replaces another file, which renaming could.
+        match fs::hard_link(part, to) {
+            Ok(()) => {
+                // Another program may still read the first name. `sweep` removes it the next time.
+                let _ = fs::remove_file(part);
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+            Err(_) => {}
+        }
+        // Some disks know no second names. An empty file then holds the place, and only that one is replaced.
+        fs::File::create_new(to)?;
+        fs::rename(part, to).inspect_err(|_| {
+            let _ = fs::remove_file(to);
+        })
+    })
 }
 
 impl NativeSession for Session {
@@ -697,7 +790,7 @@ impl NativeSession for Session {
         }
     }
     fn downloading(&self) -> bool {
-        self.0.saves.borrow().iter().any(|save| save.item.phase.busy())
+        !active_downloads(&self.0.saves.borrow(), self.0.view.pending_downloads()).is_empty()
     }
     fn downloads(&self) -> serde_json::Value {
         let saves = self.0.saves.borrow();
@@ -726,11 +819,11 @@ impl NativeSession for Session {
         self.0.listed();
     }
     fn stop_downloads(&self) {
-        let busy = |save: &&mut Save| save.item.phase.busy();
-        let mut ids = Vec::new();
-        for save in self.0.saves.borrow_mut().iter_mut().filter(busy) {
-            ids.push(save.item.id);
-            save.item.phase = Phase::Cancelled;
+        let ids = active_downloads(&self.0.saves.borrow(), self.0.view.pending_downloads());
+        for save in self.0.saves.borrow_mut().iter_mut() {
+            if save.item.phase.busy() {
+                save.item.phase = Phase::Cancelled;
+            }
         }
         for id in ids {
             self.0.cancel(id);
@@ -799,6 +892,58 @@ impl Drop for Session {
         // A window that carries a file for its opener stays until the file is there.
         if self.0.heir.borrow().strong_count() == 0 {
             OPEN.with_borrow_mut(|all| all.remove(&self.0.id));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_saved_page_keeps_its_identity_and_leaves_a_taken_name_alone() {
+        let downloads = tempfile::tempdir().unwrap();
+        let folder = downloads.path().canonicalize().unwrap();
+        let stage = tempfile::tempdir_in(&folder).unwrap();
+        let part = stage.path().join("page.part");
+        fs::write(&part, b"new page").unwrap();
+        let saved = ff_broker::Identity::of(&part).unwrap();
+        fs::write(folder.join("page.pdf"), b"mine").unwrap();
+        let (_, path) = keep(&folder.join("unused"), "page.pdf", |to| fs::hard_link(&part, to)).unwrap();
+        assert_eq!(path, folder.join("page (2).pdf"));
+        assert_eq!(fs::read(folder.join("page.pdf")).unwrap(), b"mine");
+        fs::remove_file(&part).unwrap();
+        assert!(crate::browser_process::unchanged(&path, &saved));
+        assert_eq!(fs::read(path).unwrap(), b"new page");
+    }
+
+    #[test]
+    fn a_download_counts_once_before_and_after_the_website_names_it() {
+        let mut saves = Vec::new();
+        // The request or export exists, but the engine has not delivered its first event yet.
+        assert_eq!(active_downloads(&saves, vec![7]), [7]);
+        assert!(reserve(&mut saves, 7));
+        assert_eq!(active_downloads(&saves, vec![7, 8]), [7, 8]);
+        assert!(saves[0].part.as_os_str().is_empty());
+        // The name takes the same place even if the list has filled up in the meantime.
+        for id in 8..=16 {
+            assert!(reserve(&mut saves, id));
+        }
+        assert!(!reserve(&mut saves, 17));
+        assert!(reserve(&mut saves, 7));
+        assert_eq!(saves.len(), 10);
+        assert_eq!(active_downloads(&saves, vec![]).len(), 10);
+    }
+
+    #[test]
+    fn a_late_name_cannot_restart_a_cancelled_or_failed_download() {
+        for phase in [Phase::Cancelled, Phase::Failed] {
+            let mut saves = Vec::new();
+            assert!(reserve(&mut saves, 1));
+            saves[0].item.phase = phase;
+            assert!(!reserve(&mut saves, 1));
+            assert!(active_downloads(&saves, vec![]).is_empty());
         }
     }
 }

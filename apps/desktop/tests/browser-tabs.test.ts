@@ -1983,6 +1983,62 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#studioStatus').hidden).toBe(true);
   });
 
+  it('retries only the previous page in this tab even if the next page failed to open', () => {
+    const { dom, reader, render, nav, el, click, sent } = setup();
+    const tab = { active: 'Web', resources: false, readers: [{ ...reader, live: true }] };
+    const button = el('#sendStudio');
+    const status = el('#studioStatus');
+    render({ ...tab, studioSource: '47:3', studioState: 'pending' });
+    const next = { studioSource: '47:4', studioPrevious: '47:3' };
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://next.example.org/' }, ...next, studioState: 'pending' });
+    expect(status.textContent).toContain('previous page');
+    expect(button.dataset.action).toBeUndefined();
+    dom.updateResources({ ...tab, ...next, studioState: 'retry' });
+    expect(button.textContent).toBe('Retry previous page in Studio');
+    expect(status.textContent).toContain('previous page');
+    click('#moreTools');
+    button.click();
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3']);
+    const failed = { ...nav, failed: 'missing.example', older: true };
+    dom.updatePage({ id: '47', nav: failed, studioPrevious: '47:3', studioState: 'opened' });
+    expect(button.textContent).toBe('Show previous page in Studio');
+    expect(status.textContent).toContain('previous page');
+    click('#moreTools');
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3', 'show-studio:47:3']);
+    dom.updateResources(tab);
+    expect(button.hidden).toBe(true);
+    expect(status.hidden).toBe(true);
+    for (const restricted of [{ private: true }, { local: true }, { id: '52' }]) {
+      render({ ...next, studioState: 'retry', readers: [{ ...reader, ...restricted }] });
+      expect(button.dataset.action).toBeUndefined();
+      expect(status.hidden).toBe(true);
+    }
+  });
+
+  it('never turns a visible Retry command into a send of a different document', () => {
+    const { dom, readers, render, el, click, press, sent } = setup();
+    const next = { active: 'Web', resources: false, readers, studioSource: '47:4' };
+    const retry = { ...next, studioPrevious: '47:3', studioState: 'retry' };
+    render(retry);
+    click('#moreTools');
+    el('#sendStudio').focus();
+    dom.updateResources(next);
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    expect(el('#sendStudio').dataset.action).toBe('send-studio:47:4');
+    expect(el('#studioStatus').hidden).toBe(true);
+    render(retry);
+    dom.pressKey('k', true);
+    const field = el('#commandField') as HTMLInputElement;
+    field.value = 'retry';
+    field.dispatchEvent(new dom.Event('input'));
+    expect(el('#chosen').textContent).toContain('Retry previous page in Studio');
+    dom.updateResources(next);
+    press('Enter');
+    expect(sent.filter((command) => command.startsWith('send-studio:'))).toEqual([]);
+  });
+
   it('withdraws Show on a passive update without leaving focus on the hidden action', () => {
     const { dom, readers, render, click, el, sent } = setup();
     const article = { active: 'Web', resources: false, readers, studioSource: '47:3', studioState: 'durable' };

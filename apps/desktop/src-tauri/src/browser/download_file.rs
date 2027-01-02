@@ -4,6 +4,7 @@ use super::{
     backend::public_destination,
     download_item::{numbered, safe},
 };
+use ff_broker::Identity;
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -405,10 +406,12 @@ pub(super) struct Verified {
 
 impl Verified {
     /// Gives the file its name, or the next free one, and says where it is.
-    pub(super) fn publish(self) -> io::Result<PathBuf> {
+    pub(super) fn publish(self) -> io::Result<(PathBuf, Identity)> {
         self.stage.check()?;
         let root = fd_path(&self.stage.directory);
         absent(&root.join(PARTIAL))?;
+        // A different file could already have taken the final name by the time we look it up.
+        let saved = Identity::of_file(&self.file).map_err(|_| CHANGED)?;
         if !stable(&self.checked, &self.file.metadata()?)
             || !same(&self.checked, &fs::symlink_metadata(root.join(BODY))?)
         {
@@ -438,7 +441,7 @@ impl Verified {
                 )
             };
             if result == 0 {
-                return Ok(path);
+                return Ok((path, saved));
             }
             let error = io::Error::last_os_error();
             if error.kind() != ErrorKind::AlreadyExists {
@@ -519,8 +522,9 @@ mod tests {
         let ready = download(&original);
         let other = dir.path().join("ফাইল.v2 (4).pdf");
         fs::write(&other, b"concurrent").unwrap();
-        let saved = ready.publish().unwrap();
+        let (saved, identity) = ready.publish().unwrap();
         assert_eq!(saved, dir.path().join("ফাইল.v2 (5).pdf"));
+        identity.check(&saved).unwrap();
         assert_eq!(fs::read(saved).unwrap(), b"saved");
         assert_eq!(fs::read(original).unwrap(), b"old");
         assert_eq!(fs::read(other).unwrap(), b"concurrent");
@@ -705,12 +709,12 @@ mod tests {
         let destination = dir.path().join("new");
         let ready = download(&destination);
         fs::write(&destination, b"concurrent").unwrap();
-        assert_eq!(ready.publish().unwrap(), dir.path().join("new (2)"));
+        assert_eq!(ready.publish().unwrap().0, dir.path().join("new (2)"));
         assert_eq!(fs::read(&destination).unwrap(), b"concurrent");
         let target = dir.path().join("new-link");
         let ready = download(&target);
         symlink(&original, &target).unwrap();
-        assert_eq!(ready.publish().unwrap(), dir.path().join("new-link (2)"));
+        assert_eq!(ready.publish().unwrap().0, dir.path().join("new-link (2)"));
         assert!(target.is_symlink());
         let path = dir.path().join("unsafe");
         for hard in [true, false] {

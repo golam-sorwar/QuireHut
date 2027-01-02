@@ -102,6 +102,7 @@ impl Tab {
         self.id != active
             && split != Some(self.id)
             && !self.pinned
+            && !self.unfinished_page()
             && self
                 .project
                 .as_ref()
@@ -133,7 +134,16 @@ impl Tab {
     }
     /// A tab that shows nothing and remembers nothing.
     pub fn empty(&self) -> bool {
-        !self.private && !self.pinned && self.group.is_none() && !self.loaded() && self.address.is_none()
+        !self.private
+            && !self.pinned
+            && self.group.is_none()
+            && !self.loaded()
+            && self.address.is_none()
+            && !self.unfinished_page()
+    }
+    #[cfg(feature = "project-preview")]
+    fn belongs_to(&self, profile: Id, first: bool) -> bool {
+        !self.private && (self.profile == Some(profile) || first && self.profile.is_none())
     }
     pub fn show(&mut self, project: Project) {
         // A local project has a session of its own. The tab stays in its profile for the next website.
@@ -585,7 +595,7 @@ impl<V> Tabs<V> {
         let (active, split) = (self.readers.active, self.readers.split);
         for tab in &mut self.readers.slots {
             let hidden = tab.id != active && split != Some(tab.id);
-            let asks = !tab.private && !tab.pinned && tab.opener.is_none();
+            let asks = !tab.private && !tab.pinned && tab.opener.is_none() && !tab.unfinished_page();
             let page = tab.project.as_ref();
             let waits = on && hidden && asks && page.is_some_and(|p| p.untouched() && !p.downloading());
             tab.waits = tab.waits.or(Some(now)).filter(|_| waits);
@@ -678,18 +688,25 @@ impl<V> Tabs<V> {
     /// Whether a file still arrives in a tab of this profile.
     #[cfg(feature = "project-preview")]
     pub fn downloads_into(&self, profile: Id, first: bool) -> bool {
-        self.readers.slots.iter().any(|tab| {
-            !tab.private
-                && (tab.profile == Some(profile) || first && tab.profile.is_none())
-                && tab.project.as_ref().is_some_and(Project::downloading)
-        })
+        self.readers
+            .slots
+            .iter()
+            .any(|tab| tab.belongs_to(profile, first) && tab.project.as_ref().is_some_and(Project::downloading))
+    }
+    #[cfg(feature = "project-preview")]
+    pub fn sending_from(&self, profile: Id, first: bool) -> bool {
+        self.readers
+            .slots
+            .iter()
+            .any(|tab| tab.belongs_to(profile, first) && tab.unfinished_page())
     }
     /// Ends the pages of a profile before its data goes, because an open page could write it again.
     #[cfg(feature = "project-preview")]
     pub fn sleep_profile(&mut self, profile: Id, first: bool) {
-        let member = |tab: &Tab| {
-            !tab.private && !tab.local_project() && (tab.profile == Some(profile) || first && tab.profile.is_none())
-        };
+        if self.sending_from(profile, first) {
+            return;
+        }
+        let member = |tab: &Tab| tab.belongs_to(profile, first) && !tab.local_project();
         // A split wakes its sleeping pane as soon as the page beside it is in view.
         if self
             .readers
@@ -772,7 +789,7 @@ impl<V> Tabs<V> {
         let index = self.session_index(id)?;
         // The cookies of a website belong to its profile, which other tabs may use too.
         let tab = &self.readers.slots[index];
-        (tab.local_project() && !tab.project.as_ref()?.downloading()).then_some(index)
+        (tab.local_project() && !tab.unfinished_page() && !tab.project.as_ref()?.downloading()).then_some(index)
     }
     pub fn can_reset_session(&self, id: u64) -> bool {
         self.reset_index(id).is_some()
@@ -826,6 +843,7 @@ impl<V> Tabs<V> {
                 self.readers.active_mut().profile = profile;
                 return Some(url);
             }
+            "close-tab" if t.unfinished_page() => return None,
             "close-tab" => {
                 if let Some(url) = t.restorable() {
                     let closed = &mut self.readers.closed;

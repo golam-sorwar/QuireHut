@@ -75,7 +75,10 @@ function commands(others) {
     // These shortcuts pick from the whole window. Search lists the specific tabs in this profile instead.
     if (button.id === 'reopen' || (button.id === 'splitButton' && button.getAttribute('aria-pressed') !== 'true')) continue;
     const text = button.getAttribute('aria-label') ?? Array.from(button.childNodes).filter(node => node.nodeName !== 'KBD').map(node => node.textContent).join('').trim();
-    add(text, () => button.click(), button.querySelector('use')?.getAttribute('href').slice(1) ?? (button.closest('#capture') ? 'camera' : 'command'),
+    // A Studio receipt can change Retry into Send for a different page while the command bar is open.
+    const action = button.dataset.action;
+    const run = () => { if (button.dataset.action === action) button.click(); };
+    add(text, run, button.querySelector('use')?.getAttribute('href').slice(1) ?? (button.closest('#capture') ? 'camera' : 'command'),
       button.querySelector('kbd')?.textContent || button.title.match(/\(([^)]+)\)$/)?.[1]);
   }
   const readers = state.readers ?? [];

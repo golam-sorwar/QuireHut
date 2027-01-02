@@ -153,6 +153,11 @@ pub trait EngineView {
     /// False when this engine cannot do it.
     fn mute(&self, muted: bool) -> bool;
     fn answer(&self, question: u64, answer: Answer);
+    /// Downloads and exports still waiting for a destination, even before their first event reaches the application.
+    /// Engines that hand them over immediately have nothing to add to the application's list.
+    fn pending_downloads(&self) -> Vec<u64> {
+        Vec::new()
+    }
     /// Answers `DownloadState::Named`. Without a path the download ends.
     fn save_download(&self, id: u64, to: Option<PathBuf>);
     fn cancel_download(&self, id: u64);
@@ -361,19 +366,31 @@ pub enum Answer {
     Files(Vec<PathBuf>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum DownloadState {
+    /// The download can already be cancelled, but the website has not given it a name yet.
+    Preparing,
     /// Waits for `save_download`. The name comes from the website and is not safe as it is.
     Named {
         name: String,
         url: Url,
         total: Option<u64>,
     },
+    /// A page the person chose to save. Keep its working files out of the public download names.
+    Saving {
+        name: String,
+        url: Url,
+    },
     Running {
         received: u64,
         total: Option<u64>,
     },
     Finished,
+    /// Hold the open file until the application accepts or discards this event.
+    #[cfg(all(target_os = "macos", feature = "mac-live"))]
+    Exported {
+        file: std::sync::Arc<mac::Output>,
+    },
     Cancelled,
     Failed,
     /// The page could not become a file.

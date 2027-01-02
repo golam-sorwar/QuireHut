@@ -29,7 +29,7 @@ const readers = [
     group: '7',
   },
 ];
-const nav = { current: 'https://one.example/page', serial: 1, loading: false, message: '', review: null };
+const nav = { current: 'https://one.example/page', serial: 1, loading: false, complete: true, message: '', review: null };
 const view = { side: false, width: 240, rail: false, compact: false };
 const base = {
   nav,
@@ -257,12 +257,13 @@ it('makes a file only of a website that has loaded, from More and from the comma
   type('capture whole');
   press('Enter');
   expect(sent.filter((command) => command === 'capture-page')).toHaveLength(2);
-  dom.updatePage({ id: '1', nav: { ...nav, loading: true }, title: 'One' });
+  dom.updatePage({ id: '1', nav: { ...nav, loading: true, complete: false }, title: 'One' });
   expect(off()).toEqual([true, true, true]);
   dom.updatePage({ id: '1', nav, title: 'One' });
   expect(off()).toEqual([false, false, false]);
   for (const more of [
-    { nav: { ...nav, failed: 'one.example', older: false, message: 'The page took too long.' } },
+    { nav: { ...nav, complete: false, failed: 'one.example', older: false, message: 'The page took too long.' } },
+    { nav: { ...nav, complete: false, failed: 'two.example', older: true, message: 'The page took too long.' } },
     { readers: [{ ...readers[0], live: false, local: true }] },
     { active: null, nav: { ...nav, current: null } },
     { resources: true },
@@ -270,6 +271,4 @@ it('makes a file only of a website that has loaded, from More and from the comma
     render(more);
     expect(off()).toEqual([true, true, true]);
   }
-  render({ nav: { ...nav, failed: 'two.example', older: true, message: 'The page took too long.' } });
-  expect(off()).toEqual([false, false, false]);
 });

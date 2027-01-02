@@ -486,6 +486,10 @@ impl EngineView for MacView {
         self.page.answer(question, answer);
     }
 
+    fn pending_downloads(&self) -> Vec<u64> {
+        self.page.pending_downloads()
+    }
+
     fn save_download(&self, id: u64, to: Option<PathBuf>) {
         self.page.save_download(id, to);
     }

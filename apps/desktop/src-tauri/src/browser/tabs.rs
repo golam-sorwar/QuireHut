@@ -161,6 +161,26 @@ impl<V> Tabs<V> {
                 .is_some_and(|page| page.complete())
     }
 
+    /// This warning can accompany another one, such as stopping a download.
+    pub fn discards_page(&self, action: &Action) -> bool {
+        match action {
+            Action::Exit => self.readers.slots.iter().any(readers::Tab::unfinished_page),
+            Action::Reader(readers::Command::Tab("close-tab", id)) => {
+                self.readers.slots.iter().any(|t| t.id == *id && t.unfinished_page())
+            }
+            _ => false,
+        }
+    }
+
+    /// Only after the person agreed and the website has finished asking whether to stay.
+    pub fn discard_page(&mut self, confirmed: &Action) {
+        if let Action::Reader(readers::Command::Tab("close-tab", id)) = confirmed {
+            if let Some(tab) = self.readers.slots.iter_mut().find(|t| t.id == *id) {
+                tab.sent = None;
+            }
+        }
+    }
+
     pub fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
             Action::Reader(readers::Command::Tab("suspend-tab", _)) => Some("sleep"),
@@ -190,6 +210,7 @@ impl<V> Tabs<V> {
             {
                 Some("project")
             }
+            Action::Reader(readers::Command::Tab("close-tab", _)) if self.discards_page(action) => Some("studio"),
             Action::Reload if self.selected == Some(Page::Web) && self.readers.active().local_project() => {
                 Some("reload-site")
             }

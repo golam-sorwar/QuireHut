@@ -51,11 +51,13 @@ function setup(writingEnabled = true, local = true) {
         | 'reload-site'
         | 'download'
         | 'downloads'
+        | 'studio'
         | 'sleep'
         | 'reset-session',
       session?: string,
       prompt?: string,
       watch?: boolean,
+      unfinishedPage?: boolean,
     ): void;
   };
   onTestFinished(() => dom.close());
@@ -67,7 +69,8 @@ function setup(writingEnabled = true, local = true) {
   // The helper numbers each prompt, including local tab closes.
   const check = dom.checkDraft;
   let serial = 0;
-  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false) => check(mode, session, prompt, watch);
+  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false, unfinishedPage = false) =>
+    check(mode, session, prompt, watch, unfinishedPage);
   const el = <T extends HTMLElement = HTMLElement>(id: string) => dom.document.querySelector<T>('#' + id)!;
   const click = (id: string) => el(id).click();
   const draft = el<HTMLTextAreaElement>('draft');
@@ -930,6 +933,17 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft:1:0']);
+  });
+
+  it.each(['window', 'studio', 'downloads'] as const)('protects unconfirmed page text on %s even without a draft', (mode) => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft(mode, '', '42', true, true);
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeDraftMessage').textContent).toContain('Markdown Studio');
+    if (mode === 'downloads') expect(el('closeDraftMessage').textContent).toContain('Unfinished files');
+    expect(dom.document.activeElement).toBe(el('keepDraft'));
+    click('keepDraft');
+    expect(sent).toEqual(['ready', 'asking-draft:42', 'keep-draft:42']);
   });
 
   it('keeps a page awake until the person accepts losing its unsaved work', async () => {

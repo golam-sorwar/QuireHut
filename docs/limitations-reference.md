@@ -242,6 +242,8 @@ An installer never replaces a newer version on a Mac. On other systems a person 
 
 On a Mac, the right-click menu offers downloads only when WebKit identifies the link or image. Browser checks that address before downloading. On Linux, Browser downloads PDFs instead of displaying them in a tab.
 
+**Save page as PDF** uses the system print layout. On macOS, Quartz can give unused objects an offset of zero in the PDF cross-reference table. A checker such as qpdf can warn about these entries even when the page opens. Browser keeps the system’s PDF without rewriting it. Saving a page or picture on a Mac needs a Downloads folder that supports hard links and the internet origin mark.
+
 **Automatic sleep** is unavailable. Browser cannot always tell whether a page has unfinished work. Save your work before choosing **Put to sleep**.
 
 A sleeping tab keeps the state of the engine in memory only. It can bring back the address, the list of pages before it and the scroll position. Content that loads while scrolling, and a page that has changed, can end elsewhere. Without that state the address loads again.

@@ -962,6 +962,8 @@ Choose **More → Save page as PDF** to keep the page in your Downloads folder. 
 
 When the file is ready, open the list of downloads and choose **Open in QuireHut** to work on it in the PDF or picture tools. The same button appears for every finished download that QuireHut can open. Browser never opens a file by itself.
 
+If you moved or changed the file, choose **Open** in the main window and select it again. Browser won’t open a replacement with the same name.
+
 ### Tabs and bookmarks
 
 Choose **+** for a new tab. To open a link in another tab, right-click it, or hold Control (Command on a Mac) while you click. The new tab uses the same sign-in. Windows that a site opens for a sign-in also appear as tabs.
@@ -1017,6 +1019,10 @@ Choose **More → Darken page** to darken the current site. Browser remembers th
 Choose **More → Send to Markdown Studio** to open the text of the page as a new Markdown document in the main window. It is taken from the page you see, without loading the page again. The document includes the address only when that is safe to save. Check the text and the file name before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
 If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for a page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for a page. This returns to the open document without replacing your edits.
+
+If you’ve moved to another page in the same tab, choose **More → Retry previous page in Studio**. Browser sends the text it kept from the earlier page. If Studio already opened it, choose **Show previous page in Studio**.
+
+Until Studio confirms a recovery copy or you close the document in Studio, Browser keeps the tab awake and won’t erase its profile’s site data. Closing the tab, its group or the window asks before discarding Browser’s copy of the page text.
 
 If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload a page to send a fresh copy.
 

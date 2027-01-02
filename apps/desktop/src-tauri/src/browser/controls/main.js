@@ -380,8 +380,7 @@ function render(next, failed) {
 }
 // A page becomes a file only when it is there. One that loads or did not open would leave an empty file.
 function renderExports() {
-  const {loading, current, failed, older} = state.nav;
-  const ready = !loading && /^https?:/.test(current ?? '') && (failed == null || !!older);
+  const ready = state.nav.complete;
   for (const button of [byId('savePdf'), ...byId('capture').querySelectorAll('button')]) {
     if (!ready && document.activeElement === button) byId('printButton').focus();
     button.disabled = !ready;
@@ -394,7 +393,8 @@ function showZoom(zoom) {
   byId('scale').textContent = zoom + '%';
   byId('scale').setAttribute('aria-label', 'Reset zoom, currently ' + byId('scale').textContent);
 }
-window.updatePage = ({id, nav, zoom, saved, sitePrefs, awake, groups, title, audible, failed, studioSource, studioState}) => {
+window.updatePage = next => {
+  const {id, nav, zoom, saved, sitePrefs, awake, groups, title, audible, failed} = next;
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) {
@@ -405,21 +405,20 @@ window.updatePage = ({id, nav, zoom, saved, sitePrefs, awake, groups, title, aud
   if (nav.loading !== state.nav.loading) tabLoading(tabNodes.get('select-tab:' + page.id), !!nav.loading);
   if (tabMenu.classList.contains('open') && (nav.loading || byId('bookmark').getAttribute('aria-pressed') !== String(!!saved))) closePopup(true);
   state.nav = nav;
-  Object.assign(state, {studioSource, studioState, awake});
+  state.awake = awake;
+  const transferChanged = updateTransfer(next);
   if (groups) state.groups = groups;
   renderArticle(page);
   if (zoom) {
     state.zoom = zoom;
     showZoom(zoom);
   }
+  const previous = state.sitePrefs;
   if (sitePrefs) {
-    const previous = state.sitePrefs;
     state.sitePrefs = sitePrefs;
     renderSiteTools(page.private);
-    const changed = sitePrefs.notice !== previous?.notice;
-    if (changed) renderNotices(page.private, false);
-    if (changed || sitePrefs.handoffReason !== previous?.handoffReason) reportChrome();
   }
+  if (transferChanged || state.sitePrefs?.notice !== previous?.notice) renderNotices(page.private, false);
   byId('back').disabled = !nav.back;
   byId('forward').disabled = !nav.forward;
   renderExports();

@@ -152,6 +152,20 @@ pub(super) enum Action {
     Exit,
 }
 
+impl Action {
+    /// A background page can navigate while the person is reading the question.
+    pub fn sleep_target<V>(&self, tabs: &super::Tabs<V>) -> Option<(u64, tauri::Url)> {
+        let Self::Reader(readers::Command::Tab("suspend-tab", id)) = self else {
+            return None;
+        };
+        let tab = tabs.readers.slots.iter().find(|t| t.id == *id)?;
+        if !tab.can_sleep(tabs.readers.active().id, tabs.readers.split) {
+            return None;
+        }
+        Some((tab.document, tab.url()?))
+    }
+}
+
 #[cfg(feature = "project-preview")]
 fn profile(op: &str, body: &str) -> Option<Action> {
     #[derive(serde::Deserialize)]
@@ -399,6 +413,22 @@ pub(super) fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
 #[cfg(test)]
 mod slice3_command_tests {
     use super::*;
+
+    #[test]
+    fn permission_to_sleep_does_not_follow_a_tab_to_another_page() {
+        let mut tabs = super::super::Tabs::<()>::default();
+        tabs.readers
+            .active_mut()
+            .visit(tauri::Url::parse("https://example.org/").unwrap());
+        tabs.start(false);
+        let action = command("suspend-tab:1").unwrap();
+        let first = action.sleep_target(&tabs).unwrap();
+        tabs.readers.slots[0].visit(tauri::Url::parse("https://example.org/next").unwrap());
+        let next = action.sleep_target(&tabs).unwrap();
+        assert_ne!(first, next);
+        tabs.readers.turn(1, true);
+        assert_ne!(next, action.sleep_target(&tabs).unwrap());
+    }
 
     #[test]
     fn draft_replies_identify_the_record_or_prompt_they_answer() {
