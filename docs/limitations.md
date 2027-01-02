@@ -164,7 +164,7 @@ In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check 
 
 ## Not fully tested
 
-- The installers for Windows and Mac passed automatic checks, but nobody has used the application there by hand yet.
+- The installers for Windows and Mac pass automatic checks. Everyday use on those systems still needs testing.
 - Your computer may warn about an unknown publisher at the first start. See [what to check](troubleshooting.md#the-installer-shows-a-warning).
 - Real printers, scanners and screen readers still need testing.
 
