@@ -455,12 +455,17 @@ fn the_automatic_release_gives_way_in_the_middle_to_a_withdrawn_permission() {
         (dir, receipt)
     };
     let (dir, receipt) = hold(1500);
-    let first = receipt.picks[0].held(&dir).unwrap().path();
+    let first = std::ffi::OsString::from(receipt.picks[0].held(&dir).unwrap().leaf);
     let cleanup = Cleanup::default();
     let released = std::thread::scope(|scope| {
         scope.spawn(|| {
             let start = Instant::now();
-            while first.exists() {
+            // Inspect the directory, never the file. A Windows delete needs exclusive access,
+            // and an error while opening the file is not evidence that it disappeared.
+            while fs::read_dir(&dir.path)
+                .unwrap()
+                .any(|e| e.unwrap().file_name() == first)
+            {
                 assert!(start.elapsed() < Duration::from_secs(30), "no item was released");
                 std::thread::yield_now();
             }
@@ -471,7 +476,7 @@ fn the_automatic_release_gives_way_in_the_middle_to_a_withdrawn_permission() {
     let left = receipt
         .picks
         .iter()
-        .filter(|p| p.held(&dir).unwrap().path().exists())
+        .filter(|p| p.held(&dir).unwrap().path().try_exists().unwrap())
         .count();
     assert!(released > 0 && left > 0, "{released} released, {left} left");
     assert_eq!(released + left, 1500);
