@@ -132,6 +132,7 @@ pub fn result_ending(name: &str, steps: &[Operation]) -> (String, bool) {
                 TranslationFormat::Markdown => "md".into(),
                 TranslationFormat::Bilingual => "html".into(),
                 TranslationFormat::BilingualDocx => "docx".into(),
+                TranslationFormat::LayoutPdf => "pdf".into(),
             },
             PdfToHtml { .. } => "html".into(),
             PdfToDocx { .. } => "docx".into(),
@@ -210,11 +211,12 @@ impl Recipe {
             return Err(FfError::invalid("recipes cannot store passwords"));
         }
         // Corrected words are the text of one document, so they never go into a file made to be shared.
-        if self
-            .steps
-            .iter()
-            .any(|o| matches!(o, Operation::Ocr { reviewed, .. } if !reviewed.is_empty()))
-        {
+        if self.steps.iter().any(|o| match o {
+            Operation::Ocr { reviewed, .. } => !reviewed.is_empty(),
+            Operation::Media { settings, .. } => settings["captionText"].as_str().is_some_and(|s| !s.is_empty()),
+            Operation::MakeFilm { film, .. } => !film.titles.is_empty() || !film.subtitles.is_empty(),
+            _ => false,
+        }) {
             return Err(FfError::invalid("recipes cannot store the text of a document"));
         }
         validate_pattern(&self.output.name)?;

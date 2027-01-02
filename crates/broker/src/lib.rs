@@ -2,6 +2,7 @@
 //! The interface sends `Command`s holding opaque handles and never sees a path.
 mod capture;
 mod command;
+mod film;
 mod history;
 mod last_tabs;
 mod linked_data;
@@ -21,6 +22,7 @@ mod watch;
 
 pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchPlace};
 pub use ff_export::{files::natural, Identity};
+pub use film::OpenedFilmProject;
 pub use history::{HistoryItem, Visit};
 pub use last_tabs::{EarlierTab, LastTabsAsk, OpenTab};
 pub use linked_data::LinkedDataAsk;

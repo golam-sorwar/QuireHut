@@ -248,6 +248,32 @@ fn oxi(level: u8) -> oxipng::Options {
     o.optimize_alpha = false;
     o
 }
+fn few_colors(img: &DynamicImage) -> bool {
+    use image::GenericImageView;
+    const SAMPLE: u64 = 10_000;
+    const LIMIT: usize = 4_096;
+    let (w, h) = (img.width() as u64, img.height() as u64);
+    let total = w * h;
+    if total == 0 {
+        return true;
+    }
+    let step = (((total as f64 / SAMPLE as f64).sqrt()) as u32).max(1);
+    let mut seen = std::collections::HashSet::with_capacity(LIMIT);
+    let mut y = 0u32;
+    while y < img.height() {
+        let mut x = 0u32;
+        while x < img.width() {
+            let p = img.get_pixel(x, y);
+            if seen.insert([p[0], p[1], p[2], p[3]]) && seen.len() > LIMIT {
+                return false;
+            }
+            x += step;
+        }
+        y += step;
+    }
+    true
+}
+
 fn png(img: &DynamicImage) -> Result<Vec<u8>> {
     let c = compact(img);
     let mut raw = Vec::new();
@@ -258,11 +284,11 @@ fn png(img: &DynamicImage) -> Result<Vec<u8>> {
     )
     .write_image(c.as_bytes(), c.width(), c.height(), c.color().into())
     .map_err(fail)?;
-    let level = if c.width() as u64 * c.height() as u64 > 4_000_000 {
-        1
-    } else {
-        3
-    };
+    let pixels = c.width() as u64 * c.height() as u64;
+    if pixels > 4_000_000 && !few_colors(&c) {
+        return Ok(raw);
+    }
+    let level = if pixels > 4_000_000 { 1 } else { 3 };
     oxipng::optimize_from_memory(&raw, &oxi(level)).map_err(fail)
 }
 pub fn png_optimise(bytes: &[u8]) -> Result<Vec<u8>> {

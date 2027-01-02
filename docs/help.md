@@ -115,6 +115,8 @@ Open **All tools → Video Tools → Convert and compress video** or **All tools
 - **See what happens first.** Below the settings, every track is listed as copied, converted or left out. **Try 5 seconds** makes a short sample and estimates the size.
 - **Cut.** Drag **Start** and **End**, or type a time such as `1:05.5`. **Remove this range** takes the marked range out, and you can mark the next one.
 - **If the player stays empty**, choose **Prepare a preview**. It makes a small copy for looking only. The result always comes from the original.
+- **Quick choices.** Pick a choice such as **Cut** or **Smaller for sending** to set the common options at once without losing your chosen range. **Cut** moves focus to the start slider.
+- **Subtitles.** Edit subtitle lines and choose size, place and box style before burning them into a video.
 - **While you save**, the preview of the result closes. You can play it again after you save or cancel.
 - **Email and messaging** are choices under **Quality**. Change their size and height to what your service allows; the values are kept.
 
@@ -326,6 +328,8 @@ Originals stay unless you choose **Move instead of copy**. Then each one is remo
 
 ## Make a photo an exact size
 
+In the photo editor, use **Light and colour** for **Auto**, exposure and tone sliders, **Looks**, one-colour changes and **Parts** for adjusting part of a picture. Hold **Compare** or press `\` to see the original. When you open several files of the same kind, QuireHut can suggest a matching tool. Contact sheets offer custom layouts, spacing, corner rounding and background colour.
+
 1. Open the photo and choose **Resize**.
 2. Type a width and height in pixels, %, mm, cm or inches, or pick a ready-made size.
 3. If the shape is different, choose **Fill and crop**, **Add borders**, **Fit inside** or **Stretch**.
@@ -378,7 +382,7 @@ Open the PDF and select a mode. For an application form, follow [Fill and sign a
 | --- | --- |
 | Read | Search, select and copy. **Two pages** and **Full screen** are at the bottom right |
 | Edit | **Edit text** changes what is already on the page, see below. **Add** places new text, shapes, pictures or a drawn signature |
-| Comment | Highlight, underline or write notes |
+| Comment | Highlight, underline or write notes with **Note** |
 | Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate |
 | Redact | Mark what must disappear, then **Remove marked content** |
 | Organise pages | Drag to reorder, rotate, delete or insert |
@@ -391,7 +395,7 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ### Redact a PDF {#redact-a-pdf}
 
-**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds every page of the copy as a picture, not just the marked ones, and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
+**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds every marked page as a picture and keeps unmarked pages as text without copying links, trees or metadata back to the redacted pages. Before saving, it checks the result for removed text and warns you if the same words appear visibly on another page or if comments on kept pages were left out. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
 
 ### Change what is already on the page
 

@@ -645,3 +645,115 @@ fn sensitive_text_is_suggested_with_its_place() {
     assert_eq!(hits.len(), 6, "{got:?}");
     assert!(hits.iter().all(|h| !h.areas.is_empty() && h.areas[0].w > 20.0));
 }
+
+#[test]
+fn redaction_keeps_kept_pages_and_strips_hidden_data() {
+    let mut d = Doc::blank();
+    let ids: Vec<ObjectId> = (0..2)
+        .map(|_| pages::blank_page(&mut d, 400.0, 600.0, None).unwrap())
+        .collect();
+    d.set_pages(&ids).unwrap();
+    let font = d.d.add_object(Object::Dictionary(dict([
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name("Helvetica")),
+    ])));
+    let raw = dict([
+        ("Type", name("XObject")),
+        ("Subtype", name("Image")),
+        ("Width", 40.into()),
+        ("Height", 30.into()),
+        ("ColorSpace", name("DeviceRGB")),
+        ("BitsPerComponent", 8.into()),
+        ("Filter", name("DCTDecode")),
+    ]);
+    let im = d.d.add_object(Stream::new(raw, photo()).with_compression(false));
+    let contents = [
+        b"BT /F0 14 Tf 1 0 0 1 70 500 Tm (SECRET-A) Tj ET\nq 80 0 0 60 60 360 cm /Im Do Q\n".to_vec(),
+        b"BT /F0 14 Tf 1 0 0 1 70 500 Tm (KEEP-ME) Tj ET\nq 80 0 0 60 60 360 cm /Im Do Q\n".to_vec(),
+    ];
+    for (id, data) in ids.iter().copied().zip(contents) {
+        let s = d.add_stream(Dictionary::new(), data);
+        let p = d.dict_mut(id).unwrap();
+        p.set("Contents", s);
+        p.set(
+            "Resources",
+            Object::Dictionary(dict([
+                ("Font", Object::Dictionary(dict([("F0", font.into())]))),
+                ("XObject", Object::Dictionary(dict([("Im", im.into())]))),
+            ])),
+        );
+    }
+    d.d.trailer.set(
+        "Info",
+        Object::Dictionary(dict([("Title", Object::string_literal("SECRET-A"))])),
+    );
+    let root = d.root_id().unwrap();
+    d.dict_mut(root).unwrap().set(
+        "Outlines",
+        Object::Dictionary(dict([
+            ("Type", name("Outlines")),
+            ("Title", Object::string_literal("SECRET-A")),
+        ])),
+    );
+    let spec = d.d.add_object(Dictionary::from_iter([
+        ("Type", name("Filespec")),
+        ("F", Object::string_literal("SECRET-A.txt")),
+        ("UF", text("SECRET-A.txt")),
+    ]));
+    let names = Dictionary::from_iter([(
+        "Names",
+        Object::Array(vec![Object::string_literal("SECRET-A.txt"), spec.into()]),
+    )]);
+    d.dict_mut(root).unwrap().set(
+        "Names",
+        Object::Dictionary(dict([("EmbeddedFiles", Object::Dictionary(names))])),
+    );
+    let widget = d.d.add_object(Dictionary::from_iter([
+        ("Type", name("Annot")),
+        ("Subtype", name("Widget")),
+        ("FT", name("Tx")),
+        ("T", Object::string_literal("Field")),
+        ("V", Object::string_literal("SECRET-A")),
+        ("Rect", rect([60.0, 400.0, 200.0, 420.0])),
+        ("P", ids[0].into()),
+    ]));
+    d.dict_mut(ids[0])
+        .unwrap()
+        .set("Annots", Object::Array(vec![widget.into()]));
+    d.dict_mut(root).unwrap().set(
+        "AcroForm",
+        Object::Dictionary(dict([("Fields", Object::Array(vec![widget.into()]))])),
+    );
+    let src = d.save().unwrap();
+
+    let marks = redact::marks(&src, &[], &[], "1").unwrap();
+    let (out, _) = redact::redact(&src, &marks, 100.0, "#000000", &["SECRET-A".into()]).unwrap();
+    let after = decoded(&out);
+    assert!(!holds(&after, "SECRET-A"), "secret survived");
+    let v = Pdfium::get().unwrap().open(out.clone(), None).unwrap();
+    assert!(v.text(1).unwrap().plain().contains("KEEP-ME"), "kept page text lost");
+    assert!(
+        v.text(0).unwrap().plain().trim().is_empty(),
+        "redacted page still has text"
+    );
+
+    // A forbidden word on a kept page must be refused with no file.
+    let marks2 = redact::marks(
+        &src,
+        &[RedactMark {
+            page: 0,
+            area: Area {
+                x: 60.0,
+                y: 480.0,
+                w: 120.0,
+                h: 40.0,
+            },
+        }],
+        &[],
+        "",
+    )
+    .unwrap();
+    let err = redact::redact(&src, &marks2, 100.0, "#000000", &["KEEP-ME".into()]).unwrap_err();
+    assert!(matches!(err, FfError::VerificationFailed { .. }));
+}

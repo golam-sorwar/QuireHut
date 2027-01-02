@@ -122,6 +122,329 @@ fn a_curve_maps_tones_smoothly_and_channels_apart() {
     }
 }
 
+#[test]
+fn adjust_matches_byte_for_byte_across_sizes_depths_and_transparency() {
+    fn pic(img: DynamicImage) -> Picture {
+        Picture {
+            frames: vec![ff_imaging::Frame {
+                image: img,
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+    fn settings() -> Adjust {
+        Adjust {
+            exposure: 0.3,
+            brightness: 10.0,
+            contrast: 15.0,
+            saturation: -20.0,
+            vibrance: 10.0,
+            temperature: 12.0,
+            tint: -8.0,
+            gamma: Some(1.1),
+            curve: vec![
+                Point { x: 0.0, y: 0.0 },
+                Point { x: 0.3, y: 0.2 },
+                Point { x: 0.7, y: 0.85 },
+                Point { x: 1.0, y: 1.0 },
+            ],
+            ..Adjust::default()
+        }
+    }
+
+    // 8-bit RGBA with transparency: small (sequential) vs large (parallel).
+    let small8 = RgbaImage::from_fn(100, 100, |x, y| {
+        Rgba([x as u8, y as u8, (x + y) as u8, if (x + y) % 5 == 0 { 80 } else { 255 }])
+    });
+    let mut seq = pic(DynamicImage::ImageRgba8(small8.clone()));
+    ff_imaging::adjust::adjust(&mut seq, &settings()).unwrap();
+    let seq8 = seq.frames[0].image.to_rgba8();
+
+    let big8 = RgbaImage::from_fn(1000, 500, |x, y| *small8.get_pixel(x % 100, y % 100));
+    let mut par = pic(DynamicImage::ImageRgba8(big8));
+    ff_imaging::adjust::adjust(&mut par, &settings()).unwrap();
+    let par8 = par.frames[0].image.to_rgba8();
+    for y in 0..500 {
+        for x in 0..1000 {
+            assert_eq!(par8.get_pixel(x, y), seq8.get_pixel(x % 100, y % 100), "8-bit {x},{y}");
+        }
+    }
+
+    // 16-bit RGBA with transparency.
+    let small16: image::ImageBuffer<image::Rgba<u16>, Vec<u16>> = image::ImageBuffer::from_fn(100, 100, |x, y| {
+        image::Rgba([
+            x as u16 * 257,
+            y as u16 * 300,
+            (x + y) as u16 * 200,
+            if (x + y) % 7 == 0 { 2000 } else { 65535 },
+        ])
+    });
+    let mut seq16pic = pic(DynamicImage::ImageRgba16(small16.clone()));
+    ff_imaging::adjust::adjust(&mut seq16pic, &settings()).unwrap();
+    let seq16 = seq16pic.frames[0].image.to_rgba16();
+    let big16: image::ImageBuffer<image::Rgba<u16>, Vec<u16>> =
+        image::ImageBuffer::from_fn(1000, 500, |x, y| *small16.get_pixel(x % 100, y % 100));
+    let mut par16pic = pic(DynamicImage::ImageRgba16(big16));
+    ff_imaging::adjust::adjust(&mut par16pic, &settings()).unwrap();
+    let par16 = par16pic.frames[0].image.to_rgba16();
+    for y in 0..500 {
+        for x in 0..1000 {
+            assert_eq!(
+                par16.get_pixel(x, y),
+                seq16.get_pixel(x % 100, y % 100),
+                "16-bit {x},{y}"
+            );
+        }
+    }
+
+    // zip path (denoise/blur/sharpen) stays byte-equal away from the extra edge row.
+    let narrow = RgbaImage::from_fn(1000, 499, |x, y| *small8.get_pixel(x % 100, y % 100));
+    let mut seqf = pic(DynamicImage::ImageRgba8(narrow));
+    let filter = Adjust {
+        blur: 2.0,
+        sharpen: 10.0,
+        denoise: 5.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut seqf, &filter).unwrap();
+    let seqf8 = seqf.frames[0].image.to_rgba8();
+    let tall = RgbaImage::from_fn(1000, 500, |x, y| *small8.get_pixel(x % 100, y % 100));
+    let mut parf = pic(DynamicImage::ImageRgba8(tall));
+    ff_imaging::adjust::adjust(&mut parf, &filter).unwrap();
+    let parf8 = parf.frames[0].image.to_rgba8();
+    for y in 0..490 {
+        for x in 0..1000 {
+            assert_eq!(parf8.get_pixel(x, y), seqf8.get_pixel(x, y), "zip 8-bit {x},{y}");
+        }
+    }
+
+    // One pixel stays on one core and keeps its value stable.
+    let mut one = pic(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+        1,
+        1,
+        Rgba([120, 80, 200, 90]),
+    )));
+    let one_settings = Adjust {
+        brightness: 20.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut one, &one_settings).unwrap();
+    let out = *one.frames[0].image.to_rgba8().get_pixel(0, 0);
+    let mut again = pic(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+        1,
+        1,
+        Rgba([120, 80, 200, 90]),
+    )));
+    ff_imaging::adjust::adjust(&mut again, &one_settings).unwrap();
+    assert_eq!(again.frames[0].image.to_rgba8().get_pixel(0, 0), &out);
+    assert_eq!(out[3], 90);
+    assert_eq!((one.frames[0].image.width(), one.frames[0].image.height()), (1, 1));
+}
+
+#[test]
+fn new_adjust_controls_cover_ranges_depths_and_grey() {
+    fn pic(img: DynamicImage) -> Picture {
+        Picture {
+            frames: vec![ff_imaging::Frame {
+                image: img,
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+    fn rgba(px: Rgba<u8>) -> Picture {
+        pic(DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, px)))
+    }
+    fn grey16(v: u16, a: u16) -> Picture {
+        pic(DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            64,
+            64,
+            image::Rgba([v, v, v, a]),
+        )))
+    }
+    let base = Rgba([120, 120, 120, 200]);
+    let fields: &[(&str, f32, f32)] = &[
+        ("highlights", -100.0, 100.0),
+        ("shadows", -100.0, 100.0),
+        ("whites", -100.0, 100.0),
+        ("blacks", -100.0, 100.0),
+        ("clarity", -100.0, 100.0),
+        ("vignette", -100.0, 100.0),
+        ("fade", 0.0, 100.0),
+        ("grain", 0.0, 100.0),
+    ];
+
+    // zero is byte-for-byte the old result
+    let mut z = rgba(base);
+    let zero = Adjust {
+        highlights: 0.0,
+        shadows: 0.0,
+        whites: 0.0,
+        blacks: 0.0,
+        clarity: 0.0,
+        vignette: 0.0,
+        fade: 0.0,
+        grain: 0.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut z, &zero).unwrap();
+    let mut d = rgba(base);
+    ff_imaging::adjust::adjust(&mut d, &Adjust::default()).unwrap();
+    assert_eq!(
+        z.frames[0].image.to_rgba8().as_raw(),
+        d.frames[0].image.to_rgba8().as_raw()
+    );
+
+    for &(name, lo, hi) in fields {
+        for &val in &[lo, hi] {
+            let mut p8 = rgba(base);
+            let mut a = Adjust::default();
+            match name {
+                "highlights" => a.highlights = val,
+                "shadows" => a.shadows = val,
+                "whites" => a.whites = val,
+                "blacks" => a.blacks = val,
+                "clarity" => a.clarity = val,
+                "vignette" => a.vignette = val,
+                "fade" => a.fade = val,
+                "grain" => a.grain = val,
+                _ => unreachable!(),
+            }
+            ff_imaging::adjust::adjust(&mut p8, &a).unwrap();
+            let out = p8.frames[0].image.to_rgba8();
+            for px in out.pixels() {
+                // grey stays grey and alpha preserved
+                assert!(
+                    px[0].abs_diff(px[1]) <= 2 && px[1].abs_diff(px[2]) <= 2,
+                    "{name} {val} not grey: {:?}",
+                    px.0
+                );
+                assert_eq!(px[3], 200, "{name} {val} alpha changed");
+            }
+
+            // 16-bit + transparency
+            let mut p16 = grey16(30000, 1000);
+            ff_imaging::adjust::adjust(&mut p16, &a).unwrap();
+            let out16 = p16.frames[0].image.to_rgba16();
+            let px = out16.get_pixel(32, 32);
+            assert!(
+                px[0].abs_diff(px[1]) <= 256 && px[1].abs_diff(px[2]) <= 256,
+                "{name} {val} 16-bit not grey: {:?}",
+                px.0
+            );
+            assert_eq!(px[3], 1000, "{name} {val} 16-bit alpha changed");
+        }
+    }
+
+    // grain is deterministic for the same picture
+    let mut g1 = rgba(Rgba([100, 140, 180, 255]));
+    let mut g2 = rgba(Rgba([100, 140, 180, 255]));
+    let gs = Adjust {
+        grain: 50.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut g1, &gs).unwrap();
+    ff_imaging::adjust::adjust(&mut g2, &gs).unwrap();
+    assert_eq!(
+        g1.frames[0].image.to_rgba8().as_raw(),
+        g2.frames[0].image.to_rgba8().as_raw()
+    );
+}
+
+#[test]
+fn new_adjust_controls_reject_wrong_numbers() {
+    fn pic() -> Picture {
+        Picture {
+            frames: vec![ff_imaging::Frame {
+                image: DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]))),
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+    let bad = [
+        Adjust {
+            highlights: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            shadows: -101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            whites: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            blacks: -101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            clarity: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            vignette: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            fade: -1.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            grain: -1.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            fade: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            grain: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            highlights: f32::NAN,
+            ..Adjust::default()
+        },
+        Adjust {
+            clarity: f32::INFINITY,
+            ..Adjust::default()
+        },
+    ];
+    for a in &bad {
+        assert!(ff_imaging::adjust::adjust(&mut pic(), a).is_err(), "accepted bad value");
+    }
+}
+
 fn scene() -> (Picture, GrayImage) {
     // A disc on a plain wall, and a guess that is blurred and slightly too large.
     let inside = |x: u32, y: u32, r: f32| ((x as f32 - 200.0).powi(2) + (y as f32 - 150.0).powi(2)).sqrt() < r;
@@ -511,21 +834,45 @@ fn photoshop_files_show_their_finished_picture() {
     }
 }
 
-/// The first picture in such a file is a tiny preview. Saving that as the photo would lose nearly everything.
+/// A camera RAW file opens through its embedded preview, not as a shrunken tiny image.
 #[test]
-fn camera_raw_is_refused_instead_of_shrunk() {
-    let mut b = save(RgbImage::from_pixel(16, 12, Rgb([9; 3])), image::ImageFormat::Tiff);
-    let dir = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
-    assert!(decode(&b, None).is_ok());
-    let n = u16::from_le_bytes([b[dir], b[dir + 1]]) as usize;
-    let last = dir + 2 + (n - 1) * 12;
-    b[last..last + 12].copy_from_slice(&[0x12, 0xC6, 1, 0, 4, 0, 0, 0, 1, 4, 0, 0]);
-    let e = decode(&b, None).err();
-    assert!(
-        matches!(e, Some(FfError::UnsupportedFormat { ref what }) if what == "camera raw"),
-        "{e:?}"
+fn camera_raw_opens_embedded_preview() {
+    let preview = save(
+        RgbImage::from_fn(48, 32, |x, y| Rgb([(x * 5) as u8, (y * 7) as u8, 90])),
+        image::ImageFormat::Jpeg,
     );
-    assert!(decode::inspect(&b, "x.dng").is_err());
+    // Minimal DNG-like TIFF: DNGVersion marks it as camera RAW; tags 513/514 point to the JPEG preview.
+    let mut b = Vec::new();
+    b.extend_from_slice(b"II*\0");
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&3u16.to_le_bytes());
+    for (tag, val) in [(513u16, 0u32), (514u16, preview.len() as u32)] {
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&val.to_le_bytes());
+    }
+    // DNGVersion (50706), type BYTE, count 4, inline.
+    b.extend_from_slice(&50706u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&4u32.to_le_bytes());
+    b.extend_from_slice(&[1, 4, 0, 0]);
+    b.extend_from_slice(&0u32.to_le_bytes());
+    let jpeg_off = b.len() as u32;
+    // patch tag 513 value (first entry's value field)
+    b[18..22].copy_from_slice(&jpeg_off.to_le_bytes());
+    b.extend_from_slice(&preview);
+
+    let pic = decode(&b, None).unwrap();
+    assert_eq!(pic.size(), (48, 32));
+    assert!(pic.warnings.iter().any(|w| w.code == "raw-preview-used"));
+    // Real decode: preview pixels are present, not a blank or shrunken image.
+    let px = pic.image().to_rgba8();
+    let p = px.get_pixel(10, 5).0;
+    assert!(
+        p[0].abs_diff(50) <= 8 && p[1].abs_diff(35) <= 8 && p[2].abs_diff(90) <= 8,
+        "{p:?}"
+    );
 }
 
 #[test]

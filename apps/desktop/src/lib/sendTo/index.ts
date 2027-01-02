@@ -5,6 +5,15 @@ import type { Place } from '@/notes/links/place';
 import type { DataTable } from '@/lib/data';
 import type { HandOffSize } from '@/bindings/HandOffSize';
 import type { HandOffTarget } from '@/bindings/HandOffTarget';
+import type { IconName } from '@/lib/icons';
+
+export interface ExtraDestination {
+  id: string;
+  label: string;
+  hint?: string;
+  icon: IconName;
+  run: () => void;
+}
 
 export type Rows = () => string[][] | undefined | Promise<string[][] | undefined>;
 export interface Transfer {

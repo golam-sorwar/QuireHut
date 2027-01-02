@@ -7,8 +7,8 @@ use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
 use ff_imaging::{decode, solve, Picture};
 use ff_pdf::{
-    annot, archive, attachments, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect,
-    object, outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
+    annot, archive, attachments, block, clean, compare, compress, draw, edit, facts, fields, forms, images, impose,
+    inspect, object, outline, pages, protect, redact, reflow, salvage, sign, split, walk, Doc, Pdfium,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -138,9 +138,37 @@ impl Context<'_> {
     }
 }
 
+fn make_film(
+    work: &Work,
+    film: &ff_core::film::Film,
+    format: &str,
+    quality: Option<u8>,
+    max_bytes: Option<u64>,
+    progress: &(dyn Fn(&str, u32, Option<u32>) + Sync),
+) -> Result<Vec<Produced>> {
+    crate::media::film::make(work, film, format, quality, max_bytes, progress)
+}
+
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
     if let [Operation::Media { format, settings }] = work.steps.as_slice() {
         return crate::media::run(work, format, settings, progress);
+    }
+    if let [Operation::MakeFilm {
+        film,
+        format,
+        quality,
+        max_bytes,
+    }] = work.steps.as_slice()
+    {
+        return make_film(work, film, format, *quality, *max_bytes, progress);
+    }
+    let parts = work
+        .steps
+        .iter()
+        .filter(|s| matches!(s, Operation::AdjustPart { .. }))
+        .count();
+    if parts > 10 {
+        return Err(FfError::invalid("at most 10 parts can be edited for one picture"));
     }
     let (made, mut packed) = once(work, progress)?;
     // A password adds bytes after a size limit was met, so the finished file is measured again.
@@ -188,6 +216,7 @@ pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> R
             inputs: work.inputs.clone(),
             steps: steps.clone(),
             out: work.out.clone(),
+            threads: work.threads,
         };
         let (made, now) = once(&tighter, progress).map_err(|e| match e {
             FfError::SizeUnreachable {
@@ -435,6 +464,14 @@ fn step(c: &mut Context, v: Value, op: &Operation) -> Result<Value> {
                 crate::cutout::remove(&mut p, op, None)?;
                 Ok(Value::Image(p, b))
             }
+            Operation::AdjustPart { .. } => {
+                crate::cutout::adjust_part(&mut p, op, None)?;
+                Ok(Value::Image(p, b))
+            }
+            Operation::RemoveObject { .. } => {
+                ff_imaging::remove_object::apply(&mut p, op)?;
+                Ok(Value::Image(p, b))
+            }
             Operation::TidyPage {
                 upright: true,
                 level,
@@ -521,6 +558,17 @@ fn step(c: &mut Context, v: Value, op: &Operation) -> Result<Value> {
                     ));
                 }
                 let s = String::from_utf8_lossy(&b);
+                if matches!(
+                    op,
+                    Operation::Translate {
+                        format: TranslationFormat::LayoutPdf,
+                        ..
+                    }
+                ) {
+                    return Err(FfError::invalid(
+                        "keeping the page layout is available for PDF documents",
+                    ));
+                }
                 let page = translate::plain_blocks(s.trim_start_matches('\u{FEFF}'), kind == "md");
                 translated(c, &[page], &ff_convert_stem(&name), false, op, vec![])?;
                 return Ok(Value::Nothing);
@@ -1478,6 +1526,121 @@ pub fn preview_data(
     Ok(p.preview)
 }
 
+/// Translates a PDF in place, keeping the page layout.
+fn translated_layout_pdf(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
+    let Operation::Translate { from, to, .. } = op else {
+        return Err(FfError::invalid("not a translation"));
+    };
+    let plan = translate::Plan::new(components::root().as_deref(), from, to)?;
+    let progress = c.progress;
+    let mut warnings: Vec<Warning> = vec![];
+    let n = d.page_ids().len();
+    struct Item {
+        page: usize,
+        index: usize,
+        linked: Vec<usize>,
+        old: String,
+    }
+    let mut items: Vec<Item> = vec![];
+    let mut empty: Vec<String> = vec![];
+    for page in 0..n {
+        c.say("reading-text", page, Some(n));
+        let id = d.page(page)?;
+        let geo = d.geo(id)?;
+        let content = walk::walk(d, id)?;
+        let blocks = block::describe(&content, &geo);
+        let mut page_has = false;
+        for b in &blocks {
+            if b.blocked.is_empty() && !b.text.trim().is_empty() && b.text.chars().count() >= 2 {
+                page_has = true;
+                items.push(Item {
+                    page,
+                    index: b.index,
+                    linked: b.linked.clone(),
+                    old: b.text.clone(),
+                });
+            }
+        }
+        if !page_has {
+            empty.push((page + 1).to_string());
+        }
+    }
+    if !empty.is_empty() {
+        warnings.push(Warning::new(
+            "pages-without-text",
+            format!(
+                "page {} has no text; run text recognition first if it is a scan",
+                empty.join(", ")
+            ),
+        ));
+    }
+    if items.is_empty() {
+        return Err(FfError::invalid(
+            "this document has no text layer; run text recognition first",
+        ));
+    }
+    let texts: Vec<String> = items.iter().map(|i| i.old.clone()).collect();
+    let (translated_texts, mut tw) =
+        plan.translate_plain(&texts, &|k, all| progress("translating", k as u32, Some(all as u32)))?;
+    warnings.append(&mut tw);
+
+    let mut by_page: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, it) in items.iter().enumerate() {
+        by_page.entry(it.page).or_default().push(i);
+    }
+    let mut not_fit: Vec<String> = vec![];
+    let mut failed: Vec<String> = vec![];
+    for (page, mut idxs) in by_page {
+        idxs.sort_by(|a, b| items[*b].index.cmp(&items[*a].index));
+        for i in idxs {
+            let it = &items[i];
+            let new_text = &translated_texts[i];
+            if new_text.trim().is_empty() || new_text == &it.old {
+                continue;
+            }
+            let q = reflow::Request {
+                page: it.page,
+                block: it.index,
+                linked: &it.linked,
+                old: &it.old,
+                text: new_text,
+                styles: &[],
+                align: None,
+                leading: None,
+                area: None,
+                substitute: false,
+                push: false,
+                fit: TextFit::Shrink80,
+                next: None,
+            };
+            match reflow::edit_text(d, &q) {
+                Ok(draft) => {
+                    if draft.over > 0 || draft.carried.is_some() {
+                        not_fit.push(format!("{}", page + 1));
+                    }
+                }
+                Err(e) => {
+                    failed.push(format!("page {}: {e}", page + 1));
+                }
+            }
+        }
+    }
+    if !not_fit.is_empty() {
+        not_fit.dedup();
+        warnings.push(Warning::new(
+            "text-did-not-fit",
+            format!("some translated text did not fit on page {}", not_fit.join(", ")),
+        ));
+    }
+    if !failed.is_empty() {
+        failed.truncate(8);
+        warnings.push(Warning::new("translation-not-placed", failed.join("; ")));
+    }
+    let bytes = d.save()?;
+    warnings.append(&mut d.warnings);
+    c.emit_pdf("", &bytes, n, None, warnings)
+}
+
 /// Translates blocks of text and writes the result with everything that needs a look.
 fn translated(
     c: &mut Context,
@@ -1509,6 +1672,13 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
     // A missing component is named before a long document is read.
     if let Operation::Translate { from, to, .. } = op {
         translate::Plan::new(components::root().as_deref(), from, to)?;
+    }
+    if let Operation::Translate {
+        format: TranslationFormat::LayoutPdf,
+        ..
+    } = op
+    {
+        return translated_layout_pdf(c, d, op);
     }
     let title = inspect::info(d)?
         .title
@@ -1931,7 +2101,24 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             width,
             height,
             gap,
-        } => impose::n_up(&mut d, *columns, *rows, *width as f64, *height as f64, *gap as f64)?,
+            background,
+            radius,
+            slots,
+            placements,
+        } => impose::n_up(
+            &mut d,
+            *columns,
+            *rows,
+            *width as f64,
+            *height as f64,
+            &impose::NUpStyle {
+                gap: *gap as f64,
+                background: background.as_deref(),
+                radius: *radius as f64,
+                slots,
+                placements,
+            },
+        )?,
         Booklet {
             width,
             height,
@@ -2307,13 +2494,16 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             let w = std::mem::take(&mut d.warnings);
             let b = d.save()?;
             let marks = redact::marks(&b, marks, repeat, whole_pages)?;
-            let (b, _) = redact::redact(&b, &marks, *dpi, colour, must_not_contain)?;
+            let (b, _, extra_warnings) = redact::redact_with_warnings(&b, &marks, *dpi, colour, must_not_contain)?;
             d = Doc::open(&b, None)?;
             d.warnings = w;
+            for warning in extra_warnings {
+                d.warn(&warning.code, warning.detail);
+            }
             if searchable.is_empty() {
                 d.warn(
                     "text-became-pixels",
-                    "the redacted copy is made of page pictures; run text recognition to search it",
+                    "the redacted pages are saved as pictures; run text recognition to search them",
                 );
             } else {
                 recognise_cleaned(c, &mut d, &b, &marks, searchable)?;
@@ -2440,6 +2630,7 @@ mod tests {
                 tables: TableOptions::default(),
             }],
             out,
+            threads: 2,
         };
         let made = run(&work, &|_, _, _| {}).unwrap();
         assert_eq!(made.len(), 1);

@@ -1,3 +1,4 @@
+import { photoPlaces, position, sheetLayout } from './contactSheet';
 import { featureReady } from './features';
 import { mediaTools, readParts, readTimes } from './media';
 import { careAliases, FRESH_HOME, KEPT_HOME } from './navigate';
@@ -228,7 +229,7 @@ const images = (id: string, order: number, format: ImageFormat, label: string, a
       pattern: '{stem}-{part}.{ext}',
     }),
   });
-const assemble = (files: OpenedFile[], v: Values): Operation => ({
+const assemble = (files: OpenedFile[], v: Values): Extract<Operation, { op: 'assemble' }> => ({
   op: 'assemble',
   items: files.map((_, input) => ({ input, pages: 'all', rotate: 0 })),
   outlinePerSource: b(v, 'outline'),
@@ -1632,6 +1633,7 @@ export const tools: Tool[] = [
         options: [
           ['bilingual', 'Side by side, web page'],
           ['bilingual-docx', 'Side by side, Word document'],
+          ['layout-pdf', 'Keep the page layout (PDF)'],
           ['markdown', 'Markdown'],
           ['text', 'Plain text'],
         ],
@@ -2160,22 +2162,68 @@ export const tools: Tool[] = [
     ordered: true,
     button: 'Create contact sheet',
     fields: [
-      paper(),
+      {
+        key: 'paper',
+        label: 'Shape',
+        type: 'select',
+        value: 'a4',
+        options: [
+          ['a4', 'A4'],
+          ['square', 'Square'],
+          ['4:5', '4 : 5'],
+          ['9:16', '9 : 16'],
+          ['16:9', '16 : 9'],
+          ['letter', 'US Letter'],
+          ['legal', 'US Legal'],
+          ['a3', 'A3'],
+          ['a5', 'A5'],
+        ],
+      },
       turned,
-      { key: 'columns', label: 'Columns', type: 'number', value: 3, min: 1 },
-      { key: 'rows', label: 'Rows', type: 'number', value: 4, min: 1 },
+      {
+        key: 'arrangement',
+        label: 'Arrangement',
+        type: 'select',
+        value: 'grid',
+        options: [
+          ['grid', 'Grid'],
+          ['2-side', '2 side by side'],
+          ['2-stack', '2 stacked'],
+          ['3-row', '3 in a row'],
+          ['3-stack', '3 stacked'],
+          ['4-grid', '4 (2 × 2)'],
+          ['5-grid', '5 (3 × 2)'],
+          ['6-grid', '6 (3 × 2)'],
+          ['7-grid', '7 (4 × 2)'],
+          ['8-grid', '8 (4 × 2)'],
+          ['9-grid', '9 (3 × 3)'],
+        ],
+      },
+      { key: 'columns', label: 'Columns', type: 'number', value: 3, min: 1, when: (v) => s(v, 'arrangement') === 'grid' },
+      { key: 'rows', label: 'Rows', type: 'number', value: 4, min: 1, when: (v) => s(v, 'arrangement') === 'grid' },
       { key: 'gap', label: 'Space between', type: 'length', value: 12, min: 0 },
+      { key: 'radius', label: 'Round corners', type: 'length', value: 0, min: 0 },
+      { key: 'background', label: 'Background', type: 'colour', value: '#ffffff' },
+      { key: 'placements', label: 'Placements', type: 'text', value: '', optional: true, when: () => false },
     ],
     build: (v, f) => {
-      const [width, height] = sheet(v),
-        c = n(v, 'columns'),
-        r = n(v, 'rows'),
-        g = n(v, 'gap'),
-        cell: [number, number] = [Math.max(36, (width - g * (c + 1)) / c), Math.max(36, (height - g * (r + 1)) / r)];
+      const { columns, rows, width, height, gap, slots } = sheetLayout(v);
+      const places = photoPlaces(v, f);
       return {
         steps: [
-          { ...assemble(f, v), imagePage: cell, imageMargin: 0 } as Operation,
-          { op: 'n-up', columns: c, rows: r, width, height, gap: g },
+          { ...assemble(f, v), imagePage: undefined, imageMargin: 0 },
+          {
+            op: 'n-up',
+            columns,
+            rows,
+            width,
+            height,
+            gap,
+            background: s(v, 'background') || '#ffffff',
+            radius: Math.max(0, n(v, 'radius')),
+            slots,
+            placements: f.map((file) => places[file.handle] ?? position(null)),
+          },
         ],
         combine: true,
         pattern: '{stem}-contact-sheet.pdf',

@@ -816,6 +816,7 @@ impl Walker<'_> {
                     match op.operator.as_str() {
                         "re" => {
                             trace.subpaths += 1;
+                            trace.rectangular = axis_aligned(s.ctm);
                             let (a, b) = (s.ctm.apply(n(0), n(1)), s.ctm.apply(n(0) + n(2), n(1) + n(3)));
                             for e in [
                                 [a.0, a.1, b.0, a.1],
@@ -999,7 +1000,8 @@ impl Walker<'_> {
                         });
                     }
                     if t.clips {
-                        s.at.odd_clip |= t.curved || t.subpaths > 1;
+                        // Only a single, axis-aligned rectangle fills its whole bounding box.
+                        s.at.odd_clip |= !t.rectangular || t.count != 1;
                         s.at.clip = Some(overlap(s.at.clip, b));
                     }
                 }
@@ -1065,6 +1067,7 @@ impl Walker<'_> {
                             // Names set outside mean nothing inside.
                             inner.at.look = Rc::default();
                             if let Some(b) = self.doc.rect_of(&st.dict, "BBox") {
+                                inner.at.odd_clip |= !axis_aligned(inner.ctm);
                                 inner.at.clip = Some(overlap(inner.at.clip, inner.ctm.bounds(b)));
                             }
                             let r = self.doc.sub(&st.dict, "Resources").unwrap_or(res).clone();
@@ -1085,6 +1088,10 @@ impl Walker<'_> {
     }
 }
 
+fn axis_aligned(Matrix([a, b, c, d, _, _]): Matrix) -> bool {
+    (b == 0. && c == 0.) || (a == 0. && d == 0.)
+}
+
 fn overlap(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
     a.map_or(b, |a| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])])
 }
@@ -1095,6 +1102,7 @@ struct Trace {
     whole: bool,
     bounds: Option<[f64; 4]>,
     subpaths: usize,
+    rectangular: bool,
     curved: bool,
     clips: bool,
     pen: Option<(f64, f64)>,
@@ -1109,6 +1117,7 @@ impl Default for Trace {
             whole: true,
             bounds: None,
             subpaths: 0,
+            rectangular: false,
             curved: false,
             clips: false,
             pen: None,

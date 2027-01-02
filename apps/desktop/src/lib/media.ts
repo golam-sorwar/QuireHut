@@ -108,6 +108,7 @@ const videoEdits: Field[] = [
   },
   { ...flag('flipHorizontal', 'Flip horizontally'), when: encoding },
   { ...flag('flipVertical', 'Flip vertically'), when: encoding },
+  { ...flag('deshake', 'Steady shaky video'), advanced: false, when: encoding },
   {
     key: 'crop',
     label: 'Shape',
@@ -117,9 +118,10 @@ const videoEdits: Field[] = [
     when: encoding,
     options: [
       ['none', 'Keep the shape'],
-      ['portrait', 'Portrait · 9∶16'],
+      ['landscape', 'Wide · 16∶9'],
+      ['portrait', 'Tall · 9∶16'],
       ['square', 'Square · 1∶1'],
-      ['landscape', 'Landscape · 16∶9'],
+      ['portrait45', 'Portrait · 4∶5'],
     ],
     hint: 'Applied after rotation and before resizing.',
   },
@@ -132,6 +134,22 @@ const videoEdits: Field[] = [
       ['bars', 'Whole picture with black bars'],
     ],
     { advanced: true, when: (v) => encoding(v) && v.crop !== 'none' },
+  ),
+  pick(
+    'cropPosition',
+    'Place of the cut',
+    [
+      ['center', 'Centre'],
+      ['top', 'Top'],
+      ['bottom', 'Bottom'],
+      ['left', 'Left'],
+      ['right', 'Right'],
+    ],
+    {
+      advanced: true,
+      when: (v) => encoding(v) && v.crop !== 'none' && v.fit === 'crop',
+      hint: 'Move the visible part when the sides are cut off.',
+    },
   ),
   pick(
     'hdr',
@@ -287,7 +305,7 @@ const video: Field[] = [
 export function mediaTool(isVideo: boolean): Tool {
   const noun = isVideo ? 'video' : 'audio';
   const formats = isVideo
-    ? ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mpeg', 'ts', 'flv', 'gif']
+    ? ['mp4', 'webm', 'mov', 'gif', 'mkv', 'avi', 'm4v', 'mpeg', 'ts', 'flv']
     : ['mp3', 'wav', 'flac', 'aiff', 'aac', 'm4a', 'ogg', 'opus'];
   const fields: Field[] = [
     { key: 'format', label: 'Save as', type: 'select', value: formats[0]!, options: choices(formats) },
@@ -349,9 +367,9 @@ export function mediaTool(isVideo: boolean): Tool {
     icon: noun,
     name: isVideo ? 'Convert and compress video' : 'Convert and extract audio',
     aliases:
-      formats.join(' ') +
-      (isVideo ? ' rotate flip crop portrait landscape' : ' artist album title metadata') +
-      ' speed trim encode compress batch extract sound film movie',
+      (isVideo
+        ? 'mp4 mov mkv avi webm m4v mpeg ts flv gif rotate flip crop portrait landscape'
+        : formats.join(' ') + ' artist album title metadata') + ' speed trim encode compress batch extract sound film movie',
     summary: isVideo ? 'Change format, trim clips or fit a file size' : 'Trim sound, convert music or save audio from a video',
     view: 'form',
     many: true,
@@ -765,7 +783,8 @@ function pictures(): Tool {
 }
 function subtitles(): Tool {
   const out = (v: Values) => v.do === 'extract';
-  const track = (v: Values) => out(v) || (v.do === 'burn' && v.from === 'track');
+  const track = (v: Values) => !edited(v) && (out(v) || (v.do === 'burn' && v.from === 'track'));
+  const edited = (v: Values) => typeof v.captionText === 'string' && v.captionText.trim().length > 0;
   const fields: Field[] = [
     {
       key: 'do',
@@ -788,7 +807,7 @@ function subtitles(): Tool {
         ['file', 'A file'],
         ['track', 'The video'],
       ],
-      when: (v) => v.do === 'burn',
+      when: (v) => !edited(v) && v.do === 'burn',
     },
     { key: 'track', label: 'Subtitle track', type: 'number', value: 1, min: 1, max: 64, when: track },
     {
@@ -802,6 +821,7 @@ function subtitles(): Tool {
       decimal: true,
       hint: 'A number below zero shows them earlier',
     },
+
     { ...saveAs(videoFormats), when: (v) => !out(v) },
     {
       key: 'words',
@@ -829,11 +849,17 @@ function subtitles(): Tool {
       label: 'Subtitle file',
       hint: 'SRT, VTT, ASS or SSA',
       kinds: ['file'],
-      when: (v) => v.do === 'add' || (v.do === 'burn' && v.from === 'file'),
+      when: (v) => !edited(v) && (v.do === 'add' || (v.do === 'burn' && v.from === 'file')),
     },
     build: (v) => {
       const s: Record<string, unknown> = { captionShift: Number(v.captionShift ?? 0) };
+      if (typeof v.captionText === 'string' && v.captionText.trim()) s.captionText = v.captionText;
       if (track(v)) s.captionTrack = Number(v.track) - 1;
+      if (v.do === 'burn') {
+        s.captionStyle = String(v.captionStyle ?? 'plain');
+        s.captionPlace = String(v.captionPlace ?? 'bottom');
+        s.captionSize = String(v.captionSize ?? 'medium');
+      }
       if (out(v)) return step(v.words, { ...s, task: 'captions' }, '{stem}.{ext}');
       if (v.do !== 'shift') s.captions = v.do;
       return step(v.format, { ...s, preset: v.preset }, '{stem}-subtitles.{ext}');
@@ -935,6 +961,52 @@ const mending = (): Tool =>
     fields: [saveAs(['mp4', 'mkv', 'mov', 'webm', 'mp3', 'm4a', 'flac', 'wav'])],
     build: (v) => step(v.format, { task: 'repair' }, '{stem}-repaired.{ext}'),
   });
+
+export type VideoChoice = {
+  id: string;
+  label: string;
+  hint: string;
+  /** Values to merge into the form, or 'audio' to open the audio tool. */
+  values: Partial<Values> | 'audio';
+};
+
+/** Ready choices for the convert-video page. Each only fills fields that exist. */
+export const videoChoices: VideoChoice[] = [
+  { id: 'cut', label: 'Cut', hint: 'Keep the part you want', values: { preset: 'balanced' } },
+  { id: 'send', label: 'Smaller for sending', hint: 'A smaller file for messages or mail', values: { preset: 'messaging' } },
+  {
+    id: 'phone',
+    label: 'For a phone screen (9:16)',
+    hint: 'Tall shape for phones',
+    values: { crop: 'portrait', preset: 'balanced' },
+  },
+  { id: 'square', label: 'Square', hint: 'Square shape for feeds', values: { crop: 'square', preset: 'balanced' } },
+  { id: 'sound', label: 'Only the sound', hint: 'Save the sound as an audio file', values: 'audio' },
+  { id: 'gif', label: 'GIF', hint: 'Short silent clip that loops', values: { format: 'gif', preset: 'balanced' } },
+];
+
+/** Default values for fields that ready video choices set. */
+export const videoChoiceDefaults = { crop: 'none', preset: 'balanced', format: 'mp4' } as const;
+
+/** Reset choice-controlled fields before applying a choice, keeping user-typed times and options. */
+export function applyVideoChoice(current: Values, choice: VideoChoice): Values {
+  if (choice.values === 'audio') return current;
+  const next: Values = { ...current, ...videoChoiceDefaults };
+  for (const [k, v] of Object.entries(choice.values)) {
+    if (v !== undefined) next[k] = v;
+  }
+  return next;
+}
+
+/** Whether the form still matches the fields controlled by a ready video choice. */
+export function matchesVideoChoice(current: Values, choice: VideoChoice): boolean {
+  if (choice.values === 'audio') return false;
+  const expected: Values = { ...videoChoiceDefaults };
+  for (const [k, v] of Object.entries(choice.values)) {
+    if (v !== undefined) expected[k] = v;
+  }
+  return (Object.keys(videoChoiceDefaults) as (keyof typeof videoChoiceDefaults)[]).every((k) => current[k] === expected[k]);
+}
 
 export const mediaTools: Tool[] = [
   mediaTool(true),

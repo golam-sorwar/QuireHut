@@ -144,6 +144,7 @@ impl Bench {
                 settings,
             }],
             out,
+            threads: 2,
         };
         let made = pipeline::run(&work, &|_, _, _| {});
         for (f, b) in files.iter().zip(before) {
@@ -1468,4 +1469,562 @@ fn apple_presets_reduce_a_moving_picture_in_order() {
         assert!(bytes < previous, "{preset}: {bytes} compared with {previous}");
         previous = bytes;
     }
+}
+
+#[test]
+fn hevc_from_system_decoder_can_be_trimmed_and_converted() {
+    let Some(b) = bench() else { return };
+    let hevc = b.path("phone.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=30:d=2",
+            "-vf",
+            r"select='not(eq(mod(n\,5)\,0))',setpts=N/24/TB",
+            "-an",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+        ])
+        .arg(&hevc)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIP hevc: system ffmpeg cannot encode libx265");
+        return;
+    }
+    // Uneven frame times survive trimming within 1 ms.
+    let source_times = times(&hevc);
+    let uneven = source_times
+        .windows(2)
+        .any(|w| (w[1] - w[0] - 1.0 / 24.0).abs() > 0.002);
+    let trimmed = b.one(&[&hevc], "mp4", json!({"start": 0.2, "duration": 0.8, "codec": "h264"}));
+    let info = show(&trimmed.file);
+    assert_eq!(of_kind(&info, "video")[0]["codec_name"], "h264");
+    let out_times = times(&trimmed.file);
+    assert!(!out_times.is_empty());
+    if uneven {
+        let expected: Vec<f64> = source_times
+            .iter()
+            .copied()
+            .filter(|t| *t >= 0.2 - 0.02 && *t <= 1.0 + 0.02)
+            .map(|t| t - 0.2)
+            .collect();
+        let n = out_times.len().min(expected.len());
+        assert!(n > 0);
+        for (got, want) in out_times.iter().zip(expected.iter()).take(n) {
+            assert!((got - want).abs() <= 0.001, "frame time drift {got} vs {want}");
+        }
+    }
+
+    // Turned/portrait video keeps dimensions after conversion.
+    let turned = b.path("turned.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=180x320:r=30:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=440:d=1",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&turned)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let out = b.one(&[&turned], "mp4", json!({"codec": "h264"}));
+        let info = show(&out.file);
+        let v = &of_kind(&info, "video")[0];
+        assert_eq!(v["width"].as_u64().unwrap(), 180);
+        assert_eq!(v["height"].as_u64().unwrap(), 320);
+    }
+
+    // 10-bit video keeps a readable result.
+    let ten = b.path("tenbit.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x90:r=24:d=1",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-x265-params",
+            "log-level=error",
+            "-an",
+        ])
+        .arg(&ten)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let out = b.one(&[&ten], "mp4", json!({"codec": "h264"}));
+        let info = show(&out.file);
+        assert_eq!(of_kind(&info, "video")[0]["codec_name"], "h264");
+        assert!(seconds(&info) > 0.5);
+    }
+
+    // No sound stays no sound.
+    let silent = b.one(&[&hevc], "mp4", json!({"codec": "h264"}));
+    let info = show(&silent.file);
+    assert!(of_kind(&info, "audio").is_empty());
+}
+
+#[test]
+fn make_film_renders_titles_and_colour() {
+    let Some(b) = bench() else { return };
+    let clip = b.make(
+        "base.mp4",
+        "-f | lavfi | -i | color=c=0x336699:s=320x180:r=25:d=2 | -f | lavfi | -i | anullsrc=r=48000:cl=stereo | -t | 2 | -c:v | libx264 | -pix_fmt | yuv420p | -c:a | aac",
+    );
+    let film = ff_core::film::Film {
+        width: 320,
+        height: 180,
+        fps: 25.0,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 2000,
+            speed: 1.0,
+            volume: 1.0,
+            ..Default::default()
+        }],
+        titles: vec![
+            ff_core::film::Title {
+                text: "Hello world this is a long title with joined scripts مرحبا বাংলা".into(),
+                from: 0,
+                to: 800,
+                kind: ff_core::film::TitleKind::Plain,
+                place: ff_core::film::Place::Bottom,
+                size: 28.0,
+                colour: "#ffffff".into(),
+                background: Some("#000000".into()),
+            },
+            ff_core::film::Title {
+                text: "The end".into(),
+                from: 1400,
+                to: 2000,
+                kind: ff_core::film::TitleKind::Lower,
+                place: ff_core::film::Place::Bottom,
+                size: 24.0,
+                colour: "#ffeeaa".into(),
+                background: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: clip.clone(),
+            name: "base.mp4".into(),
+            ..Default::default()
+        }],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+            max_bytes: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    assert_eq!(made.len(), 1);
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let v = of_kind(&info, "video");
+    assert_eq!(v.len(), 1);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!(dur > 1.5 && dur < 2.5, "duration {dur}");
+
+    // First and last frames should contain title ink (differ from a plain middle frame without title).
+    let first = b.path("first.png");
+    let last = b.path("last.png");
+    let mid = b.path("mid.png");
+    for (t, out) in [("0.1", &first), ("1.8", &last), ("1.0", &mid)] {
+        let status = independent("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                p.file.to_str().unwrap(),
+                "-ss",
+                t,
+                "-frames:v",
+                "1",
+            ])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let first_img = image::open(&first).unwrap().to_rgba8();
+    let last_img = image::open(&last).unwrap().to_rgba8();
+    let mid_img = image::open(&mid).unwrap().to_rgba8();
+    // Title frames should differ from the middle (no-title) frame.
+    let diff = |a: &image::RgbaImage, b: &image::RgbaImage| -> u64 {
+        a.pixels()
+            .zip(b.pixels())
+            .map(|(p, q)| {
+                (p[0] as i32 - q[0] as i32).unsigned_abs() as u64
+                    + (p[1] as i32 - q[1] as i32).unsigned_abs() as u64
+                    + (p[2] as i32 - q[2] as i32).unsigned_abs() as u64
+            })
+            .sum()
+    };
+    assert!(diff(&first_img, &mid_img) > 1000, "first frame should show title");
+    assert!(diff(&last_img, &mid_img) > 1000, "last frame should show title");
+}
+
+#[test]
+fn make_film_mixes_sound_ducks_and_limits() {
+    let Some(b) = bench() else { return };
+    // Voice: audible only in the middle second (speech), quieter than music so ducking is measurable.
+    let voice = b.make(
+        "voice.mp4",
+        "-f | lavfi | -i | color=c=black:s=160x90:r=25:d=3 | -f | lavfi | -i | aevalsrc=if(between(t\\,1\\,2)\\,0.06*sin(2*PI*440*t)\\,0):s=48000:d=3 | -c:v | libx264 | -pix_fmt | yuv420p | -c:a | aac | -t | 3",
+    );
+    // Music longer than the film (5s) - stereo 48k.
+    let music = b.make(
+        "music.m4a",
+        "-f | lavfi | -i | sine=frequency=220:sample_rate=48000:duration=5 | -ac | 2 | -c:a | aac",
+    );
+    // A mono 22050Hz extra sound to prove mixed rates/layouts work.
+    let blip = b.make(
+        "blip.wav",
+        "-f | lavfi | -i | sine=frequency=880:sample_rate=22050:duration=1 | -ac | 1",
+    );
+
+    let film = ff_core::film::Film {
+        width: 160,
+        height: 90,
+        fps: 25.0,
+        loud: true,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 3000,
+            speed: 1.0,
+            volume: 1.0,
+            ..Default::default()
+        }],
+        sounds: vec![
+            ff_core::film::Sound {
+                input: 1,
+                from: 0,
+                to: 0, // longer than film
+                at: 0,
+                volume: 1.0,
+                fade_in: 100,
+                fade_out: 100,
+                duck: true,
+                repeat: false,
+                loud: false,
+            },
+            ff_core::film::Sound {
+                input: 2,
+                from: 0,
+                to: 0,
+                at: 200,
+                volume: 0.2,
+                fade_in: 0,
+                fade_out: 0,
+                duck: false,
+                repeat: false,
+                loud: false,
+            },
+        ],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-sound-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![
+            Input {
+                path: voice.clone(),
+                name: "voice.mp4".into(),
+                ..Default::default()
+            },
+            Input {
+                path: music.clone(),
+                name: "music.m4a".into(),
+                ..Default::default()
+            },
+            Input {
+                path: blip.clone(),
+                name: "blip.wav".into(),
+                ..Default::default()
+            },
+        ],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+            max_bytes: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!((dur - 3.0).abs() < 0.3, "duration {dur}");
+    let audio = of_kind(&info, "audio");
+    assert_eq!(audio.len(), 1, "expected one audio track");
+
+    // Measure levels before / during / after speech.
+    let raw = system(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-i",
+            p.file.to_str().unwrap(),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+    );
+    let samples: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
+    let rms = |start: f64, end: f64| -> f64 {
+        let a = ((start * 48000.0) as usize).min(samples.len());
+        let b = ((end * 48000.0) as usize).min(samples.len());
+        if b <= a {
+            return 0.0;
+        }
+        let sum: f64 = samples[a..b]
+            .iter()
+            .map(|v| {
+                let f = *v as f64;
+                f * f
+            })
+            .sum();
+        (sum / (b - a) as f64).sqrt()
+    };
+    let before = rms(0.15, 0.85);
+    let during = rms(1.15, 1.85);
+    let after = rms(2.15, 2.85);
+    eprintln!("rms before={before:.1} during={during:.1} after={after:.1}");
+    assert!(before > 100.0, "music should be audible before speech: {before}");
+    assert!(after > 100.0, "music should be audible after speech: {after}");
+    // During speech the ducked music should be quieter than before/after.
+    assert!(
+        during < before * 0.85,
+        "ducking should lower level during speech: before={before} during={during} after={after}"
+    );
+    assert!(
+        during < after * 0.85,
+        "ducking should lower level during speech: before={before} during={during} after={after}"
+    );
+}
+
+#[test]
+fn make_film_no_sound_still_renders() {
+    let Some(b) = bench() else { return };
+    let clip = b.make(
+        "silent.mp4",
+        "-f | lavfi | -i | color=c=0x224466:s=160x90:r=25:d=1 | -c:v | libx264 | -pix_fmt | yuv420p | -t | 1",
+    );
+    let film = ff_core::film::Film {
+        width: 160,
+        height: 90,
+        fps: 25.0,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-nosound-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: clip,
+            name: "silent.mp4".into(),
+            ..Default::default()
+        }],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+            max_bytes: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!((dur - 1.0).abs() < 0.3, "duration {dur}");
+    // No crash and there is an audio track (we emit silence) or at least a valid file.
+    assert!(!of_kind(&info, "video").is_empty());
+}
+#[test]
+fn make_film_colour_matches_photo_engine() {
+    use ff_core::{Adjust, Point};
+    let a = Adjust {
+        exposure: 0.7,
+        brightness: 10.0,
+        contrast: 20.0,
+        saturation: -15.0,
+        temperature: 30.0,
+        tint: -10.0,
+        gamma: Some(1.1),
+        fade: 8.0,
+        curve: vec![
+            Point { x: 0.0, y: 0.02 },
+            Point { x: 0.5, y: 0.55 },
+            Point { x: 1.0, y: 0.98 },
+        ],
+        ..Default::default()
+    };
+    let size = 17usize;
+    let cube_text = ff_imaging::adjust::cube(&a, size as u8).expect("cube");
+    // parse cube
+    let mut n = 0usize;
+    let mut data: Vec<[f32; 3]> = Vec::new();
+    for line in cube_text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("LUT_3D_SIZE") {
+            n = v.trim().parse().unwrap();
+        } else if line.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+            let mut p = line.split_whitespace();
+            data.push([
+                p.next().unwrap().parse().unwrap(),
+                p.next().unwrap().parse().unwrap(),
+                p.next().unwrap().parse().unwrap(),
+            ]);
+        }
+    }
+    assert_eq!(n, size);
+    let mut img = image::RgbaImage::new(size as u32, (size * size) as u32);
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let denom = (size - 1) as f32;
+                img.put_pixel(
+                    r as u32,
+                    (b * size + g) as u32,
+                    image::Rgba([
+                        (r as f32 / denom * 255.0).round() as u8,
+                        (g as f32 / denom * 255.0).round() as u8,
+                        (b as f32 / denom * 255.0).round() as u8,
+                        255,
+                    ]),
+                );
+            }
+        }
+    }
+    let mut pic = ff_imaging::Picture {
+        frames: vec![ff_imaging::Frame {
+            image: image::DynamicImage::ImageRgba8(img),
+            delay_ms: 0,
+        }],
+        icc: None,
+        hdr: None,
+        exif: None,
+        ppi: None,
+        source_format: "png".into(),
+        orientation: 1,
+        plays: 0,
+        touched: false,
+        policy: Default::default(),
+        warnings: vec![],
+    };
+    ff_imaging::adjust::adjust(&mut pic, &a).expect("adjust");
+    let out = pic.frames[0].image.to_rgba8();
+    let mut max_err = 0i32;
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let px = out.get_pixel(r as u32, (b * size + g) as u32);
+                let lut = data[b * size * size + g * size + r];
+                max_err = max_err.max((px[0] as i32 - (lut[0] * 255.0).round() as i32).abs());
+                max_err = max_err.max((px[1] as i32 - (lut[1] * 255.0).round() as i32).abs());
+                max_err = max_err.max((px[2] as i32 - (lut[2] * 255.0).round() as i32).abs());
+            }
+        }
+    }
+    assert!(max_err <= 2, "max channel error {max_err}");
+}
+
+#[test]
+fn make_film_rejects_emoji_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("in.png");
+    image::RgbaImage::new(8, 8).save(&img_path).unwrap();
+    let film = ff_core::film::Film {
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            to: 1000,
+            ..Default::default()
+        }],
+        titles: vec![ff_core::film::Title {
+            text: "Hello 😀".into(),
+            from: 0,
+            to: 500,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: img_path,
+            name: "in.png".into(),
+            ..Default::default()
+        }],
+        steps: vec![],
+        out,
+        threads: 2,
+    };
+    let err = ff_worker::media::film::make(&work, &film, "mp4", None, None, &|_, _, _| {}).unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(msg.contains("emoji"), "{msg}");
 }

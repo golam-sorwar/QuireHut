@@ -793,15 +793,21 @@ pub struct Follow {
     areas: Vec<[f64; 4]>,
     by: Matrix,
 }
+/// Result of making room below a paragraph.
+pub struct RoomResult {
+    pub follow: Option<Follow>,
+    /// A table would be split and there is not enough room to move it whole.
+    pub blocked: Option<&'static str>,
+}
 /// Finds what to move down by `grown`, or None when nothing needs to move or there is no room.
-pub fn make_room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64) -> Option<Follow> {
+pub fn make_room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64) -> RoomResult {
     room(c, all, k, geo, grown, false)
 }
 /// Moves a paragraph itself as well, to make room above it.
 pub fn make_room_above(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64) -> Option<Follow> {
-    room(c, all, k, geo, grown, true)
+    room(c, all, k, geo, grown, true).follow
 }
-fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole: bool) -> Option<Follow> {
+fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole: bool) -> RoomResult {
     let b = &all[k];
     let frame = turn(-b.angle);
     let page = frame.bounds(geo.crop);
@@ -812,10 +818,22 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
     let rules: Vec<Item> = with_rules(all, &[Item::Text(k)]);
     let mut list: Vec<(Item, [f64; 4])> = vec![];
     for i in (0..all.len()).map(Item::Text) {
-        list.push((i, frame.bounds(bounds(c, all, i)?)));
+        let Some(bnd) = bounds(c, all, i) else {
+            return RoomResult {
+                follow: None,
+                blocked: None,
+            };
+        };
+        list.push((i, frame.bounds(bnd)));
     }
     for i in (0..c.pictures.len()).map(Item::Picture) {
-        list.push((i, frame.bounds(bounds(c, all, i)?)));
+        let Some(bnd) = bounds(c, all, i) else {
+            return RoomResult {
+                follow: None,
+                blocked: None,
+            };
+        };
+        list.push((i, frame.bounds(bnd)));
     }
     for (i, s) in c.shapes.iter().enumerate() {
         // Limits themselves are not visible; what they hold is.
@@ -865,18 +883,164 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
         }
     }
     if taken.is_empty() {
-        return None;
+        return RoomResult {
+            follow: None,
+            blocked: None,
+        };
     }
+
+    // A table must move as a whole. If only some columns would move, pull the rest
+    // in; if the whole table does not fit, leave it and report why.
+    let same_row = |a: [f64; 4], b: [f64; 4]| {
+        let top = a[3].min(b[3]);
+        let bot = a[1].max(b[1]);
+        let h = (a[3] - a[1]).min(b[3] - b[1]).max(0.1);
+        top - bot > 0.35 * h
+    };
+    let is_text = |i: usize| matches!(list[i].0, Item::Text(_));
+    let mut rows: Vec<Vec<usize>> = vec![];
+    for i in 0..list.len() {
+        if !is_text(i) {
+            continue;
+        }
+        if let Some(r) = rows.iter_mut().find(|r| same_row(list[i].1, list[r[0]].1)) {
+            r.push(i);
+        } else {
+            rows.push(vec![i]);
+        }
+    }
+    for r in &mut rows {
+        r.sort_by(|&a, &b| list[a].1[0].total_cmp(&list[b].1[0]));
+    }
+    let row_box = |r: &[usize]| {
+        r.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |m, &i| {
+            let q = list[i].1;
+            [m[0].min(q[0]), m[1].min(q[1]), m[2].max(q[2]), m[3].max(q[3])]
+        })
+    };
+    let mut split = false;
+    if !whole {
+        let table_rows = detect_table_rows(&list, all, c, frame, &rows, page, e);
+        let mut need: Vec<usize> = vec![];
+        for (ri, r) in rows.iter().enumerate() {
+            if !table_rows[ri] {
+                continue;
+            }
+            let has_taken = r.iter().any(|i| taken.contains(i));
+            let has_stay = r.iter().any(|i| !taken.contains(i));
+            if has_taken && has_stay {
+                need.push(ri);
+            }
+        }
+        if !need.is_empty() {
+            split = true;
+            loop {
+                let n = need.len();
+                for ri in 0..rows.len() {
+                    if need.contains(&ri) || !table_rows[ri] {
+                        continue;
+                    }
+                    let bb = row_box(&rows[ri]);
+                    let connected = need.iter().any(|&t| {
+                        let aa = row_box(&rows[t]);
+                        let y_close = aa[1] - bb[3] < 2.5 * e && bb[1] - aa[3] < 2.5 * e;
+                        let x_overlap = aa[0] < bb[2] && aa[2] > bb[0];
+                        y_close && x_overlap
+                    });
+                    if connected {
+                        need.push(ri);
+                    }
+                }
+                if need.len() == n {
+                    break;
+                }
+            }
+            let mut extra: Vec<usize> = vec![];
+            for &ri in &need {
+                for &i in &rows[ri] {
+                    if !taken.contains(&i) {
+                        extra.push(i);
+                    }
+                }
+                let rb = row_box(&rows[ri]);
+                for (i, item) in list.iter().enumerate() {
+                    if taken.contains(&i) || extra.contains(&i) {
+                        continue;
+                    }
+                    if !matches!(item.0, Item::Shape(_)) {
+                        continue;
+                    }
+                    let q = item.1;
+                    let y_overlap = q[3] > rb[1] - 0.5 && q[1] < rb[3] + 0.5;
+                    let x_overlap = q[0] < rb[2] + 1.0 && q[2] > rb[0] - 1.0;
+                    if y_overlap && x_overlap {
+                        extra.push(i);
+                    }
+                }
+            }
+            if !extra.is_empty() {
+                for i in extra {
+                    taken.push(i);
+                    cur = cur.min(list[i].1[1]);
+                }
+                loop {
+                    let n = taken.len();
+                    for (i, (item, q)) in list.iter().enumerate() {
+                        if taken.contains(&i) || q[3] > edge {
+                            continue;
+                        }
+                        let beside = |w: &[f64; 4]| q[0] < w[2] - 0.1 && q[2] > w[0] + 0.1 && q[3] <= w[3] + 0.5;
+                        let marks = q[2] - q[0] < 3.0 * e
+                            && taken.iter().any(|t| {
+                                let w = list[*t].1;
+                                matches!(list[*t].0, Item::Text(_))
+                                    && q[3] < w[3] + 0.3 * e
+                                    && q[1] > w[3] - 1.5 * e
+                                    && w[0] - q[2] < 3.0 * e
+                                    && w[0] > q[0]
+                            });
+                        if !(wide.iter().any(beside) || marks) {
+                            continue;
+                        }
+                        if !marks && cur - q[3] >= grown + b.leading.max(e) {
+                            continue;
+                        }
+                        taken.push(i);
+                        cur = cur.min(q[1]);
+                        if !matches!(item, Item::Text(_)) || marks {
+                            wide.push(*q);
+                        } else if q[2] - q[0] > 3.0 * e {
+                            wide.push([q[0], q[1], q[2], q[3]]);
+                        }
+                    }
+                    if taken.len() == n {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     let low = taken.iter().map(|i| list[*i].1[1]).fold(f64::MAX, f64::min);
     let margin = (list.iter().map(|x| x.1[1]).fold(f64::MAX, f64::min) - page[1]).clamp(0.0, 18.0);
     if low - grown < page[1] + margin - 0.01 {
-        return None;
+        let blocked = if split {
+            Some("there is not enough room below to move the whole table")
+        } else {
+            None
+        };
+        return RoomResult { follow: None, blocked };
     }
     // Something that starts above and ends below, such as a border, must still contain what moves.
     for (i, (_, q)) in list.iter().enumerate() {
         let around = q[3] > edge && q[1] < me[1] && q[0] < me[2] && q[2] > me[0];
         if !taken.contains(&i) && around && q[1] > low - grown && q[1] <= low + 0.1 {
-            return None;
+            let blocked = if split {
+                Some("moving the whole table would break a surrounding shape")
+            } else {
+                None
+            };
+            return RoomResult { follow: None, blocked };
         }
     }
     // A paragraph can't be moved out of the frame it stands in.
@@ -890,7 +1054,10 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
             .enumerate()
             .any(|(i, x)| !taken.contains(&i) && frames(&x.1))
     {
-        return None;
+        return RoomResult {
+            follow: None,
+            blocked: None,
+        };
     }
     // Nor may it run into something that stays.
     for t in &taken {
@@ -898,7 +1065,12 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
         for (i, (item, o)) in list.iter().enumerate() {
             let stays = !taken.contains(&i) && o[3] <= q[1] + 0.1 && o[0] < q[2] && o[2] > q[0];
             if stays && o[3] > q[1] - grown && matches!(item, Item::Text(_) | Item::Picture(_)) {
-                return None;
+                let blocked = if split {
+                    Some("there is not enough room below to move the whole table")
+                } else {
+                    None
+                };
+                return RoomResult { follow: None, blocked };
             }
         }
     }
@@ -913,14 +1085,24 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
     };
     for i in taken {
         let item = list[i].0;
-        let old = bounds(c, all, item)?;
+        let Some(old) = bounds(c, all, item) else {
+            return RoomResult {
+                follow: None,
+                blocked: None,
+            };
+        };
         let clip = match item {
             Item::Text(k) => c.shows[all[k].rows[0].items[0].show].at.clip,
             Item::Picture(k) => c.pictures[k].at.clip,
             Item::Shape(k) => c.shapes[k].at.clip,
         };
         if !within(by.bounds(old), clip) && within(old, clip) {
-            return None;
+            let blocked = if split {
+                Some("the whole table would move outside its frame")
+            } else {
+                None
+            };
+            return RoomResult { follow: None, blocked };
         }
         f.areas.push(old);
         match item {
@@ -929,7 +1111,259 @@ fn room(c: &Contents, all: &[Block], k: usize, geo: &PageGeo, grown: f64, whole:
             Item::Shape(k) => f.shapes.push(k),
         }
     }
-    Some(f)
+    RoomResult {
+        follow: Some(f),
+        blocked: None,
+    }
+}
+/// Marks which text rows belong to a real table.
+///
+/// Two texts at the same height can also be side-by-side columns, so a connected
+/// group of multi-text rows counts as a table only when lines or boxes are drawn
+/// around or between cells in two rows or more, or when three or more single-line
+/// rows have left edges aligned within 2 pt and are not part of longer paragraphs.
+fn detect_table_rows(
+    list: &[(Item, [f64; 4])],
+    all: &[Block],
+    c: &Contents,
+    frame: Matrix,
+    rows: &[Vec<usize>],
+    page: [f64; 4],
+    base_size: f64,
+) -> Vec<bool> {
+    let mut is_table = vec![false; rows.len()];
+    let candidates: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(ri, r)| (r.len() >= 2).then_some(ri))
+        .collect();
+    if candidates.len() < 2 {
+        return is_table;
+    }
+
+    let mut h_lines: Vec<[f64; 3]> = vec![];
+    let mut v_lines: Vec<[f64; 3]> = vec![];
+    let pw = page[2] - page[0];
+    let ph = page[3] - page[1];
+    for &edge in &c.edges {
+        let (ax, ay) = frame.apply(edge[0], edge[1]);
+        let (bx, by) = frame.apply(edge[2], edge[3]);
+        let dx = (bx - ax).abs();
+        let dy = (by - ay).abs();
+        if dy < 0.5 && dx > 4.0 && dx < 0.98 * pw {
+            h_lines.push([ax.min(bx), ax.max(bx), (ay + by) / 2.0]);
+        } else if dx < 0.5 && dy > 4.0 && dy < 0.98 * ph {
+            v_lines.push([ay.min(by), ay.max(by), (ax + bx) / 2.0]);
+        }
+    }
+
+    let row_box = |r: &[usize]| {
+        r.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |m, &i| {
+            let q = list[i].1;
+            [m[0].min(q[0]), m[1].min(q[1]), m[2].max(q[2]), m[3].max(q[3])]
+        })
+    };
+    let row_size = |r: &[usize]| {
+        r.iter()
+            .filter_map(|&i| match list[i].0 {
+                Item::Text(idx) => Some(all[idx].size()),
+                _ => None,
+            })
+            .fold(base_size.max(1.0), f64::max)
+    };
+    let push_unique_y = |ys: &mut Vec<f64>, y: f64| {
+        if !ys.iter().any(|&p| (p - y).abs() < 2.0) {
+            ys.push(y);
+        }
+    };
+
+    let mut seen = vec![false; rows.len()];
+    for &start in &candidates {
+        if seen[start] {
+            continue;
+        }
+        let mut group = vec![start];
+        seen[start] = true;
+        let mut cursor = 0;
+        while cursor < group.len() {
+            let t = group[cursor];
+            cursor += 1;
+            let aa = row_box(&rows[t]);
+            for &ri in &candidates {
+                if seen[ri] {
+                    continue;
+                }
+                let bb = row_box(&rows[ri]);
+                let y_close = aa[1] - bb[3] < 2.5 * base_size && bb[1] - aa[3] < 2.5 * base_size;
+                let x_overlap = aa[0] < bb[2] && aa[2] > bb[0];
+                if y_close && x_overlap {
+                    seen[ri] = true;
+                    group.push(ri);
+                }
+            }
+        }
+        if group.len() < 2 {
+            continue;
+        }
+
+        let mut lined_rows = 0usize;
+        let mut v_rows = 0usize;
+        let mut h_ys: Vec<f64> = vec![];
+        for &ri in &group {
+            let r = &rows[ri];
+            let rb = row_box(r);
+            let pad = 1.5 * row_size(r);
+            let mut row_h = false;
+
+            for &[hx0, hx1, hy] in &h_lines {
+                let above = hy >= rb[3] - 2.0 && hy <= rb[3] + pad;
+                let below = hy <= rb[1] + 2.0 && hy >= rb[1] - pad;
+                if !(above || below) {
+                    continue;
+                }
+                let spanned = r.iter().filter(|&&i| hx0 < list[i].1[2] && hx1 > list[i].1[0]).count();
+                if spanned >= 2 {
+                    row_h = true;
+                    push_unique_y(&mut h_ys, hy);
+                }
+            }
+
+            let rh = (rb[3] - rb[1]).max(1.0);
+            let row_v = v_lines.iter().any(|&[vy0, vy1, vx]| {
+                if vy1.min(rb[3]) - vy0.max(rb[1]) < 0.6 * rh {
+                    return false;
+                }
+                r.windows(2).any(|w| {
+                    list[w[0]].1[2] <= list[w[1]].1[0] + 2.0
+                        && vx >= list[w[0]].1[2] - 2.0
+                        && vx <= list[w[1]].1[0] + 2.0
+                })
+            });
+            if row_v {
+                v_rows += 1;
+            }
+
+            let mut boxed_cells = 0usize;
+            for &i in r {
+                let tq = list[i].1;
+                let mut top_y = None;
+                let mut bot_y = None;
+                for &[hx0, hx1, hy] in &h_lines {
+                    if hx0 > tq[0] + 2.0 || hx1 < tq[2] - 2.0 {
+                        continue;
+                    }
+                    if hy >= tq[3] - 2.0 && hy <= tq[3] + pad {
+                        top_y = Some(hy);
+                    } else if hy <= tq[1] + 2.0 && hy >= tq[1] - pad {
+                        bot_y = Some(hy);
+                    }
+                }
+                if let (Some(ty), Some(by)) = (top_y, bot_y) {
+                    boxed_cells += 1;
+                    push_unique_y(&mut h_ys, ty);
+                    push_unique_y(&mut h_ys, by);
+                }
+            }
+            if row_h || boxed_cells >= 2 {
+                lined_rows += 1;
+            }
+        }
+        if lined_rows >= 2 && (h_ys.len() >= 2 || v_rows >= 2) {
+            for &ri in &group {
+                is_table[ri] = true;
+            }
+            continue;
+        }
+
+        for ri in borderless_table_rows(list, all, rows, &group) {
+            is_table[ri] = true;
+        }
+    }
+    is_table
+}
+fn borderless_table_rows(list: &[(Item, [f64; 4])], all: &[Block], rows: &[Vec<usize>], group: &[usize]) -> Vec<usize> {
+    if group.len() < 3 {
+        return vec![];
+    }
+    let single_rows: Vec<usize> = group
+        .iter()
+        .copied()
+        .filter(|&ri| {
+            let r = &rows[ri];
+            r.iter().enumerate().all(|(col, &i)| {
+                let Item::Text(idx) = list[i].0 else {
+                    return false;
+                };
+                if all[idx].rows.len() != 1 || !all[idx].boxes.is_empty() {
+                    return false;
+                }
+                let next_col_left = r.get(col + 1).map(|&ni| list[ni].1[0]);
+                !adjacent_to_longer(list, all, i, next_col_left)
+            })
+        })
+        .collect();
+    if single_rows.len() < 3 {
+        return vec![];
+    }
+    let mut columns: Vec<(f64, f64, usize, usize)> = vec![];
+    for &ri in &single_rows {
+        for &i in &rows[ri] {
+            let x = list[i].1[0];
+            if let Some(col) = columns.iter_mut().find(|c| x.max(c.1) - x.min(c.0) <= 2.0) {
+                if col.3 == ri {
+                    return vec![];
+                }
+                col.0 = col.0.min(x);
+                col.1 = col.1.max(x);
+                col.2 += 1;
+                col.3 = ri;
+            } else {
+                columns.push((x, x, 1, ri));
+            }
+        }
+    }
+    let full_cols = columns.iter().filter(|c| c.2 >= single_rows.len()).count();
+    if full_cols < 2 {
+        return vec![];
+    }
+    let all_fit = single_rows.iter().all(|&ri| {
+        rows[ri].iter().all(|&i| {
+            let x = list[i].1[0];
+            columns.iter().any(|c| c.2 >= 2 && x >= c.0 && x <= c.1)
+        })
+    });
+    if !all_fit {
+        return vec![];
+    }
+    single_rows
+}
+fn adjacent_to_longer(list: &[(Item, [f64; 4])], all: &[Block], i: usize, next_col_left: Option<f64>) -> bool {
+    let Item::Text(idx) = list[i].0 else {
+        return false;
+    };
+    let tq = list[i].1;
+    let ts = all[idx].size();
+    list.iter().enumerate().any(|(j, (item, pq))| {
+        if j == i {
+            return false;
+        }
+        let Item::Text(p_idx) = *item else {
+            return false;
+        };
+        if all[p_idx].rows.len() < 2 {
+            return false;
+        }
+        let same_left = (pq[0] - tq[0]).abs() <= 2.0;
+        let same_col_width = next_col_left.is_none_or(|nl| pq[2] < nl - 1.0);
+        let gap = if pq[1] >= tq[3] {
+            pq[1] - tq[3]
+        } else if tq[1] >= pq[3] {
+            tq[1] - pq[3]
+        } else {
+            return false;
+        };
+        same_left && same_col_width && gap <= 0.8 * ts
+    })
 }
 impl Follow {
     fn shows<'a>(&'a self, all: &'a [Block]) -> impl Iterator<Item = usize> + 'a {

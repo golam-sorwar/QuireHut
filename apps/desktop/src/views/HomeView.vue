@@ -192,7 +192,7 @@ onMounted(refreshHistory);
       </div>
       <div class="say">
         <h1>{{ over ? 'Drop to open' : 'What would you like to work on?' }}</h1>
-        <p>Drop PDFs, pictures or documents anywhere here. Your files stay on this computer.</p>
+        <p>Drop PDFs, photos, videos or documents anywhere here. Your files stay on this computer.</p>
         <div class="entry">
           <div class="search" role="search">
             <AppIcon name="search" :size="20" />

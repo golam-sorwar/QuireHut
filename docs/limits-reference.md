@@ -336,7 +336,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | Shapes looked at for tables: 1,500 | safety measure | `crates/pdf/src/block.rs` `const MOST_SHAPES: usize = 1500` | Maps have more, and no tables. Their text stays editable |
 | Letters in one paragraph: 100,000 | safety measure | `crates/pdf/src/reflow.rs` `text.chars().count() > 100_000` | Setting a paragraph takes longer than it is long |
 | One drawn page: 1,536 MB | safety measure | `crates/pdf/src/render.rs` `const PIXELS_MIB: u64 = 1536` | A4 at more than 2,000 DPI. Choose a lower resolution |
-| Redaction: 72 to 600 DPI | safety measure | `crates/pdf/src/redact.rs` `(72.0..=600.0).contains(&dpi)` | Every page becomes a picture and is read again |
+| Redaction: 72 to 600 DPI | safety measure | `crates/pdf/src/redact.rs` `(72.0..=600.0).contains(&dpi)` | Normally, only marked pages become pictures at the chosen resolution. Check the other pages before sharing. They usually keep their text |
 | Password: 127 bytes | format limit | `crates/pdf/src/protect.rs` `user.len() > 127` | AES-256 in PDF 2.0 |
 | Letters in a form field | format limit | `crates/pdf/src/forms.rs` `holds at most {n} characters` | Set by the author of the form |
 | Text size: 1 to 1,000 points | safety measure | `crates/pdf/src/draw.rs` `(1.0..=1000.0).contains(&size)` | Larger letters leave the page |

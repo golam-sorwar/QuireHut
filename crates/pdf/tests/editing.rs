@@ -118,6 +118,67 @@ fn thing(kind: ObjectKind, index: usize, area: Area) -> ObjectRef {
 }
 
 #[test]
+fn a_table_below_a_grown_paragraph_moves_as_a_whole() {
+    let row = |d: &Doc, names: &[&str]| {
+        let mut ys: Vec<f32> = names.iter().map(|n| block(d, n).area.y).collect();
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (ys[0], ys[ys.len() - 1])
+    };
+
+    // A table wider than the paragraph: moving only the columns under the narrow
+    // block would split the table.
+    let mut d = made("browser");
+    let b = block(&d, "Third point");
+    let long = "Third point, and this keeps going so the paragraph becomes tall enough to reach the table below it and push it down.";
+    write(&mut d, &b, long, &PLAIN).unwrap();
+    let (a, z) = row(&d, &["Site", "Plants", "Notes"]);
+    assert!((z - a).abs() < 2.0, "header row split: {a}..{z}");
+    let (a, z) = row(&d, &["North ridge", "214", "Fern cover is growing well"]);
+    assert!((z - a).abs() < 2.0, "first row split: {a}..{z}");
+    let (a, z) = row(&d, &["River path", "98", "Needs repair"]);
+    assert!((z - a).abs() < 2.0, "second row split: {a}..{z}");
+
+    // A table beside the paragraph: content not below the edit stays where it is.
+    let mut d = made("browser");
+    let before = row(&d, &["Site", "Plants", "Notes"]);
+    let b = block(&d, "Room 12");
+    write(
+        &mut d,
+        &b,
+        "Room 12 at the front desk, with a little more text.",
+        &PLAIN,
+    )
+    .unwrap();
+    let after = row(&d, &["Site", "Plants", "Notes"]);
+    assert!((after.0 - before.0).abs() < 2.0, "table moved: {before:?} {after:?}");
+
+    // No table: a normal push still works.
+    let mut d = made("writer");
+    let b = block(&d, "The efficient officer");
+    let more = format!("{} {}", b.text, "One more line to make this paragraph taller.");
+    write(&mut d, &b, &more, &PLAIN).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+
+    // No room for the whole table: nothing moves and the reason is reported.
+    let mut d = made("browser");
+    let b = block(&d, "Third point");
+    let huge = "Third point ".to_string() + &"and it keeps going ".repeat(220);
+    let r = write(&mut d, &b, &huge, &PLAIN);
+    let base = row(&made("browser"), &["Site", "Plants", "Notes"]);
+    let now = row(&d, &["Site", "Plants", "Notes"]);
+    assert!((now.1 - now.0).abs() < 2.0, "header row split: {now:?}");
+    if r.is_ok() {
+        assert!(
+            d.warnings.iter().any(|w| w.code == "table-split") || (now.0 - base.0).abs() < 2.0,
+            "table moved without warning: {:?} {base:?} {now:?}",
+            d.warnings
+        );
+    } else {
+        assert!((now.0 - base.0).abs() < 2.0, "table moved on error: {base:?} {now:?}");
+    }
+}
+
+#[test]
 fn paragraphs_are_recognised() {
     for (n, lines) in [("writer", 4), ("browser", 4), ("typeset", 8), ("report", 4)] {
         let b = block(&made(n), "The efficient officer");

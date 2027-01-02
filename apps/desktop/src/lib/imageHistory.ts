@@ -36,6 +36,7 @@ export function describeChange(prev: Studio, next: Studio): string {
   if (!same(prev.cutout, next.cutout)) return 'Cut out';
   if (!same(prev.crop, next.crop)) return 'Crop';
   if (!same(prev.adjust, next.adjust)) return 'Adjustments';
+  if (!same(prev.parts, next.parts)) return 'Parts';
   if (
     !same(prev.hide, next.hide) ||
     !same(prev.shapes, next.shapes) ||

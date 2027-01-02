@@ -524,6 +524,7 @@ pub fn report(left: Doc, right: Doc, all: &[PageDifference]) -> Result<Doc> {
                 form: f.0,
                 m: Matrix::scale(k, k).then(Matrix::translate(px, py)),
                 clip: None,
+                radius: 0.0,
             });
             let _ = writeln!(c.ops, "0.7 G 0.4 w {px:.2} {py:.2} {:.2} {:.2} re S", f.1 * k, f.2 * k);
             let marks: Vec<Area> = d

@@ -83,7 +83,15 @@ fn input(dir: &Path, name: &str, b: &[u8]) -> Input {
 fn job(dir: &Path, inputs: Vec<Input>, steps: serde_json::Value) -> Result<Vec<Produced>> {
     let out = tempfile::tempdir_in(dir).unwrap().keep();
     let steps = serde_json::from_value(steps).unwrap();
-    pipeline::run(&Work { inputs, steps, out }, &|_, _, _| {})
+    pipeline::run(
+        &Work {
+            inputs,
+            steps,
+            out,
+            threads: 0,
+        },
+        &|_, _, _| {},
+    )
 }
 fn qpdf(p: &Produced, more: &[&str]) -> Vec<u8> {
     let o = Command::new("qpdf").args(more).arg(&p.file).output().expect("qpdf");

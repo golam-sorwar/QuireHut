@@ -990,11 +990,25 @@ pub fn hide_forms(doc: &mut Doc) -> Result<()> {
 
 /// Paints annotations or form values into the page and removes the interactive objects.
 pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
+    flatten_pages(doc, &doc.page_ids(), annotations, forms)?;
+    Ok(())
+}
+
+/// Flattens annotations and/or form fields on the given pages. Returns the pages where something
+/// was painted and the pages where a visible comment or widget could not be painted.
+pub(crate) fn flatten_pages(
+    doc: &mut Doc,
+    pages: &[ObjectId],
+    annotations: bool,
+    forms: bool,
+) -> Result<(std::collections::HashSet<ObjectId>, std::collections::HashSet<ObjectId>)> {
     if forms {
         crate::forms::refresh(doc)?;
     }
     let mut files = vec![];
-    for page in doc.page_ids() {
+    let mut painted = std::collections::HashSet::new();
+    let mut missed = std::collections::HashSet::new();
+    for &page in pages {
         let all = ids(doc, page);
         if all.is_empty() {
             continue;
@@ -1024,6 +1038,7 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
                 _ => None,
             });
             let Some((ap, r)) = ap.zip(doc.rect_of(d, "Rect")) else {
+                missed.insert(page);
                 if !widget {
                     // Nothing here can paint it, so it stays as it was instead of disappearing.
                     keep.push(o.clone());
@@ -1034,8 +1049,31 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
                 }
                 continue;
             };
+            // Popup text in /Contents is not drawn by most annotation appearances; FreeText only
+            // counts as drawn when its appearance stream actually draws text or an XObject.
+            let has_contents = doc
+                .key(d, "Contents")
+                .and_then(|o| match o {
+                    Object::String(b, _) => Some(!b.is_empty()),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            let ap_drawn = doc.d.get_object(ap).is_ok_and(|o| match o {
+                Object::Stream(s) => doc.stream_data(s).is_ok_and(|data| {
+                    lopdf::content::Content::decode(&data).is_ok_and(|c| {
+                        c.operations
+                            .iter()
+                            .any(|op| matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "Do"))
+                    })
+                }),
+                _ => false,
+            });
+            if has_contents && (k != "FreeText" || !ap_drawn) {
+                missed.insert(page);
+            }
             files.extend(crate::attachments::pinned(d));
             let Ok(Object::Stream(s)) = doc.d.get_object(ap) else {
+                missed.insert(page);
                 continue;
             };
             let m = doc
@@ -1068,6 +1106,7 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
         }
         if !c.is_empty() {
             doc.draw(page, &c, false)?;
+            painted.insert(page);
         }
         let d = doc.dict_mut(page)?;
         if keep.is_empty() {
@@ -1081,5 +1120,6 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
         doc.dict_mut(r)?.remove(b"AcroForm");
     }
     // A painted pin can't be opened any more.
-    crate::attachments::keep(doc, files)
+    crate::attachments::keep(doc, files)?;
+    Ok((painted, missed))
 }

@@ -1323,8 +1323,8 @@ onUnmounted(() => {
       >
       <div class="note warn">
         <AppIcon name="shield" :size="18" /><span
-          >Every page is rebuilt as a picture, so nothing hidden can survive. Text, links, forms and comments are removed. Check
-          all pages before sharing.</span
+          >Marked pages become pictures. Other pages usually keep their text. Check them for private information before
+          sharing.</span
         >
       </div>
       <button type="button" class="btn primary" :disabled="ed.busy.value || !ed.marks.value.length" @click="redact">

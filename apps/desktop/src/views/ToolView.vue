@@ -8,6 +8,8 @@ import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
+import SubtitleEditor from '@/components/SubtitleEditor.vue';
+import { type CaptionCue, normalizeCues, overlaps, toSrt } from '@/lib/subtitles';
 import FileList from '@/components/FileList.vue';
 import MergePages from '@/components/MergePages.vue';
 import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
@@ -16,6 +18,7 @@ import SavedSettings from '@/components/SavedSettings.vue';
 import SizeReport from '@/components/SizeReport.vue';
 import TrackPlan from '@/components/TrackPlan.vue';
 import SplitPreview from '@/components/SplitPreview.vue';
+import ContactSheetPreview from '@/components/ContactSheetPreview.vue';
 import ResultPanel from '@/components/ResultPanel.vue';
 import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
@@ -56,6 +59,7 @@ import {
   pageSelectionSummary,
   type MergePageSlot,
 } from '@/lib/mergePages';
+import { applyVideoChoice, matchesVideoChoice, videoChoices } from '@/lib/media';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { toolById, problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{
@@ -112,6 +116,30 @@ const files = ref<OpenedFile[]>([...props.files]),
   extra = ref<OpenedFile | null>(null),
   beside = ref<OpenedFile[]>([]),
   advanced = ref(false);
+const isVideoTool = computed(() => props.tool.id === 'convert-video');
+const settingsOpen = ref(props.tool.id !== 'convert-video' || Object.keys(props.values).length > 0);
+const chosen = ref('');
+function pickChoice(choice: (typeof videoChoices)[number]) {
+  if (choice.values === 'audio') {
+    void openTool('convert-audio', usable.value);
+    return;
+  }
+  values.value = applyVideoChoice(values.value, choice);
+  chosen.value = choice.id;
+  if (choice.id === 'cut') {
+    void nextTick(() => {
+      root.value?.querySelector<HTMLInputElement>('input[type="range"][aria-label="Start"]')?.focus();
+    });
+  }
+}
+watch(
+  () => [values.value.crop, values.value.preset, values.value.format],
+  () => {
+    if (!chosen.value) return;
+    const active = videoChoices.find((c) => c.id === chosen.value);
+    if (!active || !matchesVideoChoice(values.value, active)) chosen.value = '';
+  },
+);
 const usable = computed(() => files.value.filter((f) => f.handle && !f.error));
 watch(
   () => usable.value[0]?.handle,
@@ -198,6 +226,44 @@ const current = computed(() => usable.value[index.value]);
 const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.value)?.items[index.value]?.outputs[0] : undefined));
 /** Pictures and subtitles taken from a video are looked at like pages, not played. */
 const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name ?? ''));
+const captionStyle = computed(() => {
+  const style = values.value.captionStyle;
+  return style === 'box' || style === 'soft' || style === 'outline' ? style : 'plain';
+});
+const captionSize = computed(() => {
+  const size = values.value.captionSize;
+  return size === 'small' || size === 'large' ? size : 'medium';
+});
+const captionCues = ref<CaptionCue[]>([]);
+const captionsDirty = ref(false);
+const captionProblem = computed(() => {
+  if (props.tool.id !== 'video-subtitles' || !captionCues.value.length) return '';
+  if (values.value.do === 'shift') return 'Save and clear the edited lines before moving a track in the video.';
+  if (captionCues.value.some((c) => c.text.split(/\r?\n/).some((line) => !line.trim())))
+    return 'Fill in or remove empty subtitle lines.';
+  return overlaps(captionCues.value) ? 'Move or shorten overlapping subtitles.' : '';
+});
+const captionDuration = computed(() => {
+  const info = current.value?.info;
+  return info?.type === 'media' ? info.details.duration : 0;
+});
+watch(
+  captionCues,
+  (cues) => {
+    if (props.tool.id !== 'video-subtitles') return;
+    captionsDirty.value = cues.length > 0;
+    values.value = { ...values.value, captionText: cues.length ? toSrt(normalizeCues(cues)) : '' };
+  },
+  { deep: true },
+);
+watch(
+  () => props.tool.id,
+  (id) => {
+    if (id !== 'video-subtitles') {
+      captionCues.value = [];
+    }
+  },
+);
 watch(files, () => {
   index.value = 0;
   const tab = tabs.find((t) => t.id === props.id);
@@ -251,20 +317,22 @@ const second = computed(() => {
   const x = tool.value.extra;
   return x && (!x.when || x.when(values.value)) ? x : undefined;
 });
-const need = computed(() =>
-  tool.value.blank
-    ? ''
-    : usable.value.length < (tool.value.min ?? 1)
-      ? tool.value.min
-        ? `Add at least ${tool.value.min} files`
-        : 'Add a file to begin'
-      : second.value && !extra.value
-        ? `Choose the ${second.value.label.toLowerCase()}`
-        : merging.value && mergePageCount.value === 0
-          ? 'Keep at least one page to merge'
-          : rebuilding.value && !seen.value
-            ? 'Looking at what would be lost…'
-            : '',
+const need = computed(
+  () =>
+    captionProblem.value ||
+    (tool.value.blank
+      ? ''
+      : usable.value.length < (tool.value.min ?? 1)
+        ? tool.value.min
+          ? `Add at least ${tool.value.min} files`
+          : 'Add a file to begin'
+        : second.value && !extra.value
+          ? `Choose the ${second.value.label.toLowerCase()}`
+          : merging.value && mergePageCount.value === 0
+            ? 'Keep at least one page to merge'
+            : rebuilding.value && !seen.value
+              ? 'Looking at what would be lost…'
+              : ''),
 );
 /** Requests typed in words show what they were taken to mean. */
 const steps = computed(() =>
@@ -469,6 +537,9 @@ function again() {
   stale.value = false;
   left.value = false;
 }
+function setPlacements(p: Record<string, { zoom: number; x: number; y: number }>) {
+  values.value = { ...values.value, placements: JSON.stringify(p) };
+}
 /** A closer look at finished files, once somebody asks for it. */
 const left = ref(false);
 const results = ref<{ handle: string; name: string }[]>([]);
@@ -507,7 +578,7 @@ if (props.dock) {
     { deep: 2 },
   );
 } else {
-  unsaved.set(props.id, () => drafts.value);
+  unsaved.set(props.id, () => drafts.value || captionsDirty.value);
   running.set(props.id, busy);
 }
 watch([files, mergeSelections], () => {
@@ -525,11 +596,19 @@ onUnmounted(() => {
     <div
       class="work"
       :class="{
-        'scroll with-media': (media && current) || weighing || expandedMergeFiles.length > 0,
+        'scroll with-media':
+          (media && current) || weighing || expandedMergeFiles.length > 0 || (tool.id === 'contact-sheet' && usable.length > 0),
         tall: weighing,
       }"
     >
-      <header>
+      <header v-if="media && current" class="with-send">
+        <div>
+          <h1>{{ tool.name }}</h1>
+          <p class="muted">{{ tool.summary }}</p>
+        </div>
+        <SendTo :key="'send-' + current.handle" :file="current" />
+      </header>
+      <header v-else>
         <h1>{{ splitChoice ? 'Split PDF' : tool.name }}</h1>
         <p class="muted">{{ tool.summary }}</p>
       </header>
@@ -548,7 +627,7 @@ onUnmounted(() => {
         </button>
       </div>
       <FileList
-        v-if="!tool.blank && !(dock && job)"
+        v-if="!tool.blank && !(dock && job) && !(media && current && usable.length === 1)"
         v-model="files"
         @picked="afterPick"
         :kinds="tool.kinds"
@@ -607,6 +686,12 @@ onUnmounted(() => {
         :rule="splitting"
         :single="usable.length === 1"
       />
+      <ContactSheetPreview
+        v-if="tool.id === 'contact-sheet' && !job && usable.length"
+        :files="usable"
+        :values="values"
+        @update:placements="setPlacements"
+      />
       <SizeReport
         v-if="weighing && !outputs.length && !issue"
         v-model:ready="seen"
@@ -624,19 +709,43 @@ onUnmounted(() => {
             <option v-for="(item, i) in usable" :key="item.handle" :value="i">{{ item.name }}</option>
           </select>
         </label>
-        <SendTo :key="'send-' + current.handle" :file="current" />
-        <ClipPreview
-          v-model="values"
-          :key="current.handle"
-          :file="current"
-          :output="taken ? undefined : clipResult"
-          :saving="saving"
-          :video="tool.group === 'Video Tools'"
-          :locked="!!job || starting"
-          :batch="usable.length > 1"
-          :range="has('start')"
-          :cuts="has('cuts')"
-          :request="sampled"
+        <div :class="tool.id === 'video-subtitles' ? 'caption-layout' : ''">
+          <ClipPreview
+            v-model="values"
+            :key="current.handle"
+            :file="current"
+            :output="taken ? undefined : clipResult"
+            :saving="saving"
+            :video="tool.group === 'Video Tools'"
+            :locked="!!job || starting"
+            :batch="usable.length > 1"
+            :range="has('start')"
+            :cuts="has('cuts')"
+            :request="sampled"
+          />
+          <SubtitleEditor
+            v-if="tool.id === 'video-subtitles'"
+            v-model:cues="captionCues"
+            :handles="files.map((file) => file.handle)"
+            @saved="captionsDirty = false"
+            :line-style="captionStyle"
+            :line-place="values.captionPlace === 'top' ? 'top' : 'bottom'"
+            :line-size="captionSize"
+            :name="current.name"
+            :disabled="!!job || starting"
+            :duration="captionDuration"
+            @update:line-style="values = { ...values, captionStyle: $event }"
+            @update:line-place="values = { ...values, captionPlace: $event }"
+            @update:line-size="values = { ...values, captionSize: $event }"
+          />
+        </div>
+        <FileList
+          v-if="usable.length === 1 && !tool.blank"
+          v-model="files"
+          @picked="afterPick"
+          :kinds="tool.kinds"
+          :many="tool.many"
+          :ordered="tool.ordered"
         />
       </template>
       <template v-else-if="comparedPair">
@@ -710,40 +819,69 @@ onUnmounted(() => {
         </div>
       </div>
       <form v-if="!job" class="stack form" @submit.prevent="run">
-        <div v-if="second" class="field">
-          <span class="label">{{ second.label }}</span><button type="button" class="btn wide" @click="pickExtra">
-            <AppIcon name="open" :size="18" /><span class="clip">{{ extra?.name ?? 'Choose…' }}</span></button
-          ><span class="hint">{{ second.hint }}</span>
+        <div v-if="isVideoTool" class="choices" role="group" aria-label="What do you want to do?">
+          <p class="label">What do you want to do?</p>
+          <div class="choice-grid">
+            <button
+              v-for="choice in videoChoices"
+              :key="choice.id"
+              type="button"
+              class="choice"
+              :aria-pressed="choice.values === 'audio' ? undefined : chosen === choice.id"
+              @click="pickChoice(choice)"
+            >
+              <span class="choice-name">{{ choice.label }}</span>
+              <span class="choice-hint">{{ choice.hint }}</span>
+            </button>
+          </div>
         </div>
-        <BesideFiles v-if="tool.beside" v-model="beside" :about="tool.beside" />
-        <p v-for="x in inside" :key="x.name" class="hint">
-          <template v-if="usable.length > 1">{{ x.name }}. </template>{{ x.text }}
-        </p>
-        <template v-for="f in visible" :key="f.key"
-          ><ToolField
-            v-if="!f.advanced || advanced"
-            v-model="values[f.key]!"
-            :field="f"
-            :problem="tried ? wrong[f.key] : undefined"
-            @update:model-value="follow(f.key)"
-        /></template>
-        <SavedSettings v-if="tool.kept" v-model="values" :tool="tool" :blocked="Object.keys(wrong).length > 0" />
-        <button
-          v-if="tool.fields.some((f) => f.advanced)"
-          type="button"
-          class="link start"
-          :aria-expanded="advanced"
-          @click="advanced = !advanced"
-        >
-          {{ advanced ? 'Fewer options' : 'More options' }}
-        </button>
-        <template v-if="steps.length"
-          ><h2>Steps</h2>
-          <ol class="steps">
-            <li v-for="(s, i) in steps" :key="i">{{ s }}</li>
-          </ol></template
-        >
-        <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
+        <template v-if="isVideoTool">
+          <SavedSettings v-if="tool.kept" v-model="values" :tool="tool" :blocked="Object.keys(wrong).length > 0" />
+          <button type="button" class="link start" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
+            {{ settingsOpen ? 'Hide settings' : 'All settings' }}
+          </button>
+        </template>
+        <template v-if="!isVideoTool || settingsOpen">
+          <div v-if="second" class="field">
+            <span class="label">{{ second.label }}</span><button type="button" class="btn wide" @click="pickExtra">
+              <AppIcon name="open" :size="18" /><span class="clip">{{ extra?.name ?? 'Choose…' }}</span></button
+            ><span class="hint">{{ second.hint }}</span>
+          </div>
+          <BesideFiles v-if="tool.beside" v-model="beside" :about="tool.beside" />
+          <p v-for="x in inside" :key="x.name" class="hint">
+            <template v-if="usable.length > 1">{{ x.name }}. </template>{{ x.text }}
+          </p>
+          <template v-for="f in visible" :key="f.key"
+            ><ToolField
+              v-if="!f.advanced || advanced"
+              v-model="values[f.key]!"
+              :field="f"
+              :problem="tried ? wrong[f.key] : undefined"
+              @update:model-value="follow(f.key)"
+          /></template>
+          <SavedSettings
+            v-if="tool.kept && !isVideoTool"
+            v-model="values"
+            :tool="tool"
+            :blocked="Object.keys(wrong).length > 0"
+          />
+          <button
+            v-if="tool.fields.some((f) => f.advanced)"
+            type="button"
+            class="link start"
+            :aria-expanded="advanced"
+            @click="advanced = !advanced"
+          >
+            {{ advanced ? 'Fewer options' : 'More options' }}
+          </button>
+          <template v-if="steps.length"
+            ><h2>Steps</h2>
+            <ol class="steps">
+              <li v-for="(s, i) in steps" :key="i">{{ s }}</li>
+            </ol></template
+          >
+          <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
+        </template>
         <TrackPlan
           v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
           :file="current"
@@ -894,6 +1032,78 @@ header {
   display: grid;
   gap: 4px;
 }
+header.with-send {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap-3);
+}
+header.with-send > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+header.with-send :deep(.send) {
+  margin-top: 2px;
+}
+.choices {
+  display: grid;
+  gap: var(--gap-2);
+}
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-2);
+}
+.choice {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  transition:
+    background var(--fast),
+    border-color var(--fast),
+    box-shadow var(--slow),
+    translate var(--slow) var(--ease);
+}
+.choice:hover {
+  border-color: color-mix(in srgb, var(--action) 45%, var(--line));
+  box-shadow: var(--shadow-1);
+  translate: 0 -1px;
+}
+.choice:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.choice[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--tint-ink);
+  border-color: var(--action);
+}
+:global([data-theme='contrast']) .choice[aria-pressed='true'] {
+  border-color: var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  font-weight: 600;
+}
+.choice-name {
+  font-size: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.choice-hint {
+  color: var(--muted);
+  font-size: var(--text-s);
+  line-height: 1.3;
+}
+.choice[aria-pressed='true'] .choice-hint {
+  color: var(--tint-ink);
+}
 .steps {
   display: grid;
   gap: 6px;
@@ -966,7 +1176,16 @@ header {
   background-image: linear-gradient(#d5ddd9 1px, transparent 1px), linear-gradient(90deg, #d5ddd9 1px, transparent 1px);
   background-size: 14px 14px;
 }
+.caption-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
 @media (max-width: 1100px) {
+  .caption-layout {
+    grid-template-columns: 1fr;
+  }
   .tool {
     grid-template-columns: minmax(0, 1fr) 288px;
   }

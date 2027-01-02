@@ -10,6 +10,7 @@ pub enum Source {
     Avif,
     Svg,
     Psd,
+    Raw,
 }
 
 impl Source {
@@ -19,6 +20,7 @@ impl Source {
             Self::Avif => "avif",
             Self::Svg => "svg",
             Self::Psd => "psd",
+            Self::Raw => "raw",
             Self::Raster(F::Jpeg) => "jpeg",
             Self::Raster(F::Png) => "png",
             Self::Raster(F::WebP) => "webp",
@@ -42,6 +44,7 @@ impl Source {
             "bmp" => &["bmp", "dib"],
             "gif" => &["gif"],
             "ico" => &["ico"],
+            "raw" => &["dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"],
             _ => &[],
         }
     }
@@ -49,21 +52,33 @@ impl Source {
 
 /// Identifies by content, never by extension.
 pub fn sniff(b: &[u8]) -> Option<Source> {
+    if b.starts_with(b"FUJIFILMCCD-RAW") {
+        return Some(Source::Raw);
+    }
     if b.len() > 12 && &b[4..8] == b"ftyp" {
         let end = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).clamp(12, b.len().min(256));
         let brands = b[8..end].as_chunks::<4>().0;
         if brands.iter().any(|x| x == b"avif" || x == b"avis") {
             return Some(Source::Avif);
         }
-        return brands
+        if brands
             .iter()
             .any(|x| [b"heic", b"heix", b"hevc", b"mif1", b"heim", b"msf1"].contains(&x))
-            .then_some(Source::Heif);
+        {
+            return Some(Source::Heif);
+        }
+        if brands.iter().any(|x| x == b"crx ") {
+            return Some(Source::Raw);
+        }
+        return None;
     }
     if crate::psd::is(b) {
         return Some(Source::Psd);
     }
     if let Ok(f) = image::guess_format(b) {
+        if f == F::Tiff && camera_raw(b) {
+            return Some(Source::Raw);
+        }
         return matches!(f, F::Jpeg | F::Png | F::WebP | F::Tiff | F::Bmp | F::Gif | F::Ico)
             .then_some(Source::Raster(f));
     }
@@ -158,6 +173,7 @@ pub fn decode(bytes: &[u8], at_least: Option<u32>) -> Result<Picture> {
         Source::Heif => crate::heic::decode(bytes, &mut pic)?,
         Source::Avif => crate::avif::decode(bytes, &mut pic)?,
         Source::Psd => crate::psd::decode(bytes, &mut pic)?,
+        Source::Raw => crate::raw::decode_raw(bytes, &mut pic)?,
         Source::Raster(f) => raster(bytes, f, &mut pic)?,
     }
     // Some profiles only carry the numbers that stand for HDR.
@@ -249,7 +265,7 @@ fn raster(bytes: &[u8], f: F, pic: &mut Picture) -> Result<()> {
         }
     }
     if f == F::Tiff && camera_raw(bytes) {
-        return Err(FfError::unsupported("camera raw"));
+        return crate::raw::decode_raw(bytes, pic);
     }
     let (w, h) = ImageReader::with_format(Cursor::new(bytes), f)
         .into_dimensions()
@@ -397,7 +413,26 @@ pub fn inspect(bytes: &[u8], name: &str) -> Result<ImageInfo> {
         i.frames = match f {
             F::Tiff => {
                 if camera_raw(bytes) {
-                    return Err(FfError::unsupported("camera raw"));
+                    let p = decode(bytes, None)?;
+                    (i.width, i.height) = p.size();
+                    i.alpha = p.has_alpha();
+                    i.bit_depth = if matches!(p.image(), image::DynamicImage::ImageRgba16(_)) {
+                        16
+                    } else {
+                        8
+                    };
+                    i.has_gps = p.exif.as_deref().is_some_and(metadata::has_gps);
+                    if p.exif.is_some() {
+                        i.metadata.push("EXIF".into());
+                    }
+                    i.ppi = p.ppi;
+                    i.profile = p.icc.as_deref().map(metadata::profile_name);
+                    i.frames = p.frames.len().max(1) as u32;
+                    i.taken = metadata::taken_from(bytes);
+                    if i.orientation >= 5 {
+                        std::mem::swap(&mut i.width, &mut i.height);
+                    }
+                    return Ok(i);
                 }
                 let pages = metadata::tiff_offsets(bytes);
                 if pages.len() > 1 {

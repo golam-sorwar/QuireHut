@@ -569,7 +569,21 @@ fn imposition_and_stamps() {
     draw::stamp(&mut bates, &[0, 1], &both).unwrap();
     assert!(text(&bates.save().unwrap(), 1).contains("Page 2 as 000002"));
     let mut x = Doc::open(&b, None).unwrap();
-    impose::n_up(&mut x, 2, 1, 842.0, 595.0, 10.0).unwrap();
+    impose::n_up(
+        &mut x,
+        2,
+        1,
+        842.0,
+        595.0,
+        &impose::NUpStyle {
+            gap: 10.0,
+            background: None,
+            radius: 0.0,
+            slots: &[],
+            placements: &[],
+        },
+    )
+    .unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 3);
     assert!(text(&o, 0).contains("Sheet 1") && text(&o, 0).contains("Sheet 2"));
@@ -584,6 +598,78 @@ fn imposition_and_stamps() {
     impose::poster(&mut x, 2, 2, 595.0, 842.0, 20.0, true).unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 4);
+    external(&o, "");
+}
+
+#[test]
+fn contact_sheet_arrangements() {
+    let mut d = sample(5);
+    let mut x = Doc::open(&d.save().unwrap(), None).unwrap();
+    let placements = vec![
+        ff_core::PagePlacement {
+            zoom: 1.4,
+            x: 0.2,
+            y: -0.1,
+        },
+        ff_core::PagePlacement::default(),
+    ];
+    impose::n_up(
+        &mut x,
+        2,
+        2,
+        600.0,
+        600.0,
+        &impose::NUpStyle {
+            gap: 12.0,
+            background: Some("#ffeecc"),
+            radius: 18.0,
+            slots: &[],
+            placements: &placements,
+        },
+    )
+    .unwrap();
+    let o = x.save().unwrap();
+    assert_eq!(view(&o).pages, 2);
+    external(&o, "");
+
+    let mut x = Doc::open(&d.save().unwrap(), None).unwrap();
+    let slots = vec![
+        ff_core::PageSlot {
+            x: 10.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+        ff_core::PageSlot {
+            x: 210.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+        ff_core::PageSlot {
+            x: 410.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+    ];
+    impose::n_up(
+        &mut x,
+        1,
+        1,
+        600.0,
+        600.0,
+        &impose::NUpStyle {
+            gap: 0.0,
+            background: Some("#ffffff"),
+            radius: 0.0,
+            slots: &slots,
+            placements: &[],
+        },
+    )
+    .unwrap();
+    let o = x.save().unwrap();
+    assert_eq!(view(&o).pages, 2);
     external(&o, "");
 }
 
@@ -858,7 +944,22 @@ fn redaction_removes_every_copy() {
     }
     let hit = view(&src).text(0).unwrap().find("VISIBLE-111", true, false)[0].0[0];
     let marks = [RedactMark { page: 0, area: hit }];
-    let (out, n) = redact::redact(&src, &marks, 150.0, "#000000", &secrets).unwrap();
+    // CROPPED-666 lives on page 2, which has no mark. A forbidden word on a kept
+    // page must refuse and name the page, never return a file.
+    let err = redact::redact(&src, &marks, 150.0, "#000000", &secrets).unwrap_err();
+    match err {
+        FfError::VerificationFailed { detail } => assert!(detail.contains("page 2"), "{detail}"),
+        other => panic!("expected refusal naming page 2, got {other:?}"),
+    }
+    // Redact both pages so every copy can be removed and verified.
+    let marks_both = [
+        RedactMark { page: 0, area: hit },
+        RedactMark {
+            page: 1,
+            area: area(10.0, 10.0, 20.0, 20.0),
+        },
+    ];
+    let (out, n) = redact::redact(&src, &marks_both, 150.0, "#000000", &secrets).unwrap();
     assert_eq!(n, 2);
     let after = Doc::open(&out, None).unwrap();
     assert!(!redact::contains(&after, &out, &secrets));
@@ -866,7 +967,7 @@ fn redaction_removes_every_copy() {
     neutral(&out);
     // A term that is part of the retained structure forces a failure and no output.
     assert!(matches!(
-        redact::redact(&src, &marks, 100.0, "#000000", &["MediaBox".into()]),
+        redact::redact(&src, &marks_both, 100.0, "#000000", &["MediaBox".into()]),
         Err(FfError::VerificationFailed { .. })
     ));
 

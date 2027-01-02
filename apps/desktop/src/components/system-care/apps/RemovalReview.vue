@@ -63,7 +63,18 @@ function clear() {
   saved.value = false;
   confirmation.value = '';
 }
-watch(() => [props.context.visible, props.context.revision, props.token, props.name, props.revealToken] as const, clear);
+// A finished disk map replaces the context without changing the app under review.
+watch(
+  [
+    () => props.context.visible,
+    () => props.context.revision,
+    () => props.context.busy,
+    () => props.token,
+    () => props.name,
+    () => props.revealToken,
+  ],
+  clear,
+);
 onBeforeUnmount(clear);
 
 async function look(plan: string) {

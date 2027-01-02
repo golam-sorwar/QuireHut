@@ -79,6 +79,7 @@ const defaults: Settings = {
   sidebarCollapsed: false,
   ocrLanguages: ['eng'],
   sizes: [],
+  looks: [],
   prints: [],
   ocrFavourites: [],
   ocrRecent: [],
@@ -107,6 +108,7 @@ const defaults: Settings = {
   pins: [],
   homeSet: 'kept',
   spreadsheetNameSeen: true,
+  suggestOpenActions: true,
   welcomeSeen: true,
 };
 export const settings = reactive<Settings>({ ...defaults });
@@ -127,12 +129,19 @@ export interface Notice {
 }
 export const notices = reactive<Notice[]>([]);
 let count = 0;
-export function notify(title: string, text = '', tone: Notice['tone'] = 'info', action?: Notice['action'], stays = false): void {
+export function notify(
+  title: string,
+  text = '',
+  tone: Notice['tone'] = 'info',
+  action?: Notice['action'],
+  stays = false,
+  ms?: number,
+): void {
   const id = ++count;
   notices.push({ id, title, text, tone, action });
   if (notices.length > 4) notices.shift();
   // A message that names files stays until the person has dealt with it.
-  if (!stays) setTimeout(() => dismiss(id), tone === 'error' ? 12000 : 5000);
+  if (!stays) setTimeout(() => dismiss(id), ms ?? (tone === 'error' ? 12000 : 5000));
 }
 export function dismiss(id: number): void {
   const i = notices.findIndex((n) => n.id === id);
@@ -736,6 +745,7 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   const documents: OpenedFile[] = [],
     video: OpenedFile[] = [],
     audio: OpenedFile[] = [];
+  const opened: { kind: 'pdf' | 'image' | 'video' | 'audio' | 'other'; file: OpenedFile }[] = [];
   for (const raw of files) {
     while (dialogPending()) await waitForDialog();
     try {
@@ -774,9 +784,19 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
                 ? { label: 'Repair', run: () => openTool('repair-pdf', [raw]) }
                 : undefined,
             );
-        } else if (f.info?.type === 'media') (f.info.details.videoTracks ? video : audio).push(f);
-        else if (f.info?.type === 'document') documents.push(f);
-        else await openDocument(f, mode, visual);
+        } else if (f.info?.type === 'media') {
+          const hasVideo = !!f.info.details.videoTracks;
+          (hasVideo ? video : audio).push(f);
+          opened.push({ kind: hasVideo ? 'video' : 'audio', file: f });
+        } else if (f.info?.type === 'document') {
+          documents.push(f);
+          opened.push({ kind: 'other', file: f });
+        } else {
+          await openDocument(f, mode, visual);
+          if (f.info?.type === 'pdf') opened.push({ kind: 'pdf', file: f });
+          else if (f.info?.type === 'image') opened.push({ kind: 'image', file: f });
+          else opened.push({ kind: 'other', file: f });
+        }
       });
     } catch (e) {
       report(e);
@@ -794,6 +814,33 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   const other = office.filter((f) => !isDocument(f.name) && !isSpreadsheet(f.name));
   if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
+  if (settings.suggestOpenActions && opened.length >= 2) {
+    const kind = opened[0]!.kind;
+    if (kind !== 'other' && opened.every((x) => x.kind === kind)) {
+      const files = opened.map((x) => x.file);
+      const n = files.length;
+      if (kind === 'pdf' && !mode)
+        notify(`${n} PDFs opened.`, '', 'info', { label: 'Merge them', run: () => openTool('merge', files) }, false, 10000);
+      else if (kind === 'image')
+        notify(
+          `${n} photos opened.`,
+          '',
+          'info',
+          { label: 'Same change for all', run: () => openTool('batch', files) },
+          false,
+          10000,
+        );
+      else if (kind === 'video')
+        notify(
+          `${n} videos opened.`,
+          '',
+          'info',
+          { label: 'Join them', run: () => openTool('merge-video', files) },
+          false,
+          10000,
+        );
+    }
+  }
 }
 async function openSession(f: OpenedFile): Promise<Session> {
   const session = await call('open', { handle: f.handle });

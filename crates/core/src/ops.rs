@@ -132,7 +132,8 @@ choice!(TranslationFormat {
     Text,
     Markdown,
     Bilingual,
-    BilingualDocx
+    BilingualDocx,
+    LayoutPdf
 });
 choice!(AnnotKind {
     Highlight,
@@ -186,7 +187,8 @@ choice!(TextFit {
     Hyphenate,
     Extend,
     Tighten,
-    Shrink
+    Shrink,
+    Shrink80
 });
 /// Something on a page. The area is where it was when it was chosen, which guards against stale choices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -388,6 +390,36 @@ impl Area {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ColourBand {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Aqua,
+    Blue,
+    Purple,
+    Magenta,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ColourRange {
+    pub colour: ColourBand,
+    /// -100..100
+    #[serde(default)]
+    pub hue: f32,
+    /// -100..100
+    #[serde(default)]
+    pub saturation: f32,
+    /// -100..100
+    #[serde(default)]
+    pub brightness: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 #[ts(export, optional_fields)]
@@ -430,6 +462,28 @@ pub struct Adjust {
     pub curve_green: Vec<Point>,
     #[ts(as = "Option<_>")]
     pub curve_blue: Vec<Point>,
+    /// Local tone and effect controls, -100..100 unless noted.
+    #[ts(as = "Option<_>")]
+    pub highlights: f32,
+    #[ts(as = "Option<_>")]
+    pub shadows: f32,
+    #[ts(as = "Option<_>")]
+    pub whites: f32,
+    #[ts(as = "Option<_>")]
+    pub blacks: f32,
+    #[ts(as = "Option<_>")]
+    pub clarity: f32,
+    #[ts(as = "Option<_>")]
+    pub vignette: f32,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub fade: f32,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub grain: f32,
+    /// Per-colour hue, saturation and brightness shifts. Up to 8 entries.
+    #[ts(as = "Option<_>")]
+    pub colours: Vec<ColourRange>,
 }
 
 /// One stroke of the brush that corrects what belongs to the subject.
@@ -472,6 +526,51 @@ impl Default for MaskEdge {
             clean: false,
         }
     }
+}
+
+/// Which part of the picture an adjustment reaches.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct PartMask {
+    pub kind: PartKind,
+    #[ts(as = "Option<_>")]
+    pub invert: bool,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub soft: f32,
+    /// Extra brush strokes that add to or take from the mask.
+    #[ts(as = "Option<_>")]
+    pub strokes: Vec<MaskStroke>,
+    /// Fractions of the picture.
+    #[ts(optional)]
+    pub from: Option<Point>,
+    #[ts(optional)]
+    pub to: Option<Point>,
+    #[ts(optional)]
+    pub centre: Option<Point>,
+    /// Fraction of the shorter side.
+    #[ts(optional)]
+    pub radius: Option<f32>,
+    /// 0..1
+    #[ts(optional)]
+    pub low: Option<f32>,
+    /// 0..1
+    #[ts(optional)]
+    pub high: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PartKind {
+    #[default]
+    Subject,
+    Background,
+    Brush,
+    Linear,
+    Radial,
+    Luminance,
 }
 
 /// An evenly lit wall of a strong colour behind the subject, which is told by its colour alone.
@@ -593,6 +692,45 @@ pub struct OutlineItem {
     pub url: Option<String>,
 }
 
+/// One place on a contact sheet, in points from the bottom-left of the sheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PageSlot {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// How one picture sits inside its place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PagePlacement {
+    #[serde(default = "one")]
+    #[ts(as = "Option<_>")]
+    pub zoom: f32,
+    /// Horizontal offset of the picture centre, as a share of the spare space (-1..1).
+    #[serde(default)]
+    #[ts(as = "Option<_>")]
+    pub x: f32,
+    /// Vertical offset of the picture centre, as a share of the spare space (-1..1).
+    #[serde(default)]
+    #[ts(as = "Option<_>")]
+    pub y: f32,
+}
+
+impl Default for PagePlacement {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FieldValue {
@@ -711,6 +849,11 @@ pub enum Operation {
     Adjust {
         settings: Adjust,
     },
+    AdjustPart {
+        #[serde(default)]
+        adjust: Adjust,
+        mask: PartMask,
+    },
     Obscure {
         areas: Vec<Area>,
         mode: ObscureMode,
@@ -815,6 +958,16 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         wall: Option<Screen>,
+    },
+    /// Fills a marked part from its surroundings.
+    RemoveObject {
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        strokes: Vec<MaskStroke>,
+        /// 0..100
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        soft: f32,
     },
     /// Lays another picture over this one, or behind it. Position and width are fractions of this picture.
     PictureOverlay {
@@ -1024,6 +1177,22 @@ pub enum Operation {
         width: f32,
         height: f32,
         gap: f32,
+        /// Paper colour behind the pictures.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        background: Option<String>,
+        /// Rounded corners on each picture, in points.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        radius: f32,
+        /// Fixed places for the pictures. When empty, a grid is used.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        slots: Vec<PageSlot>,
+        /// How each picture sits in its place, in the same order as the pictures.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        placements: Vec<PagePlacement>,
     },
     Booklet {
         width: f32,
@@ -1634,6 +1803,16 @@ pub enum Operation {
         #[ts(as = "Option<_>")]
         markdown: crate::MarkdownOptions,
     },
+    MakeFilm {
+        film: crate::film::Film,
+        format: String,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        quality: Option<u8>,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        max_bytes: Option<u64>,
+    },
 }
 
 /// What the page asks about a video or sound file before anything is made.
@@ -1803,6 +1982,7 @@ impl Operation {
             | Rotate { .. }
             | Flip { .. }
             | Adjust { .. }
+            | AdjustPart { .. }
             | Obscure { .. }
             | TextOverlay { .. }
             | ShapeOverlay { .. }
@@ -1812,6 +1992,7 @@ impl Operation {
             | TidyPage { .. }
             | Density { .. }
             | RemoveBackground { .. }
+            | RemoveObject { .. }
             | PictureOverlay { .. }
             | PickPage { .. }
             | Restore { .. }
@@ -1832,7 +2013,7 @@ impl Operation {
             | AccessReport {}
             | FindPassages { .. }
             | KeySentences { .. } => (Kind::Pdf, Kind::File),
-            Media { .. } => (Kind::Media, Kind::File),
+            Media { .. } | MakeFilm { .. } => (Kind::Media, Kind::File),
             OcrData { .. } | Translate { .. } => (Kind::File, Kind::File),
             OfficeToPdf { .. } | MarkupToPdf { .. } => (Kind::Document, Kind::Pdf),
             PublishMarkdown { .. } => (Kind::Document, Kind::File),
