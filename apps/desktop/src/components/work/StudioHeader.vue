@@ -8,7 +8,7 @@ import { remembered } from './panels';
 import AppIcon from '@/components/AppIcon.vue';
 import MenuList from './MenuList.vue';
 const props = defineProps<{
-  kind: 'capture' | 'sheet' | 'notes' | 'document' | 'api' | 'pdf';
+  kind: 'video' | 'audio' | 'capture' | 'sheet' | 'notes' | 'document' | 'api' | 'pdf';
   name: string;
   state: string;
   menus: Record<string, readonly MenuEntry[]>;
@@ -17,7 +17,16 @@ const props = defineProps<{
 }>();
 provide('studio-all-tools', remembered<boolean>('tools.' + props.kind, false));
 const id = useId();
-const tiles = { pdf: 'doc', capture: 'crop', sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
+const tiles = {
+  video: 'video',
+  audio: 'audio',
+  pdf: 'doc',
+  capture: 'crop',
+  sheet: 'table',
+  document: 'page',
+  notes: 'book',
+  api: 'code',
+} as const;
 const available = computed(() => Object.entries(props.menus).filter(([, entries]) => entries.length));
 const commands = computed(() => available.value.flatMap(([title, entries]) => flatten(entries, title)));
 const visible = useVisible(),

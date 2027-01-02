@@ -1,5 +1,5 @@
 import { featureReady } from './features';
-import { mediaTools, readParts, readTimes } from './media';
+import { copyConflicts, copyProblem, mediaTools, readParts, readTimes } from './media';
 import { careAliases, FRESH_HOME, KEPT_HOME } from './navigate';
 /** Every tool in the catalogue. Form tools describe their settings and the operations they build. */
 import type { Anchor } from '@/bindings/Anchor';
@@ -2532,6 +2532,7 @@ export function suited(f: Pick<OpenedFile, 'bytes' | 'info'>): Tool[] {
 /** Problems shown beside a field; empty when the form can run. */
 export function problems(fields: Field[], v: Values): Record<string, string> {
   const out: Record<string, string> = {};
+  if (copyConflicts(fields, v).length) out.preset = copyProblem;
   for (const f of fields) {
     if (f.when && !f.when(v)) continue;
     const x = v[f.key];
@@ -2551,8 +2552,11 @@ export function problems(fields: Field[], v: Values): Record<string, string> {
       else if (f.type === 'number' && !f.decimal && !Number.isInteger(Number(x))) out[f.key] = 'Use a whole number';
     } else if ((f.type === 'text' || f.type === 'password') && !f.optional && !String(x ?? '').trim())
       out[f.key] = 'This can’t be empty';
-    else if ((f.key === 'cuts' && !readParts(String(x))) || (f.key === 'times' && !readTimes(String(x))))
-      out[f.key] = f.key === 'cuts' ? 'Write parts as 0:05-0:09, 1:20-1:31' : 'Write times as 0:12 1:30.5';
+    else if (
+      ((f.key === 'cuts' || f.key === 'silences') && !readParts(String(x))) ||
+      (f.key === 'times' && !readTimes(String(x)))
+    )
+      out[f.key] = f.key === 'times' ? 'Write times as 0:12 1:30.5' : 'Write parts as 0:05-0:09, 1:20-1:31';
     else if (f.type === 'pages' && !String(x ?? '').trim()) out[f.key] = 'Enter pages, or all';
     else if (f.type === 'page-languages') {
       const c = (x as string[]).map(readChoice);

@@ -11,9 +11,12 @@ const players: Element[] = [];
 const calls = vi.hoisted(() => ({ made: 0, samples: 0, stillShown: [] as string[], forgotten: [] as string[] }));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
-  call: (what: string, args: { handles?: string[] }) => {
+  call: (what: string, args: { handles?: string[]; handle?: string; ask?: { look: string } }) => {
     if (what === 'useOutput') return Promise.resolve({ handle: `shown-${++calls.made}` });
     if (what === 'start') return Promise.resolve(`job-${++calls.samples}`);
+    if (what === 'lookAtMedia' && args.ask?.look === 'levels') {
+      return Promise.resolve(args.handle === 'shown-1' ? { blocks: [1], rms: 0.5 } : { blocks: [0.5], rms: 0.25 });
+    }
     if (what === 'lookAtMedia') return Promise.resolve(['']);
     for (const h of what === 'forget' ? args.handles! : []) {
       calls.forgotten.push(h);
@@ -142,5 +145,76 @@ it('offers to play the selection again after its tab was left while playing', as
   visible.value = true;
   await flushPromises();
   expect(button().text()).toBe('Play selection');
+  view.unmount();
+});
+
+it('steps in milliseconds from the keyboard and leaves timing intact when silencing a range', async () => {
+  const view = open({
+    file: { ...file, info: { type: 'media', details: { duration: 12, audioTracks: 1, videoTracks: 0 } } },
+    video: false,
+    modelValue: { start: 0.125, duration: 1.126, silences: '' },
+  });
+  const player = view.get('audio').element;
+  Object.defineProperty(player, 'readyState', { value: 4 });
+  Object.defineProperty(player, 'duration', { value: 12 });
+  await view.get('[aria-label="Playhead"]').trigger('keydown', { key: 'ArrowRight', shiftKey: true });
+  expect(player.currentTime).toBe(0.001);
+  await view.get('[data-media-field="silences"]').trigger('click');
+  expect(view.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({ start: null, duration: null, silences: '0.125-1.251' });
+  view.unmount();
+});
+
+it('skips overlapping cuts and loops to the first kept time', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const view = open({ modelValue: { start: 0.5, duration: 7.5, cuts: '0-1, 0.9-2, 5-6' } });
+  const player = view.get('video').element;
+  Object.defineProperty(player, 'readyState', { value: 4 });
+  Object.defineProperty(player, 'duration', { value: 12 });
+  await view.get('.loop').trigger('click');
+  await view
+    .findAll('button')
+    .find((b) => b.text() === 'Play selection')!
+    .trigger('click');
+  expect(player.currentTime).toBe(2);
+  player.currentTime = 5.1;
+  await view.get('video').trigger('timeupdate');
+  expect(player.currentTime).toBe(6);
+  player.currentTime = 8;
+  await view.get('video').trigger('timeupdate');
+  expect(player.currentTime).toBe(2);
+  view.unmount();
+});
+
+it('matches only playback levels for the same excerpt, and releases both players after an edit', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const request = (gainDb: number) => ({ step: { op: 'media', format: 'wav', settings: { gainDb } } as Operation, extras: [] });
+  const view = open({
+    file: { ...file, name: 'sound.wav', info: { type: 'media', details: { duration: 12, audioTracks: 1, videoTracks: 0 } } },
+    video: false,
+    modelValue: { gainDb: 6 },
+    request: request(6),
+  });
+  const button = (label: string) => view.findAll('button').find((b) => b.text().startsWith(label))!;
+  await button('Try 5 seconds').trigger('click');
+  await flushPromises();
+  playing('shown-1');
+  expect(view.text()).toContain('reaches full scale');
+  expect(calls.samples).toBe(1);
+  await button('Compare from').trigger('click');
+  await flushPromises();
+  playing('shown-2');
+  const unprocessed = view.get<HTMLAudioElement>('[aria-label="Original excerpt"]');
+  const processed = view.get<HTMLAudioElement>('[aria-label="Sample of the result"]');
+  await unprocessed.trigger('loadedmetadata');
+  expect(unprocessed.element.volume).toBe(1);
+  expect(processed.element.volume).toBe(0.5);
+  expect(view.text()).toContain('RMS matched');
+  processed.element.currentTime = 1.5;
+  await button('Original').trigger('click');
+  expect(unprocessed.element.currentTime).toBe(1.5);
+  await view.setProps({ request: request(9) });
+  await flushPromises();
+  expect(calls.stillShown).toEqual([]);
+  expect(calls.forgotten.sort()).toEqual(['shown-1', 'shown-2']);
   view.unmount();
 });

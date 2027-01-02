@@ -25,6 +25,9 @@ pub struct Settings {
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
     pub crop: String,
+    /// Position in the spare space after rotation and flipping. Unset means centred.
+    pub crop_x: Option<u8>,
+    pub crop_y: Option<u8>,
     /// What happens to a picture of another shape: "crop", "blur" or "bars".
     pub fit: String,
     /// "keep" stores HDR as 10-bit AV1, "standard" converts it for ordinary screens.
@@ -37,6 +40,12 @@ pub struct Settings {
     /// Loudness that `normalize` aims for, in LUFS.
     pub loudness: Option<f64>,
     pub denoise: bool,
+    /// Attenuation of steady background noise, in dB. The filter defaults to 12.
+    pub noise_reduction: Option<f64>,
+    pub gain_db: Option<f64>,
+    pub limit_peaks: bool,
+    /// Source intervals to mute without removing time.
+    pub silences: Vec<[f64; 2]>,
     pub sample_rate: Option<u32>,
     pub channels: Option<u8>,
     /// "left", "right", "swap" or "mono".
@@ -113,6 +122,9 @@ impl Settings {
             || self.captions == "burn"
             || !self.key.is_empty()
     }
+    fn adjusts_levels(&self) -> bool {
+        self.gain_db.unwrap_or_default() != 0. || self.limit_peaks || !self.silences.is_empty()
+    }
     pub fn copies(&self) -> bool {
         self.codec == "copy"
     }
@@ -172,6 +184,7 @@ fn changes_sound(raw: &Value, s: &Settings) -> bool {
         || s.mute
         || s.normalize
         || s.denoise
+        || s.adjusts_levels()
         || s.fade_in > 0.
         || s.fade_out > 0.
         || !matches!(s.channel_mode.as_str(), "" | "keep")
@@ -192,6 +205,11 @@ pub fn parse(settings: &Value) -> Result<Settings> {
     let one = |v: &str, all: &[&str]| v.is_empty() || all.contains(&v);
     if !one(&s.rotation, &["none", "right", "left", "half"])
         || !one(&s.crop, &["none", "portrait", "square", "landscape"])
+        || ((s.crop_x.is_some() || s.crop_y.is_some())
+            && (matches!(s.crop.as_str(), "" | "none")
+                || !matches!(s.fit.as_str(), "" | "crop")
+                || s.crop_x.unwrap_or(50) > 100
+                || s.crop_y.unwrap_or(50) > 100))
         || s.speed.is_some_and(|x| !(0.25..=4.).contains(&x))
         || [&s.title, &s.artist, &s.album].iter().any(|tag| tag.contains('\0'))
     {
@@ -219,6 +237,8 @@ pub fn parse(settings: &Value) -> Result<Settings> {
     }
     let within = |v: Option<f64>, a: f64, b: f64| v.is_none_or(|v| (a..=b).contains(&v));
     if !within(s.loudness, -40., -5.)
+        || !within(s.gain_db, -48., 24.)
+        || !within(s.noise_reduction, 0.01, 97.)
         || !within(Some(s.fade_in), 0., 600.)
         || !within(Some(s.fade_out), 0., 600.)
         || !within(s.preview, 0.5, 60.)
@@ -240,10 +260,13 @@ pub fn parse(settings: &Value) -> Result<Settings> {
     {
         return Err(FfError::invalid("a number in the settings is out of range"));
     }
-    if s.cuts.len() > MOST || s.times.len() > MOST {
+    if s.cuts.len() + s.silences.len() * 2 > MOST || s.times.len() > MOST {
         return Err(FfError::invalid(format!("use at most {MOST} times")));
     }
-    if s.cuts.iter().any(|[a, b]| !(*a >= 0. && b > a && b.is_finite()))
+    if s.cuts
+        .iter()
+        .chain(&s.silences)
+        .any(|[a, b]| !(*a >= 0. && b > a && b.is_finite()))
         || s.times.iter().any(|t| !(0. ..f64::MAX).contains(t))
     {
         return Err(FfError::invalid("each part needs a start before its end"));
@@ -293,6 +316,7 @@ pub fn parse(settings: &Value) -> Result<Settings> {
             || s.bitrate_kbps.is_some()
             || s.normalize
             || s.denoise
+            || s.adjusts_levels()
             || s.fade_in > 0.
             || s.fade_out > 0.
             || !s.sound.is_empty()

@@ -3,4 +3,4 @@
 /**
  * What the page asks about a video or sound file before anything is made.
  */
-export type MediaAsk = { "look": "plan", format: string, settings: Record<string, unknown>, } | { "look": "film", count: number, start: number, end: number, } | { "look": "wave", points: number, };
+export type MediaAsk = { "look": "plan", format: string, settings: Record<string, unknown>, } | { "look": "film", count: number, start: number, end: number, } | { "look": "wave", points: number, } | { "look": "levels" };

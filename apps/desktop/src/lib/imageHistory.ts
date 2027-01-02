@@ -2,6 +2,17 @@
 import type { Studio } from '@/lib/studio';
 
 export const MAX_HISTORY = 100;
+// Keep the live edit even if it is large. Bound retained states by their UTF-16 storage.
+export const HISTORY_BYTES = 16 * 1024 * 1024;
+function retain(history: HistoryState, next: string) {
+  const past = [...history.past, history.current];
+  let total = 2 * next.length;
+  for (let i = past.length - 1; i >= 0; i--) {
+    total += 2 * past[i]!.snapshot.length;
+    if (total > HISTORY_BYTES || past.length - i > MAX_HISTORY) return past.slice(i + 1);
+  }
+  return past;
+}
 
 export interface HistoryEntry {
   snapshot: string;
@@ -40,7 +51,8 @@ export function describeChange(prev: Studio, next: Studio): string {
     !same(prev.hide, next.hide) ||
     !same(prev.shapes, next.shapes) ||
     !same(prev.labels, next.labels) ||
-    !same(prev.logo, next.logo)
+    !same(prev.logo, next.logo) ||
+    !same(prev.pictures, next.pictures)
   ) {
     return 'Annotate';
   }
@@ -74,8 +86,7 @@ export function commitHistory(history: HistoryState, next: Studio): { history: H
   const snapshot = JSON.stringify(next);
   if (snapshot === history.current.snapshot) return { history, changed: false };
   const stepLabel = describeChange(JSON.parse(history.current.snapshot) as Studio, next);
-  const past = [...history.past, history.current];
-  if (past.length > MAX_HISTORY) past.shift();
+  const past = retain(history, snapshot);
   return {
     history: {
       past,
@@ -133,8 +144,7 @@ export function jumpHistory(history: HistoryState, index: number): { history: Hi
 
 export function resetHistory(history: HistoryState, initialSnapshot: string): { history: HistoryState; snapshot: string | null } {
   if (history.current.snapshot === initialSnapshot) return { history, snapshot: null };
-  const past = [...history.past, history.current];
-  if (past.length > MAX_HISTORY) past.shift();
+  const past = retain(history, initialSnapshot);
   return {
     history: {
       past,

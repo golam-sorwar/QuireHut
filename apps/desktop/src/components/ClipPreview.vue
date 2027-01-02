@@ -8,7 +8,13 @@ import type { Values } from '@/lib/tools';
 import { asError, call } from '@/lib/bridge';
 import { brief, mediaUrl, type Shown } from '@/lib/clip';
 import { bytes, explain } from '@/lib/format';
-import { readParts, readTime, writeParts, writeTime } from '@/lib/media';
+import { readParts, readTime, readTimes, writeParts, writeTime } from '@/lib/media';
+import { boundary, merged, millis, type Interval } from '@/lib/clipTimeline';
+import { useClipOverview } from '@/lib/useClipOverview';
+import ClipTimeline from './ClipTimeline.vue';
+import AudioCompare from './AudioCompare.vue';
+import VideoGuide from './VideoGuide.vue';
+import ReviewPauses from './ReviewPauses.vue';
 import { useVisible } from '@/lib/shortcuts';
 import AppIcon from './AppIcon.vue';
 
@@ -24,10 +30,15 @@ const props = defineProps<{
   /** The request as it stands, when a short sample of it makes sense. */
   request: { step: Operation; extras: OpenedFile[] } | null;
 }>();
+const emit = defineEmits<{ separate: [times: string] }>();
 const settings = defineModel<Values>({ required: true });
 const on = useVisible();
 const source = useTemplateRef<HTMLMediaElement>('source');
-const loud = useTemplateRef<HTMLCanvasElement>('loud');
+const comparison = useTemplateRef<InstanceType<typeof AudioCompare>>('comparison');
+const previewAt = ref(0);
+function pauseSource() {
+  if (source.value && !source.value.paused) source.value.pause();
+}
 const details = computed(() => (props.file.info?.type === 'media' ? props.file.info.details : null));
 const video = computed(() => (details.value ? !!details.value.videoTracks : props.video));
 /** A light copy stands in for a file the player refuses. It begins at `from` and may cover only a stretch. */
@@ -77,17 +88,36 @@ watch(result, () => {
 const measured = ref(0);
 const duration = computed(() => details.value?.duration || measured.value);
 const start = computed(() => (original.value ? 0 : Number(settings.value.start ?? 0)));
+const canEdit = computed(() => props.range && !props.locked && !original.value && duration.value > 0.001);
+const marks = computed(() => {
+  const values = readTimes(String(settings.value.markers ?? '')) ?? [];
+  return [...new Set(values.filter((t) => t > 0 && t < duration.value))].sort((a, b) => a - b).slice(0, 200);
+});
+function setMarks(points: number[]) {
+  settings.value = { ...settings.value, markers: points.map(boundary).join(' ') };
+}
+const canSilence = computed(
+  () =>
+    props.cuts &&
+    'silences' in settings.value &&
+    !original.value &&
+    !settings.value.mute &&
+    settings.value.format !== 'gif' &&
+    !!details.value?.audioTracks,
+);
+const silences = computed(() => (canSilence.value ? (readParts(String(settings.value.silences ?? '')) ?? []) : []));
 const removed = computed(() => (props.cuts && !original.value ? (readParts(String(settings.value.cuts ?? '')) ?? []) : []));
 const end = computed(() =>
   original.value || !settings.value.duration
     ? duration.value
     : Math.min(duration.value, start.value + Number(settings.value.duration)),
 );
+const skipped = computed(() => merged(removed.value));
 /** How much of the source is kept from a moment on. */
 function keptFrom(begin: number): number {
   let left = end.value - begin;
   let at = begin;
-  for (const [a, b] of [...removed.value].sort((x, y) => x[0] - y[0])) {
+  for (const [a, b] of skipped.value) {
     const [from, to] = [Math.max(a, at), Math.min(b, end.value)];
     if (to > from) left -= to - from;
     at = Math.max(at, b);
@@ -110,19 +140,23 @@ const estimate = computed(() => {
   const audio = Number(v.audioKbps ?? rates[String(v.preset)] ?? 128) * tracks;
   return 'About ' + bytes(Math.round(((Number(v.bitrateKbps ?? 0) + audio) * 125 * seconds.value) / Number(v.speed ?? 1)));
 });
-const place = (time: number) => `${(100 * Math.min(time, duration.value)) / (duration.value || 1)}%`;
-function seek(time: number) {
+const time = ref(0);
+const playing = ref(false);
+const loop = ref(false);
+const ratio = ref(0);
+function seek(target: number) {
+  time.value = target;
   const player = source.value;
   if (!player?.readyState) return;
-  if (light.value && (time < offset.value || time > offset.value + player.duration)) {
-    void lighten(time);
+  if (light.value && (target < offset.value || target > offset.value + player.duration)) {
+    void lighten(target);
     return;
   }
-  player.currentTime = Math.max(0, Math.min(time - offset.value, player.duration));
+  player.currentTime = Math.max(0, Math.min(target - offset.value, player.duration || duration.value));
 }
 function setRange(a: number, b: number) {
-  if (a >= b) return false;
-  settings.value = { ...settings.value, start: a || null, duration: b === duration.value ? null : Number((b - a).toFixed(3)) };
+  if (!canEdit.value || b <= a || millis(b - a) <= 0) return false;
+  settings.value = { ...settings.value, start: a || null, duration: b >= duration.value ? null : millis(b - a) };
   source.value?.pause();
   return true;
 }
@@ -134,14 +168,28 @@ function typed(side: 'start' | 'end', event: Event) {
   const field = event.target as HTMLInputElement;
   const value = readTime(field.value);
   if (value !== null && value <= duration.value) trim(side, value);
-  field.value = writeTime(side === 'start' ? start.value : end.value);
+  field.value = boundary(
+    value !== null && value <= duration.value && (side === 'start' ? value < end.value : value > start.value)
+      ? value
+      : side === 'start'
+        ? start.value
+        : end.value,
+  );
 }
-function removeRange() {
-  const parts = [...removed.value, [start.value, end.value] as [number, number]].sort((a, b) => a[0] - b[0]);
-  settings.value = { ...settings.value, cuts: writeParts(parts), start: null, duration: null };
+function select(a: number, b: number) {
+  if (setRange(a, b)) seek(a);
 }
-function keep(i: number) {
-  settings.value = { ...settings.value, cuts: writeParts(removed.value.filter((_, n) => n !== i)) };
+function markRange(key: 'cuts' | 'silences') {
+  const part: Interval = [start.value, end.value];
+  const parts = [...(key === 'cuts' ? removed.value : silences.value), part].sort((a, b) => a[0] - b[0]);
+  settings.value = { ...settings.value, [key]: writeParts(parts), start: null, duration: null };
+}
+function keep(key: 'cuts' | 'silences', i: number) {
+  const parts = key === 'cuts' ? removed.value : silences.value;
+  settings.value = { ...settings.value, [key]: writeParts(parts.filter((_, n) => n !== i)) };
+}
+function nextKept(at: number) {
+  return skipped.value.find(([a, b]) => at >= a && at < b)?.[1] ?? at;
 }
 async function playClip() {
   const player = source.value;
@@ -150,7 +198,8 @@ async function playClip() {
     player.pause();
     return;
   }
-  seek(start.value);
+  if (!seconds.value) return;
+  seek(nextKept(start.value));
   playingClip.value = true;
   try {
     await player.play();
@@ -158,23 +207,58 @@ async function playClip() {
     playingClip.value = false;
   }
 }
-/** Plays over the removed parts, as the result will. */
+/** Native controls play the original. Play selection also skips cuts. The encoded sample includes effects. */
 function checkEnd() {
   const player = source.value;
-  if (!player || !playingClip.value) return;
+  if (!player) return;
   const now = player.currentTime + offset.value;
-  if (now >= end.value) player.pause();
-  else {
-    const part = removed.value.find(([a, b]) => now >= a && now < b);
-    if (part) seek(part[1]);
-  }
+  time.value = now;
+  if (!playingClip.value || player.seeking) return;
+  const next = nextKept(now);
+  if (next >= end.value) {
+    if (loop.value && seconds.value) seek(nextKept(start.value));
+    else player.pause();
+  } else if (next !== now) seek(next);
 }
+
+let frame = 0;
+function follow() {
+  comparison.value?.pause();
+  cancelAnimationFrame(frame);
+  playing.value = true;
+  let previous = 0;
+  function tick(stamp: number) {
+    if (!playing.value) return;
+    if (stamp - previous >= 30) {
+      previous = stamp;
+      checkEnd();
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  frame = requestAnimationFrame(tick);
+}
+function paused() {
+  playing.value = false;
+  cancelAnimationFrame(frame);
+  const again = playingClip.value && loop.value && source.value?.ended && on.value;
+  playingClip.value = false;
+  if (again) void playClip();
+}
+watch(on, (visible) => {
+  if (!visible) paused();
+});
 function readDuration() {
   const player = source.value;
   // Some players run the sound of a picture they can't show.
   if (player instanceof HTMLVideoElement && details.value?.videoTracks && !player.videoWidth) failed.value = true;
+  if (player instanceof HTMLVideoElement && player.videoHeight) ratio.value = player.videoWidth / player.videoHeight;
   const t = player?.duration;
   if (t && Number.isFinite(t) && !light.value) measured.value = t;
+  if (player && t && Number.isFinite(t)) {
+    const position = time.value - offset.value;
+    if (position > 0 && position < t) player.currentTime = position;
+    else time.value = offset.value;
+  }
 }
 
 /** Work that is only looked at: a light copy for the player, and a sample of the result. */
@@ -220,6 +304,7 @@ async function lighten(from: number) {
   const made = await look('light', { op: 'media', format: 'webm', settings: { task: 'proxy', start: begin } });
   if (!made) return;
   const old = light.value;
+  time.value = Math.max(begin, from);
   light.value = { ...made, from: begin };
   release(old);
   failed.value = false;
@@ -242,6 +327,7 @@ async function trySample() {
   if (!made) return;
   if (mine !== sampleVersion) return release(made);
   sampleFailed.value = false;
+  previewAt.value = at;
   sample.value = made;
   guess.value = `About ${bytes(Math.round((made.bytes / length) * (seconds.value / pace.value)))}`;
 }
@@ -256,45 +342,13 @@ function invalidateSample() {
 const identity = (f: OpenedFile) => [f.handle, f.revision];
 watch(() => JSON.stringify([identity(props.file), props.request?.step, props.request?.extras.map(identity)]), invalidateSample);
 onUnmounted(() => {
+  cancelAnimationFrame(frame);
   stop();
   release(light.value);
   invalidateSample();
 });
 
-const thumbCount = 12;
-const film = ref<string[]>([]);
-const wave = ref<number[]>([]);
-watch(
-  [() => props.file.handle, on],
-  ([handle, visible]) => {
-    if (!visible || gif.value) return;
-    if (video.value && !film.value.length)
-      void call('lookAtMedia', { handle, ask: { look: 'film', count: thumbCount, start: 0, end: 0 } })
-        .then((v) => {
-          film.value = v as string[];
-        })
-        .catch(() => undefined);
-    if (details.value?.audioTracks && !wave.value.length)
-      void call('lookAtMedia', { handle, ask: { look: 'wave', points: 600 } })
-        .then((v) => {
-          wave.value = v as number[];
-        })
-        .catch(() => undefined);
-  },
-  { immediate: true },
-);
-watch([loud, wave, on], ([canvas, levels]) => {
-  const context = canvas?.getContext('2d');
-  if (!canvas || !context || !levels.length) return;
-  const { width, height } = canvas;
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = getComputedStyle(canvas).color;
-  const step = width / levels.length;
-  levels.forEach((v, i) => {
-    const h = Math.max(1, (v / 100) * height);
-    context.fillRect(i * step, (height - h) / 2, Math.max(1, step - 0.6), h);
-  });
-});
+const { film, wave, region } = useClipOverview(() => props.file, on, playing, video, gif);
 </script>
 
 <template>
@@ -321,27 +375,54 @@ watch([loud, wave, on], ([canvas, levels]) => {
           </button>
         </div>
         <img v-else-if="gif" :src="src" alt="Original animation" @error="failed = true" />
-        <component
-          v-else
-          :is="video ? 'video' : 'audio'"
-          ref="source"
-          :src="src"
-          controls
-          playsinline
-          preload="metadata"
-          aria-label="Original media"
-          @vue:before-unmount="unload"
-          @error="failed = true"
-          @loadedmetadata="readDuration"
-          @timeupdate="checkEnd"
-          @pause="playingClip = false"
-          @emptied="playingClip = false"
-        />
+        <div v-else :class="{ screen: video }">
+          <div :class="{ frame: video && ratio }" :style="video && ratio ? { '--ratio': String(ratio) } : undefined">
+            <component
+              :is="video ? 'video' : 'audio'"
+              ref="source"
+              :src="src"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Original media"
+              @vue:before-unmount="unload"
+              @error="failed = true"
+              @loadedmetadata="readDuration"
+              @timeupdate="checkEnd"
+              @play="follow"
+              @pause="paused"
+              @emptied="paused"
+            />
+            <VideoGuide
+              v-if="
+                video &&
+                ratio &&
+                !locked &&
+                !original &&
+                settings.crop &&
+                settings.crop !== 'none' &&
+                (settings.fit ?? 'crop') === 'crop'
+              "
+              v-model="settings"
+            />
+          </div>
+        </div>
       </figure>
       <figure v-if="!output && sample">
         <figcaption class="num"><strong>Estimated full file from sample</strong> {{ guess }}</figcaption>
         <p v-if="sampleFailed" class="muted">This player can’t show the sample. The size is an estimate from it.</p>
         <img v-else-if="settings.format === 'gif'" :src="sample.url" alt="Sample animation" />
+        <AudioCompare
+          v-else-if="!props.video && sample.handle && request?.step.op === 'media'"
+          :key="sample.handle"
+          ref="comparison"
+          :sample="sample"
+          :file="file"
+          :at="previewAt"
+          :settings="request.step.settings"
+          @play="pauseSource"
+          @failed="sampleFailed = true"
+        />
         <component
           v-else
           :is="props.video ? 'video' : 'audio'"
@@ -381,71 +462,133 @@ watch([loud, wave, on], ([canvas, levels]) => {
       <button v-if="!gif && !failed && seconds" type="button" class="link" @click="playClip">
         {{ playingClip ? 'Pause' : 'Play selection' }}
       </button>
+      <button
+        v-if="!gif && !failed && seconds && range"
+        type="button"
+        class="link loop"
+        :aria-pressed="loop"
+        @click="loop = !loop"
+      >
+        Loop
+      </button>
       <button v-if="busy" type="button" class="link" @click="stop">Cancel</button>
       <button v-if="!output && !locked && request" type="button" class="link" :disabled="!!busy" @click="trySample">
         {{ busy === 'sample' ? 'Making a sample…' : 'Try 5 seconds' }}
       </button>
     </div>
-    <div v-if="duration > 0.001 && (film.length || wave.length)" class="line">
-      <div v-if="film.length" class="film">
-        <img v-for="(p, i) in film" :key="i" :src="p || undefined" alt="" />
-      </div>
-      <canvas v-if="wave.length" ref="loud" class="loud" width="1200" height="60" aria-hidden="true" />
-      <template v-if="!locked && !original">
-        <span v-for="(p, i) in removed" :key="i" class="gone" :style="{ left: place(p[0]), width: place(p[1] - p[0]) }"></span>
-        <span
-          v-if="range"
-          class="region"
-          :style="{ left: place(start), right: 100 * (1 - Math.min(end, duration) / duration) + '%' }"
-        ></span>
-      </template>
-      <div v-if="!gif && !failed" class="stops">
-        <button
-          v-for="i in thumbCount"
-          :key="i"
-          type="button"
-          :aria-label="'Seek to ' + writeTime(((i - 0.5) * duration) / thumbCount)"
-          @click="seek(((i - 0.5) * duration) / thumbCount)"
-        ></button>
-      </div>
-    </div>
-    <template v-if="range && !locked && !original && duration > 0.001">
-      <div v-for="side in ['start', 'end'] as const" :key="side" class="mark num">
-        <span aria-hidden="true">{{ side === 'start' ? 'Start' : 'End' }}</span>
-        <input
-          type="range"
-          :aria-label="side === 'start' ? 'Start' : 'End'"
-          :min="side === 'start' ? 0 : start + 0.001"
-          :max="side === 'start' ? Math.max(0, end - 0.001) : duration"
-          step="0.001"
-          :value="side === 'start' ? start : end"
-          :aria-valuetext="writeTime(side === 'start' ? start : end)"
-          @input="trim(side, ($event.target as HTMLInputElement).valueAsNumber)"
-        />
-        <input
-          class="input time"
-          :aria-label="side === 'start' ? 'Start time' : 'End time'"
-          :value="writeTime(side === 'start' ? start : end)"
-          @change="typed(side, $event)"
-        />
+    <ClipTimeline
+      v-if="!gif && duration > 0.001"
+      :duration="duration"
+      :time="time"
+      :start="start"
+      :end="end"
+      :removed="removed"
+      :markers="marks"
+      :markable="canEdit && cuts"
+      @markers="setMarks"
+      @separate="emit('separate', marks.map(boundary).join(' '))"
+      :silences="silences"
+      :video="video"
+      :fps="details?.variable ? undefined : details?.fps"
+      :wave="wave"
+      :film="film"
+      :editable="canEdit"
+      :playable="!failed"
+      :playing="playing"
+      @view="region = $event"
+      @seek="seek"
+      @select="select"
+      @play="playClip"
+    />
+    <template v-if="canEdit">
+      <div class="bounds">
+        <div
+          v-for="side in ['start', 'end'] as const"
+          :key="side"
+          class="mark num"
+          :data-media-field="side === 'start' ? 'start' : 'duration'"
+        >
+          <span aria-hidden="true">{{ side === 'start' ? 'Start' : 'End' }}</span>
+          <input
+            type="range"
+            :aria-label="side === 'start' ? 'Start' : 'End'"
+            :min="side === 'start' ? 0 : start + 0.001"
+            :max="side === 'start' ? Math.max(0, end - 0.001) : duration"
+            step="0.001"
+            :value="side === 'start' ? start : end"
+            :aria-valuetext="boundary(side === 'start' ? start : end)"
+            @input="trim(side, ($event.target as HTMLInputElement).valueAsNumber)"
+          />
+          <input
+            class="input time"
+            :aria-label="side === 'start' ? 'Start time' : 'End time'"
+            :value="boundary(side === 'start' ? start : end)"
+            @change="typed(side, $event)"
+          />
+        </div>
       </div>
       <ul v-if="removed.length" class="parts" aria-label="Removed parts">
         <li v-for="(p, i) in removed" :key="i" class="num">
-          {{ writeTime(p[0]) }} – {{ writeTime(p[1])
-          }}<button type="button" class="icon-btn" :aria-label="`Keep ${writeTime(p[0])} to ${writeTime(p[1])}`" @click="keep(i)">
+          {{ boundary(p[0]) }} – {{ boundary(p[1])
+          }}<button
+            type="button"
+            class="icon-btn"
+            :aria-label="`Keep ${boundary(p[0])} to ${boundary(p[1])}`"
+            @click="keep('cuts', i)"
+          >
+            <AppIcon name="close" :size="14" />
+          </button>
+        </li>
+      </ul>
+      <ul v-if="silences.length" class="parts" aria-label="Silenced parts">
+        <li v-for="(p, i) in silences" :key="i" class="num">
+          Silent {{ boundary(p[0]) }} – {{ boundary(p[1]) }}
+          <button
+            type="button"
+            class="icon-btn"
+            :aria-label="`Restore sound from ${boundary(p[0])} to ${boundary(p[1])}`"
+            @click="keep('silences', i)"
+          >
             <AppIcon name="close" :size="14" />
           </button>
         </li>
       </ul>
       <div class="row">
-        <span class="hint grow">{{
-          batch ? 'These times apply to every file.' : cuts ? 'Keep this range, or take it out and mark the next one.' : ''
-        }}</span>
-        <button v-if="cuts" type="button" class="link" :disabled="start === 0 && end === duration" @click="removeRange">
+        <button
+          v-if="cuts"
+          data-media-field="cuts"
+          type="button"
+          class="link"
+          :disabled="start === 0 && end === duration"
+          @click="markRange('cuts')"
+        >
           Remove this range
         </button>
+        <button
+          v-if="canSilence"
+          data-media-field="silences"
+          type="button"
+          class="link"
+          :disabled="start === 0 && end === duration"
+          title="Mute this range in the result and keep its length"
+          @click="markRange('silences')"
+        >
+          Silence range
+        </button>
+        <span class="grow"></span>
         <button type="button" class="link" @click="settings = { ...settings, start: null, duration: null }">Reset range</button>
       </div>
+      <p v-if="batch" class="hint">These times apply to every file.</p>
+      <p v-if="canSilence && request" class="hint">
+        Play selection skips cuts in the original. Try 5 seconds to hear edits. Fade out applies to the full export.
+      </p>
+      <ReviewPauses
+        v-if="canSilence && wave.length && !props.video"
+        :wave="wave"
+        :duration="duration"
+        :removed="removed"
+        @select="select"
+      />
     </template>
   </section>
 </template>
@@ -453,11 +596,15 @@ watch([loud, wave, on], ([canvas, levels]) => {
 <style scoped>
 .preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  padding: 16px;
+  padding: 12px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--r-l);
+}
+.preview > .row {
+  flex-wrap: wrap;
 }
 .players {
   display: flex;
@@ -487,59 +634,35 @@ img {
   object-fit: contain;
   background: #101613;
 }
-.line {
+.screen {
+  --frame-height: clamp(148px, calc(100vh - 535px), 540px);
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  background: #101613;
+  border-radius: 8px;
+  min-height: var(--frame-height);
+}
+.frame {
   position: relative;
-  overflow: hidden;
-  border-radius: 6px;
-  background: var(--stage);
+  width: min(100%, calc(var(--frame-height) * var(--ratio)));
+  aspect-ratio: var(--ratio);
 }
-.film {
+.frame video {
+  height: 100%;
+}
+.loop {
+  padding: 3px 8px;
+  border-radius: var(--r-s);
+}
+.loop[aria-pressed='true'] {
+  background: var(--action);
+  color: var(--on-action);
+}
+.bounds {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  height: 44px;
-}
-.film img {
-  width: 100%;
-  height: 44px;
-  object-fit: cover;
-  border-radius: 0;
-  background: none;
-}
-.loud {
-  display: block;
-  width: 100%;
-  height: 34px;
-  color: var(--action);
-}
-.region,
-.gone,
-.stops {
-  position: absolute;
-  inset-block: 0;
-}
-.region {
-  border: 3px solid var(--action);
-  border-radius: 6px;
-  box-shadow: 0 0 0 100vw #0008;
-  pointer-events: none;
-}
-.gone {
-  background: repeating-linear-gradient(135deg, var(--danger) 0 3px, transparent 3px 8px);
-  opacity: 0.75;
-  pointer-events: none;
-}
-.stops {
-  inset-inline: 0;
-  display: grid;
-  grid-template-columns: repeat(12, 1fr);
-}
-.stops button {
-  cursor: pointer;
-  background: transparent;
-}
-.stops button:hover,
-.stops button:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--focus);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 8px 18px;
 }
 .parts {
   display: flex;
@@ -557,7 +680,7 @@ img {
 }
 .mark {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) 92px;
+  grid-template-columns: 36px minmax(0, 1fr) 110px;
   align-items: center;
   gap: 10px;
 }

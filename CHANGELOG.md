@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.10.0 · Image, Video and Audio Studios
+
+- **Image Studio** keeps pictures, text and shapes on editable layers. Adjust light with **Auto enhance**, compare the result, and move or group items together. Cropping and turning a marked picture keep privacy covers in place or stop the edit.
+- **Video Studio** lets you zoom into a clip, mark split points and position a subject inside a square, portrait or landscape frame. The **Original** quality choice warns you if copying the streams would leave out edits.
+- **Audio Studio** lets you listen to a range on repeat, review quiet parts, reduce steady noise and adjust voice levels. Silence a range to keep later words in time, or remove it to shorten the recording.
+- With one saved source open, use **Project → Save project** to keep your edits separately. Open the unchanged original and choose **Project → Open project** to continue. Keep placed pictures too. A project can contain private text. Share the finished copy instead.
+
 ## 1.9.0 · Review a cleanup and see what changed
 
 - Computer Care suggests only recognised caches that apps can rebuild. Check what will move and why, or leave everything in place.

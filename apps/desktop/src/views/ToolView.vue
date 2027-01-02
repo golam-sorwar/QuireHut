@@ -1,13 +1,12 @@
 <script setup lang="ts">
 /** Any form tool: files on the left, settings and the result on the right. */
-import { computed, nextTick, useTemplateRef, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, useId, useTemplateRef, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { PdfTask } from '@/lib/pdfTask';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import SendTo from '@/components/work/SendTo.vue';
-import ClipPreview from '@/components/ClipPreview.vue';
 import FileList from '@/components/FileList.vue';
 import MergePages from '@/components/MergePages.vue';
 import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
@@ -19,6 +18,9 @@ import SplitPreview from '@/components/SplitPreview.vue';
 import ResultPanel from '@/components/ResultPanel.vue';
 import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
+import { copyConflicts, copyProblem } from '@/lib/media';
+import { videoControlKeys } from '@/lib/videoStudio';
+import { audioControlKeys } from '@/lib/audioStudio';
 import { settingsAt } from '@/lib/components';
 import { describe } from '@/lib/describe';
 import { exact, plural, stem } from '@/lib/format';
@@ -58,6 +60,13 @@ import {
 } from '@/lib/mergePages';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { toolById, problems, type Tool, type Values } from '@/lib/tools';
+const ClipPreview = defineAsyncComponent(() => import('@/components/ClipPreview.vue'));
+import { MEDIA_HISTORY_BYTES } from '@/lib/mediaHistory';
+import { mediaProject, readMediaProject } from '@/lib/studioProject';
+const StudioProject = defineAsyncComponent(() => import('@/components/StudioProject.vue'));
+const MediaHeader = defineAsyncComponent(() => import('@/components/MediaHeader.vue'));
+const VideoControls = defineAsyncComponent(() => import('@/components/VideoControls.vue'));
+const AudioControls = defineAsyncComponent(() => import('@/components/AudioControls.vue'));
 const props = defineProps<{
   id: string;
   tool: Extract<Tool, { view: 'form' }>;
@@ -112,6 +121,8 @@ const files = ref<OpenedFile[]>([...props.files]),
   extra = ref<OpenedFile | null>(null),
   beside = ref<OpenedFile[]>([]),
   advanced = ref(false);
+const requested = typeof values.value.$focus === 'string' ? values.value.$focus : '';
+delete values.value.$focus;
 const usable = computed(() => files.value.filter((f) => f.handle && !f.error));
 watch(
   () => usable.value[0]?.handle,
@@ -154,7 +165,50 @@ const nextPdf = computed(() => {
 function compress(handle: string) {
   void compressResult(handle, () => activeId.value === props.id && nextPdf.value?.handle === handle);
 }
+function openMediaProject(data: string) {
+  const restored = readMediaProject(tool.value.fields, data);
+  if (!restored) return false;
+  if (2 * JSON.stringify(values.value).length > MEDIA_HISTORY_BYTES) return 'tooLarge';
+  values.value = restored;
+  return true;
+}
 const media = computed(() => tool.value.group === 'Video Tools' || tool.value.group === 'Audio Tools');
+const video = computed(() => tool.value.id === 'convert-video');
+const converting = computed(() => video.value || tool.value.id === 'convert-audio');
+// Dragging may replace the whole form repeatedly. Keep each drag as a single Undo.
+let serial = 0;
+const gesture = ref(0);
+function startGesture(e: PointerEvent) {
+  gesture.value =
+    media.value && e.target instanceof Element && e.target.closest('input[type="range"],[role="slider"]') ? ++serial : 0;
+}
+function endGesture() {
+  const active = gesture.value;
+  if (active)
+    void nextTick(() => {
+      if (gesture.value === active) gesture.value = 0;
+    });
+}
+const library = ref(props.files.length > 1);
+const focusMode = ref(false);
+const fileList = useTemplateRef<InstanceType<typeof FileList>>('fileList');
+const mediaForm = useId();
+const conflicts = computed(() => (video.value ? copyConflicts(tool.value.fields, values.value) : []));
+const previousQuality = ref('balanced');
+watch(
+  () => values.value.preset,
+  (next, previous) => {
+    if (next === 'original' && typeof previous === 'string' && previous !== 'original') previousQuality.value = previous;
+  },
+);
+function clearEdits() {
+  const clean = firstValues(tool.value.fields);
+  const old = values.value;
+  for (const f of tool.value.fields) {
+    if (!f.when || f.when(old) || f.key === 'markers' || /^(mail|chat)/.test(f.key)) clean[f.key] = old[f.key]!;
+  }
+  values.value = clean;
+}
 const merging = computed(() => tool.value.id === 'merge');
 const mergeSelections = ref<Record<string, MergePageSlot[]>>({});
 const expandedMerge = ref<string[]>([]);
@@ -198,8 +252,15 @@ const current = computed(() => usable.value[index.value]);
 const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.value)?.items[index.value]?.outputs[0] : undefined));
 /** Pictures and subtitles taken from a video are looked at like pages, not played. */
 const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name ?? ''));
-watch(files, () => {
-  index.value = 0;
+watch(files, (next, before) => {
+  if (media.value && next.length > 1 && next.length > before.length) library.value = true;
+  const previous = media.value && before.filter((f) => f.handle && !f.error)[index.value];
+  index.value = previous
+    ? Math.max(
+        0,
+        usable.value.findIndex((f) => f.handle === previous.handle),
+      )
+    : 0;
   const tab = tabs.find((t) => t.id === props.id);
   if (tab?.kind === 'tool' && tool.value.id !== 'command') {
     const list = usable.value;
@@ -325,6 +386,45 @@ async function follow(key: string) {
   if (more) values.value = { ...values.value, ...more };
 }
 const visible = computed(() => tool.value.fields.filter((f) => !f.when || f.when(values.value)));
+const standard = computed(() => {
+  if (!converting.value) return visible.value;
+  const details = current.value?.info?.type === 'media' && current.value.info.details;
+  return visible.value.filter((f) => {
+    if (f.key === 'silences') return !!wrong.value.silences || !details || !details.duration || !details.audioTracks;
+    if (['start', 'duration'].includes(f.key) && details && details.duration > 0.001 && !wrong.value[f.key]) return false;
+    return !audioControlKeys.has(f.key) && f.key !== 'speed' && !(video.value && videoControlKeys.has(f.key));
+  });
+});
+function separate(times: string) {
+  if (!current.value) return;
+  openTool(video.value ? 'split-video' : 'split-audio', [current.value], {
+    by: 'times',
+    times,
+    ...(video.value ? { preset: 'high' } : {}),
+  });
+}
+let pendingFocus = requested;
+function showControl(key: string) {
+  const field = tool.value.fields.find((f) => f.key === key);
+  if (!field) return;
+  focusMode.value = false;
+  if (field.advanced && standard.value.includes(field)) advanced.value = true;
+  if (values.value.preset === 'original' && !visible.value.includes(field)) key = 'preset';
+  void nextTick(() => {
+    if (activeId.value !== props.id) return;
+    const owner = root.value?.querySelector<HTMLElement>(`[data-media-field="${key}"]`);
+    if (!owner) return;
+    const group = owner.closest('details');
+    if (group) group.open = true;
+    const selector = 'button:enabled,input:enabled,select:enabled,textarea:enabled';
+    (owner.matches(selector) ? owner : owner.querySelector<HTMLElement>(selector))?.focus();
+    pendingFocus = '';
+  });
+}
+function focusEntry() {
+  if (media.value && pendingFocus) showControl(pendingFocus);
+}
+onMounted(focusEntry);
 const missing = computed(() =>
   tool.value.id === 'remove-background' && values.value.by !== 'wall' && capabilities.value && !capabilities.value.background
     ? 'The background model isn’t installed.'
@@ -421,7 +521,10 @@ async function run() {
       return;
     }
   }
-  if (need.value || Object.keys(wrong.value).length || (splitting.value && !splitReady.value)) return;
+  const error = Object.keys(wrong.value)[0];
+  if (media.value && error) showControl(error);
+  if (need.value || error || (splitting.value && !splitReady.value)) return;
+  focusMode.value = false;
   starting.value = true;
   leftOut.value = [...omitted.value];
   followRun = !!root.value?.contains(document.activeElement);
@@ -486,6 +589,23 @@ watch([left, outputs], async ([show, list], [, old]) => {
 /** The list changed after this result was made. */
 const stale = ref(false);
 const drafts = computed(() => outputs.value.some((o) => !o.saved));
+const mediaState = () => JSON.stringify(tool.value.fields.map((field) => values.value[field.key]));
+const initialState = converting.value ? mediaState() : '';
+const keptState = ref('');
+function markKept() {
+  keptState.value = mediaState();
+}
+function mediaDirty() {
+  if (!converting.value || !usable.value.length) return false;
+  const data = mediaState();
+  return data !== initialState && data !== keptState.value;
+}
+watch(
+  () => converting.value && !stale.value && outputs.value.length > 0 && !drafts.value,
+  (saved) => {
+    if (saved) markKept();
+  },
+);
 const busy = () => starting.value || underWay(job.value) || saving.value;
 const issue = computed(() => usable.value.map(sourceProblem).find(Boolean));
 const signedMerge = computed(() => merging.value && usable.value.some((f) => f.info?.type === 'pdf' && f.info.signed));
@@ -507,7 +627,7 @@ if (props.dock) {
     { deep: 2 },
   );
 } else {
-  unsaved.set(props.id, () => drafts.value);
+  unsaved.set(props.id, () => drafts.value || mediaDirty());
   running.set(props.id, busy);
 }
 watch([files, mergeSelections], () => {
@@ -521,15 +641,55 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div ref="root" class="tool split" :class="{ docked: dock }">
+  <div
+    ref="root"
+    class="tool split"
+    @pointerdown.capture="startGesture"
+    @pointerup.capture="endGesture"
+    @pointercancel.capture="endGesture"
+    @keydown.capture="gesture = 0"
+    :class="{ docked: dock, studio: media, focused: media && focusMode }"
+    :data-studio="media ? (tool.group === 'Video Tools' ? 'video' : 'audio') : undefined"
+  >
+    <MediaHeader
+      v-if="media"
+      :tab="id"
+      :gesture="gesture"
+      v-model="values"
+      v-model:library="library"
+      v-model:focus="focusMode"
+      :tool="tool"
+      :current="current"
+      :files="usable"
+      :locked="!!job || starting"
+      @add="fileList?.pick()"
+      @control="showControl"
+    >
+      <template #actions>
+        <StudioProject
+          v-if="converting && current && files.length === 1 && !second"
+          :studio="video ? 'video' : 'audio'"
+          :file="current"
+          :disabled="!!job || starting"
+          :pack="() => mediaProject(tool.fields, values)"
+          :restore="openMediaProject"
+          @kept="markKept"
+        />
+        <SendTo v-if="current" :key="current.handle" :file="current" />
+        <button v-if="!job" type="submit" class="btn primary" :form="mediaForm" :disabled="starting || !!issue || !!need">
+          <AppIcon name="export" :size="17" />{{ typeof tool.button === 'string' ? tool.button : tool.button(values) }}
+        </button>
+      </template>
+    </MediaHeader>
     <div
       class="work"
       :class="{
         'scroll with-media': (media && current) || weighing || expandedMergeFiles.length > 0,
         tall: weighing,
+        loaded: media && current,
       }"
     >
-      <header>
+      <header v-if="!media">
         <h1>{{ splitChoice ? 'Split PDF' : tool.name }}</h1>
         <p class="muted">{{ tool.summary }}</p>
       </header>
@@ -549,6 +709,8 @@ onUnmounted(() => {
       </div>
       <FileList
         v-if="!tool.blank && !(dock && job)"
+        v-show="!media || !current || (library && !focusMode)"
+        ref="fileList"
         v-model="files"
         @picked="afterPick"
         :kinds="tool.kinds"
@@ -556,6 +718,16 @@ onUnmounted(() => {
         :ordered="tool.ordered"
       >
         <template #row="{ file }">
+          <button
+            v-if="media && file.handle && !file.error"
+            type="button"
+            class="icon-btn preview-item"
+            :aria-label="'Preview ' + file.name"
+            :aria-pressed="current?.handle === file.handle"
+            @click="index = usable.indexOf(file)"
+          >
+            <AppIcon :name="current?.handle === file.handle ? 'check' : 'play'" :size="16" />
+          </button>
           <button
             v-if="merging && !job && isExpandablePdf(file)"
             :disabled="starting"
@@ -583,7 +755,7 @@ onUnmounted(() => {
           @collapse="collapseMergePages(file.handle)"
         />
       </template>
-      <p v-if="issue" class="note warn" role="alert">{{ issue }}</p>
+      <p v-if="issue && !media" class="note warn" role="alert">{{ issue }}</p>
       <template v-if="merging && usable.length && !job">
         <p class="hint">{{ stem(usable[0]!.name) }}-merged.pdf · {{ plural(mergePageCount, 'page') }}</p>
         <p v-if="signedMerge" class="note warn">Signatures on the originals do not certify the merged copy.</p>
@@ -617,14 +789,13 @@ onUnmounted(() => {
         @report="changedPage = largestChangePage($event)"
       />
       <ResultPreview v-if="media && taken && !/\.(srt|vtt)$/.test(outputs[0]?.name ?? '')" :key="job" :outputs="outputs" />
-      <template v-else-if="media && current">
+      <div v-else-if="media && current" class="stage scroll">
         <label v-if="usable.length > 1" class="row"
           >Preview
           <select class="select grow" v-model="index">
             <option v-for="(item, i) in usable" :key="item.handle" :value="i">{{ item.name }}</option>
           </select>
         </label>
-        <SendTo :key="'send-' + current.handle" :file="current" />
         <ClipPreview
           v-model="values"
           :key="current.handle"
@@ -636,8 +807,10 @@ onUnmounted(() => {
           :range="has('start')"
           :cuts="has('cuts')"
           :request="sampled"
+          @separate="separate"
+          @vue:mounted="focusEntry"
         />
-      </template>
+      </div>
       <template v-else-if="comparedPair">
         <label v-if="outputs.length > 1" class="row">
           Compare file
@@ -655,7 +828,8 @@ onUnmounted(() => {
       <ResultPreview v-else-if="outputs.length" :key="job" :outputs="outputs" />
       <SizeReport v-if="weighing && left && results.length" :files="results" :ask="sizeAsk(values)" title="What is still large" />
     </div>
-    <aside class="inspector scroll" aria-label="Settings">
+    <aside v-show="!media || !focusMode" class="inspector scroll" aria-label="Settings">
+      <p v-if="media && issue" class="note warn" role="alert">{{ issue }}</p>
       <p v-if="stale" class="hint" role="status">
         The file list has changed since this result was made. Save it, or choose Change settings to run again.
       </p>
@@ -708,7 +882,39 @@ onUnmounted(() => {
           <button type="button" class="btn wide" @click="take(w)">{{ w.label }}</button><span class="hint">{{ w.hint }}</span>
         </div>
       </div>
-      <form v-if="!job" class="stack form" @submit.prevent="run">
+      <form v-if="!job" :id="media ? mediaForm : undefined" class="stack form" @submit.prevent="run">
+        <template v-if="media">
+          <header v-if="!converting || !current">
+            <h2>{{ current ? tool.name : tool.group === 'Video Tools' ? 'Video Studio' : 'Audio Studio' }}</h2>
+            <p class="hint">{{ tool.summary }}</p>
+          </header>
+          <div v-if="conflicts.length" class="note warn stack" role="alert">
+            <span>{{ copyProblem }}</span>
+            <span class="hint">{{ conflicts.map((f) => f.label).join(' · ') }}</span>
+            <button type="button" class="btn" @click="values.preset = previousQuality">Keep edits and convert</button>
+            <button type="button" class="link" @click="clearEdits">Clear edits and copy streams</button>
+          </div>
+          <p v-else-if="video && values.preset === 'original'" class="hint">
+            Choose another quality to trim, reframe or adjust the sound.
+          </p>
+          <VideoControls
+            v-if="video"
+            :all="tool.fields"
+            v-model="values"
+            :fields="visible"
+            :wrong="wrong"
+            @vue:mounted="focusEntry"
+          />
+          <AudioControls
+            v-if="converting"
+            v-model="values"
+            :fields="visible"
+            :wrong="wrong"
+            :video="video"
+            @vue:mounted="focusEntry"
+          />
+          <h2 v-if="converting">Export copy</h2>
+        </template>
         <div v-if="second" class="field">
           <span class="label">{{ second.label }}</span><button type="button" class="btn wide" @click="pickExtra">
             <AppIcon name="open" :size="18" /><span class="clip">{{ extra?.name ?? 'Choose…' }}</span></button
@@ -718,9 +924,10 @@ onUnmounted(() => {
         <p v-for="x in inside" :key="x.name" class="hint">
           <template v-if="usable.length > 1">{{ x.name }}. </template>{{ x.text }}
         </p>
-        <template v-for="f in visible" :key="f.key"
+        <template v-for="f in standard" :key="f.key"
           ><ToolField
             v-if="!f.advanced || advanced"
+            :data-media-field="media ? f.key : undefined"
             v-model="values[f.key]!"
             :field="f"
             :problem="tried ? wrong[f.key] : undefined"
@@ -728,7 +935,7 @@ onUnmounted(() => {
         /></template>
         <SavedSettings v-if="tool.kept" v-model="values" :tool="tool" :blocked="Object.keys(wrong).length > 0" />
         <button
-          v-if="tool.fields.some((f) => f.advanced)"
+          v-if="(media ? standard : tool.fields).some((f) => f.advanced)"
           type="button"
           class="link start"
           :aria-expanded="advanced"
@@ -744,7 +951,7 @@ onUnmounted(() => {
         >
         <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
         <TrackPlan
-          v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
+          v-if="media && current && asked && !['stills', 'sheet', 'captions'].includes(String(task))"
           :file="current"
           :step="asked?.step ?? null"
         />
@@ -769,6 +976,7 @@ onUnmounted(() => {
         <div v-if="missing" class="note warn"><AppIcon name="warning" :size="18" />{{ missing }}</div>
         <button v-if="missing" type="button" class="link start" @click="addModels">Add models from this computer</button>
         <button
+          v-if="!media"
           type="submit"
           class="btn primary big wide"
           :disabled="
@@ -809,6 +1017,89 @@ onUnmounted(() => {
   </div>
 </template>
 <style scoped>
+.studio .note.stack {
+  display: grid;
+}
+.tool.studio {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+}
+.studio > :deep(.studio-head) {
+  grid-column: 1 / -1;
+}
+.tool.studio.focused {
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio .inspector {
+  padding: 14px 16px 24px;
+  min-width: 0;
+}
+.studio .form {
+  gap: 14px;
+}
+.studio .work {
+  min-width: 0;
+  padding: 16px;
+}
+.studio .work.loaded {
+  flex-direction: row;
+  padding: 0;
+  gap: 0;
+  background: var(--stage);
+}
+.loaded :deep(.files) {
+  flex: 0 0 clamp(230px, 21vw, 305px);
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  border-radius: 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  padding: 12px;
+}
+.loaded :deep(.files header),
+.loaded :deep(.files li) {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.loaded :deep(.files .grow) {
+  min-width: 90px;
+}
+.loaded :deep(.files li:has(.preview-item[aria-pressed='true'])) {
+  background: var(--light);
+  color: var(--accent);
+}
+.stage {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+}
+.stage > .row {
+  margin-bottom: 10px;
+}
+.stage > .row .select {
+  min-width: 0;
+}
+@media (max-width: 1180px) {
+  .studio .work.loaded {
+    flex-direction: column;
+  }
+  .loaded :deep(.files) {
+    flex: none;
+    max-height: 35%;
+    padding: 8px;
+    overflow-y: auto;
+  }
+}
+@media (max-width: 760px) {
+  .stage {
+    overflow: visible;
+  }
+  .loaded :deep(.files) {
+    max-height: 240px;
+  }
+}
+
 .switch {
   display: flex;
   gap: 4px;

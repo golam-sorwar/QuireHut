@@ -12,6 +12,7 @@ const paths = {
   scan: 'M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M8 9h8m-4 0v7',
   table: 'M3 4h18v16H3zM3 9h18M3 14h18M12 4v16',
   text: 'M4 3h16v18H4zM8 8h8M8 12h8M8 16h4',
+  wave: 'M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4',
   media: 'M3 5h18v14H3zM10 9l5 3-5 3z',
   mail: 'M3 5h18v14H3zM3 6l9 7 9-7',
   terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',

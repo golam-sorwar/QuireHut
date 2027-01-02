@@ -20,7 +20,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-PDFs open in **PDF Studio**. Pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
+PDFs open in **PDF Studio**. Pictures open in separate [Image Studio](guides/images-scans.md#image-studio) tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files open in [Video Studio](guides/media-capture.md#video-studio) or [Audio Studio](guides/media-capture.md#audio-studio). Opening more than five files offers **Batch** or opening all.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -109,7 +109,7 @@ To capture from another program, choose keys in **Settings → Shortcuts → In 
 
 ## Convert video or extract audio
 
-Open **All tools → Video Tools → Convert and compress video** or **All tools → Audio Tools → Convert and extract audio**. Choose a file, output format and any trim settings. Nothing else needs to be installed. To save the soundtrack, select a video in the audio tool.
+Choose **Video Studio** or **Audio Studio** on Home. Search also understands **Convert and compress video** and **Convert and extract audio**. Choose a file, output format and any trim settings. Nothing else needs to be installed. To save the soundtrack, select a video in the audio tool.
 
 - **Keep a link to the original.** Choose **Send to** above the preview to link the selected file to a note or reminder. If you have several files open, check the name in the list first.
 - **See what happens first.** Below the settings, every track is listed as copied, converted or left out. **Try 5 seconds** makes a short sample and estimates the size.

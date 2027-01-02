@@ -412,7 +412,7 @@ onMounted(refreshHistory);
               <button type="button" class="card" @click="openTool(t.id)">
                 <span class="ic"><AppIcon :name="t.icon" :size="22" /></span
                 ><span class="grow"
-                  ><strong>{{ t.name }}</strong
+                  ><strong>{{ searchLabel('', t) }}</strong
                   ><span>{{ t.summary }}</span></span
                 >
               </button>

@@ -74,9 +74,11 @@ const narrow = ref(false),
   inStudio = computed(
     () =>
       !!apiFrame.value ||
-      (active.value.kind === 'document' && active.value.session.info.type === 'pdf') ||
+      (active.value.kind === 'document' && ['pdf', 'image'].includes(active.value.session.info.type)) ||
       (active.value.kind === 'tool' &&
-        ['pdf-studio', 'document-studio', 'data-studio', 'notes', 'capture'].includes(active.value.tool)),
+        ['pdf-studio', 'document-studio', 'data-studio', 'notes', 'capture', 'convert-video', 'convert-audio'].includes(
+          active.value.tool,
+        )),
   ),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {

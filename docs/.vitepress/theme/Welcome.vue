@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
 import Icon from './Icon.vue'
-import { CURRENT_RELEASE } from './catalog.js'
+import { CURRENT_RELEASE, isInRelease } from './catalog.js'
 import { setStill, still } from './motion.js'
 import pdf from '../../screenshots/show-pdf.webp'
 import spreadsheet from '../../screenshots/spreadsheet-studio.webp'
@@ -16,6 +16,16 @@ import banner from '../../screenshots/images-banner.jpg'
 import square from '../../screenshots/images-square.jpg'
 import portrait from '../../screenshots/images-portrait.jpg'
 
+import imageStudio from '../../screenshots/image-studio.webp'
+import videoStudio from '../../screenshots/video-studio.webp'
+import audioStudio from '../../screenshots/audio-studio.webp'
+
+const studios = isInRelease('1.10.0') ? [
+  ['image-studio', 'Image Studio', 'image', '/guides/images-scans.html#image-studio', imageStudio, 'Adjust light and colour, arrange layers and compare the result.'],
+  ['video-studio', 'Video Studio', 'media', '/guides/media-capture.html#video-studio', videoStudio, 'Trim on the timeline and choose a frame for a phone or a wide screen.'],
+  ['audio-studio', 'Audio Studio', 'wave', '/guides/media-capture.html#audio-studio', audioStudio, 'Loop a range, review pauses and adjust voice levels.']
+] : []
+
 const DOWNLOAD_URL = 'https://quirehut.golamsorwar.com/start.html'
 
 const tools = [
@@ -23,7 +33,8 @@ const tools = [
   ['data', 'Spreadsheets', 'table', '/guides/spreadsheets.html'],
   ['docs', 'Documents', 'text', '/guides/documents.html'],
   ['notes', 'Notes', 'book', '/guides/notes.html'],
-  ['images', 'Images', 'image', '/guides/images-scans.html#resize-an-image'],
+  ...studios,
+  ['images', studios.length ? 'Compare photos' : 'Images', 'image', '/guides/images-scans.html#resize-an-image'],
   ['dev', 'Developer', 'code', '/developer-tools.html']
 ]
 const current = ref('pdf')
@@ -186,6 +197,13 @@ const help = [
             </a>
             <p class="q-note q-note-a"><strong>Plain local files</strong>Markdown notes stored in your chosen folder</p>
             <p class="q-note q-note-b"><strong>Tasks &amp; links</strong>Reminders that jump back to PDF pages or cells</p>
+          </div>
+
+          <div v-for="[id, name, , , shot, description] in studios" :id="'scene-' + id" :key="id" class="q-scene q-scene-pdf" :class="{ on: current === id }" :inert="current !== id ? '' : undefined" role="tabpanel" :aria-labelledby="'tab-' + id">
+            <a class="q-window" :href="shot" target="_blank" rel="noopener" :aria-label="'Enlarge the ' + name + ' screenshot'">
+              <img :src="shot" :alt="name + '. ' + description" width="1536" height="960" loading="lazy" decoding="async">
+            </a>
+            <p class="q-note q-note-b"><strong>{{ name }}</strong>{{ description }}</p>
           </div>
 
           <div id="scene-images" class="q-scene q-scene-images" :class="{ on: current === 'images' }" :inert="current !== 'images' ? '' : undefined" role="tabpanel" aria-labelledby="tab-images">

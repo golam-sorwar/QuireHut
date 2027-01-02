@@ -17,7 +17,10 @@ import { packForm, unpackForm, type Item } from '@/lib/formDraft';
 import { packPicture, unpackPicture } from '@/lib/imageDraft';
 import { useRecovery } from '@/lib/recovery';
 import { settings } from '@/lib/store';
-import { fresh, separate } from '@/lib/studio';
+import { arrange, layers, layout, translate } from '@/lib/imageLayers';
+import { transform, recrop } from '@/lib/imageGeometry';
+import { histogram, suggestion } from '@/lib/imageTone';
+import { fresh, separate, extras, marks, operations } from '@/lib/studio';
 
 const info = { format: 'jpeg', alpha: false, width: 900, height: 600, pageSizes: [[900, 600]] } as unknown as ImageInfo;
 const picture = (handle: string) =>
@@ -64,6 +67,15 @@ it('brings every edit of a picture back, with new names for the pictures laid ov
   expect(kept.data).not.toContain('.png');
   const again = [picture('new-wall'), picture('new-mark')];
   const back = unpackPicture(kept.data, again, info)!;
+  expect(unpackPicture(kept.data, again, info, 'project')).toEqual(back);
+  expect(unpackPicture(kept.data, [...again, picture('extra')], info, 'project')).toBeNull();
+  const raw = JSON.parse(kept.data);
+  raw.logo.file = 0;
+  expect(unpackPicture(JSON.stringify(raw), again, info, 'project')).toBeNull();
+  for (const patch of [{ hide: undefined }, { adjust: null }]) {
+    expect(unpackPicture(JSON.stringify({ ...JSON.parse(kept.data), ...patch }), again, info, 'project')).toBeNull();
+  }
+  expect(unpackPicture('{}', [], info, 'project')).toBeNull();
   expect(back).toEqual({ ...s, cutout: { ...s.cutout, picture: again[0] }, logo: { ...s.logo, file: again[1] } });
   // A setting that did not exist yet starts as it always does.
   const { policy: _, ...older } = JSON.parse(kept.data);
@@ -199,4 +211,110 @@ it('does not offer recovered work again that was closed before it was kept', asy
   await vi.advanceTimersByTimeAsync(500);
   late.w.unmount();
   expect(bridge.calls.map((c) => c[0])).toEqual(['keepWork']);
+});
+
+it('recovers placed pictures in draw order with independent visibility, locks and the same covers', () => {
+  const s = fresh('png', true);
+  s.logo = { file: picture('logo'), x: 0.5, y: 0.25, width: 0.2, opacity: 0.8, angle: 0, tile: false };
+  s.pictures.push({ ...s.logo, file: picture('front') });
+  s.cutout = { ...separate(), fill: 'picture', picture: picture('back') };
+  s.labels.push({ text: 'Date', x: 0.5, y: 0.25, size: 0.09, opacity: 1, angle: 0, colour: '#ffffff', bold: false, tile: false });
+  s.hide.areas.push(place);
+  arrange(s, layers(s)[2], -1);
+  s.labels[0]!.layer!.locked = true;
+  s.logo.layer!.hidden = true;
+  const kept = packPicture(s)!;
+  const recovered = unpackPicture(kept.data, kept.extras.map(picture), info)!;
+  expect(recovered).toEqual(s);
+  expect(extras(recovered).map((f) => f.handle)).toEqual(['back', 'logo', 'front']);
+  expect(marks(recovered).map((o) => o.op)).toEqual(['picture-overlay', 'text-overlay', 'picture-overlay', 'obscure']);
+  expect(marks(recovered)[2]).toMatchObject({ op: 'picture-overlay', input: 3 });
+  expect(JSON.stringify(operations(recovered))).not.toContain('layer');
+  const corrupt = JSON.parse(kept.data);
+  corrupt.labels[0].layer.id = corrupt.logo.layer.id;
+  expect(unpackPicture(JSON.stringify(corrupt), kept.extras.map(picture), info)).toBeNull();
+});
+it('maps crops and hidden pixels in distinct coordinate systems and refuses partial covers', () => {
+  const s = fresh('png', true);
+  s.crop = { x: 20, y: 10, w: 400, h: 200 };
+  s.hide.areas.push(place);
+  s.labels.push({ text: 'A', x: 0.5, y: 0.25, size: 0.1, opacity: 1, angle: 0, colour: '#ffffff', bold: false, tile: false });
+  s.shapes.push({
+    kind: 'line',
+    points: [
+      { x: 0, y: 0.5 },
+      { x: 1, y: 0.75 },
+    ],
+    width: 0.01,
+    opacity: 1,
+    colour: '#ffffff',
+    fill: null,
+  });
+  const original = JSON.stringify(s);
+  expect(transform(s, 900, 600, 'right')).toBe(true);
+  expect(s.crop).toEqual({ x: 390, y: 20, w: 200, h: 400 });
+  expect(s.hide.areas).toEqual([{ x: 160, y: 10, w: 20, h: 100 }]);
+  expect(s.shapes[0]!.points).toEqual([
+    { x: 0.5, y: 0 },
+    { x: 0.25, y: 1 },
+  ]);
+  expect(s.labels[0]).toMatchObject({ x: 0.75, y: 0.5, angle: 90, size: 0.05 });
+  expect(transform(s, 900, 600, 'left')).toBe(true);
+  expect(JSON.stringify(s)).toBe(original);
+  for (const flip of ['h', 'v'] as const) {
+    expect(transform(s, 900, 600, flip)).toBe(true);
+    expect(transform(s, 900, 600, 'right')).toBe(true);
+    expect(s.turn).toBe(270);
+    expect(transform(s, 900, 600, 'left')).toBe(true);
+    expect(transform(s, 900, 600, flip)).toBe(true);
+    expect(JSON.stringify(s)).toBe(original);
+  }
+  expect(recrop(s, 900, 600, { x: 40, y: 20, w: 300, h: 150 })).toBe(false);
+  expect(JSON.stringify(s)).toBe(original);
+  expect(recrop(s, 900, 600, null)).toBe(true);
+  expect(s.hide.areas).toEqual([{ x: 30, y: 30, w: 100, h: 20 }]);
+});
+it('ignores transparent padding in auto enhance and can dial back to the original exposure', () => {
+  const bins = histogram(new Uint8ClampedArray([255, 255, 255, 0, 34, 34, 34, 255]));
+  expect(bins[8]).toBe(1);
+  expect(bins[63]).toBe(0);
+  const suggest = suggestion(bins, fresh('png', true).adjust)!;
+  expect(suggest(100).exposure).toBeGreaterThan(suggest(50).exposure);
+  expect(suggest(0)).toEqual({ exposure: 0, contrast: 0, vibrance: 0 });
+  expect(suggestion(histogram(new Uint8Array(4)), fresh('png', true).adjust)).toBeNull();
+});
+
+it('keeps normalized group spacing, respects locks, and upgrades earlier layer records', () => {
+  const s = fresh('png', true);
+  s.labels = [0.1, 0.2, 0.9].map((x, i) => ({
+    x,
+    y: 0.1 + i * 0.1,
+    angle: 0,
+    opacity: 1,
+    colour: '#ffffff',
+    bold: false,
+    tile: false,
+    text: String(i),
+    size: 0.1,
+  }));
+  const rows = layers(s);
+  expect(layout(s, rows, 'space-x')).toBe(true);
+  expect(s.labels.map((l) => l.x)).toEqual([0.1, 0.5, 0.9]);
+  expect(layout(s, rows, 'align-y')).toBe(true);
+  for (const l of s.labels) expect(l.y).toBeCloseTo(0.2);
+  expect(layout(s, rows, 'group')).toBe(true);
+  expect(translate(rows, s.labels[0]!, 0.5, 0)).toBe(true);
+  expect(s.labels[2]!.x).toBe(1);
+  expect(s.labels[0]!.x).toBeCloseTo(0.2);
+  s.labels[1]!.layer!.locked = true;
+  expect(translate(rows, s.labels[0]!, 0, 0.2)).toBe(false);
+  const kept = packPicture(s)!;
+  expect(unpackPicture(kept.data, [], info)).toEqual(s);
+  const old = JSON.parse(kept.data);
+  for (const l of old.labels) delete l.layer.group;
+  expect(unpackPicture(JSON.stringify(old), [], info)!.labels.map((l) => l.layer?.group)).toEqual([0, 0, 0]);
+  old.labels[0].layer.group = -1;
+  expect(unpackPicture(JSON.stringify(old), [], info)).toBeNull();
+  expect(layout(s, [rows[0]!], 'ungroup')).toBe(true);
+  expect(s.labels.every((l) => l.layer?.group === 0)).toBe(true);
 });

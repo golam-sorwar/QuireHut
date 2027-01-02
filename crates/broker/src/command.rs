@@ -634,6 +634,16 @@ pub enum Command {
         settings: Box<Settings>,
         review: Option<crate::PlaceReview>,
     },
+    SaveStudio {
+        studio: String,
+        source: JobInput,
+        extras: Vec<String>,
+        data: String,
+    },
+    LoadStudio {
+        studio: String,
+        source: JobInput,
+    },
     Recipes,
     SaveRecipe {
         name: String,

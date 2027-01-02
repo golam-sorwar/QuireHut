@@ -1690,17 +1690,21 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await limit.fill('200');
     await limit.press('Enter');
     await lossless.click();
+    assert.equal(await limit.inputValue(), '200', 'lossless mode keeps the requested size limit');
     await tab('Resize');
     await page.getByRole('button', { name: /^Save \d+ × \d+ for later$/ }).click();
     await page.getByLabel('Name for this size').fill('Shop picture');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const keep = page.getByRole('button', { name: 'Save', exact: true });
+    assert.equal(await keep.isDisabled(), true, 'a saved size cannot silently drop a conflicting byte limit');
+    await view().getByRole('button', { name: 'Remove limit', exact: true }).click();
+    await keep.click();
     await page
       .getByRole('button', { name: /Shop picture/ })
       .first()
       .waitFor();
     await tab('Export');
     await lossless.click();
-    assert.equal(await limit.inputValue(), '');
+    assert.equal(await limit.inputValue(), '', 'the limit was explicitly removed');
     await tab('Resize');
     await view()
       .getByRole('button', { name: /^Shop picture/ })
@@ -5771,6 +5775,23 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await tool('Convert and extract audio');
     await choose(file('song.wav'));
     await view().getByRole('combobox', { name: 'Save as' }).selectOption('aiff');
+    const project = file('recording.qhstudio');
+    const projectAction = async (label) => {
+      await press('Project');
+      await answer(project);
+      const dialog = page.getByRole('dialog', { name: 'Project', exact: true });
+      await dialog.getByRole('button', { name: label }).click();
+      await dialog.waitFor({ state: 'hidden' });
+    };
+    await projectAction('Save project');
+    const manifest = JSON.parse(readFileSync(project, 'utf8'));
+    assert.equal(manifest.version, 1);
+    assert.equal(manifest.studio, 'audio');
+    assert.equal(JSON.stringify(manifest).includes('song.wav'), false);
+    const format = view().getByRole('combobox', { name: 'Save as' });
+    await format.selectOption('flac');
+    await projectAction('Open project');
+    assert.equal(await format.inputValue(), 'aiff');
     await shot('clips-audio');
     await press('Process audio');
     assert.equal(kinds(await saveAs('song.aiff'), 'audio')[0].codec_name, 'pcm_s16be');

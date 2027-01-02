@@ -124,6 +124,8 @@ interface Results {
   forgetUnsaved: null;
   keepReview: boolean;
   keepWork: WorkKept;
+  saveStudio: boolean;
+  loadStudio: [string, string[]] | null;
   edit: Session;
   undo: Session;
   redo: Session;
@@ -430,6 +432,8 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
   careVolumeUse: null,
   careFileUse: null,
   pickSave: null,
+  saveStudio: false,
+  loadStudio: null,
   pickTransfer: null,
 };
 let choosing = false;

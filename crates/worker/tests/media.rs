@@ -573,6 +573,45 @@ fn different_clips_become_one_film() {
 }
 
 #[test]
+fn sound_levels_and_silences_follow_the_source_after_a_cut() {
+    let Some(b) = bench() else { return };
+    let source = b.make("steady.wav", "-f | lavfi | -i | sine=440:r=48000:d=3");
+    let made = b.one(
+        &[&source],
+        "flac",
+        json!({"start":0.25, "cuts":[[0.5, 1.0]], "silences":[[1.1, 1.25],[1.0, 1.15]], "gainDb":6.0}),
+    );
+    let v = samples(&made.file);
+    assert_eq!(v.len(), 108000);
+    let peak = |v: &[i16]| v.iter().map(|x| x.unsigned_abs()).max().unwrap();
+    assert!(peak(&v[..12000]) > 8000);
+    assert_eq!(peak(&v[12000..24000]), 0);
+    assert!(peak(&v[24000..24050]) > 8000);
+    let sample = Input {
+        path: made.file.clone(),
+        ..Default::default()
+    };
+    let levels = look::answer(&sample, &MediaAsk::Levels).unwrap();
+    let bars = levels["blocks"].as_array().unwrap();
+    assert_eq!(bars.len(), 45);
+    assert_eq!(bars[6], 0.);
+    assert!(bars[10].as_f64().unwrap() > 0.24);
+    let limited = b.one(&[&source], "flac", json!({"gainDb":24, "limitPeaks":true}));
+    assert!((30000..=31200).contains(&peak(&samples(&limited.file))));
+    for bad in [
+        json!({"gainDb":25}),
+        json!({"noiseReduction":98}),
+        json!({"silences":[[1, 0]]}),
+        json!({"limitPeaks":true,"preset":"original"}),
+    ] {
+        assert!(matches!(
+            b.go(&[&source], "flac", bad),
+            Err(FfError::InvalidRequest { .. })
+        ));
+    }
+}
+
+#[test]
 fn loudness_reaches_its_aim() {
     let Some(b) = bench() else { return };
     // Quiet at first and louder later, so one look at the beginning would be wrong.

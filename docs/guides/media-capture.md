@@ -24,12 +24,40 @@ Take screenshots or guided scrolling captures, record walkthrough videos, trim u
 | Screen recording + microphone | Supported | Supported (grant Screen & Microphone in **System Settings → Privacy & Security**) | Requires **GStreamer “bad” and “libav”** plug-ins + screen sharing; run **Repair video or audio** before editing |
 | Record computer sound / region only | Offered in Windows builds *(untested on real Windows hardware)* | **Not available** | **Not available** |
 
+## Video Studio {#video-studio}
+
+<AvailabilityNotice min="1.10.0" />
+
+Choose **Video Studio** on Home and add a clip. Zoom in on the timeline and move the playhead to the first cut. Mark the start and end, or type the times for a precise trim. Use split points to select a section. You can undo an edit without opening the file again.
+
+![Video Studio showing the preview, filmstrip and framing controls](../screenshots/video-studio.webp)
+
+Use **Framing** to choose 16:9, 9:16 or 1:1. When cropping, adjust the horizontal and vertical position to keep the subject in view. **Original** copies the streams. If it would leave out a change, pick an encoding quality to keep the edit. Try a short sample and review what will happen to each track before processing.
+
+## Audio Studio {#audio-studio}
+
+<AvailabilityNotice min="1.10.0" />
+
+Choose **Audio Studio** on Home and open a recording or a video with sound. Zoom into the waveform, mark a range and listen on repeat. Silencing a range preserves its length. Removing it brings everything that follows forward.
+
+![Audio Studio showing a recording, its waveform and sound controls](../screenshots/audio-studio.webp)
+
+Try **Speech** for a voice recording. Reduce steady background noise gently and listen for changes to the voice. The loudness target applies to the whole result. To adjust the gain yourself, turn off loudness adjustment first. Open **Review quiet parts** to choose how much space to leave around words. Check quiet speech before removing a pause.
+
+Choose **Try 5 seconds** and compare the processed sample with the original at a similar listening level. The sample meter shows peaks in this excerpt. A quiet sample cannot rule out clipping elsewhere in a recording.
+
+If you started in **Video Studio** with one sound track, choose **Edit in Audio Studio**. Make your sound changes there and choose **Apply sound to video**. Leave the trim and playback speed unchanged so the sound stays in time. If you changed the video in the meantime, start the sound edit again.
+
+### Keep a project
+
+With one saved source open, choose **Project → Save project**. Give the file a new name ending in `.qhstudio`. To continue, open the unchanged source and choose **Project → Open project**. The project keeps settings and marks. It does not contain the recording or separate album art. Export a copy for playback or sharing.
+
 ## Convert, cut and join video or extract audio {#convert-video-or-extract-audio}
 
-- **Tool:** **All tools → Video Tools → Convert and compress video** or **Audio Tools → Convert and extract audio**
+- **Tool:** **Video Studio** or **Audio Studio** on Home
 - **Supported formats:** MP4, MOV, MKV, WebM, AVI, M4V, MPEG, TS, FLV, GIF, MP3, WAV, FLAC, AIFF, AAC, M4A, OGG and Opus
 
-1. Open **Convert and compress video** (or **Convert and extract audio** to pull the soundtrack from a video) and add your file.
+1. Open **Video Studio** (or **Audio Studio** to pull the soundtrack from a video) and add your file.
 2. Mark any unwanted ranges to remove on the timeline, then pick your output format or quality preset under **Save as**.
 3. Review the track summary (copied vs converted) and use **Try 5 seconds** to preview quality and estimated size.
 4. Choose **Process video** or **Process audio**, save a copy and play it back to confirm audio sync.

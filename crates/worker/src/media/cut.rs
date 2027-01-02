@@ -26,6 +26,9 @@ impl Kept {
             Some(d) => s.start + d,
             None => duration,
         };
+        if !s.silences.is_empty() && (!duration.is_finite() || duration <= 0.) {
+            return Err(FfError::invalid("parts can only be silenced when the length is known"));
+        }
         if s.cuts.is_empty() {
             return Ok(Self(vec![(s.start, end)]));
         }
@@ -114,21 +117,53 @@ impl Kept {
         ]
     }
     /// The same for sound, exact to the sample. `n` keeps the names of several tracks apart.
-    pub fn audio(&self, n: usize) -> Option<String> {
-        if self.0.len() < 2 {
+    pub fn audio(&self, n: usize, silences: &[[f64; 2]]) -> Option<String> {
+        if self.0.len() < 2 && silences.is_empty() {
             return None;
         }
-        let (base, count) = (self.start(), self.0.len());
+        // Split at both edges in the same graph as the cuts. A time expression
+        // on volume alone would silence whole decoding blocks at each edge.
+        let mut quiet = silences.to_vec();
+        quiet.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut parts = Vec::new();
+        for &(start, end) in &self.0 {
+            let mut at = start;
+            for &[a, b] in &quiet {
+                if a >= end {
+                    break;
+                }
+                if b <= at {
+                    continue;
+                }
+                if a > at {
+                    parts.push((at, a, false));
+                    at = a;
+                }
+                let to = b.min(end);
+                if to > at {
+                    parts.push((at, to, true));
+                    at = to;
+                }
+            }
+            if at < end {
+                parts.push((at, end, false));
+            }
+        }
+        if parts.len() < 2 {
+            return parts.first().and_then(|p| p.2.then(|| "volume=0".into()));
+        }
+        let (base, count) = (self.start(), parts.len());
         let whole = self.end() - base;
         // Sound that starts late or has holes is filled first, so that every part lasts as long as its pictures.
         let mut g = format!("aresample=async=1:first_pts=0,apad=whole_dur={whole:.6},asplit={count}");
         for i in 0..count {
             let _ = write!(g, "[s{n}_{i}]");
         }
-        for (i, (a, b)) in self.0.iter().enumerate() {
+        for (i, (a, b, mute)) in parts.iter().enumerate() {
+            let volume = if *mute { ",volume=0" } else { "" };
             let _ = write!(
                 g,
-                ";[s{n}_{i}]atrim=start={:.6}:end={:.6},asetpts=PTS-STARTPTS[t{n}_{i}]",
+                ";[s{n}_{i}]atrim=start={:.6}:end={:.6},asetpts=PTS-STARTPTS{volume}[t{n}_{i}]",
                 a - base,
                 b - base
             );
@@ -500,6 +535,15 @@ mod tests {
     fn a_file_name_cannot_add_lines_to_the_list() {
         assert_eq!(listed(Path::new("/a/it's.mp4")).unwrap(), r"'/a/it'\''s.mp4'");
         assert!(listed(Path::new("/a/x\nfile /b/other.mp4")).is_err());
+    }
+
+    #[test]
+    fn unknown_length_cannot_silently_discard_muted_regions() {
+        let s = parse(&json!({"silences":[[1,2]]})).unwrap();
+        for duration in [0., f64::NAN, f64::INFINITY] {
+            assert!(Kept::new(&s, duration).is_err());
+        }
+        assert!(Kept::new(&s, 3.).is_ok());
     }
 
     #[test]

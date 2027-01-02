@@ -6,6 +6,23 @@ Make scanned PDFs searchable in 60 bundled languages, straighten phone photos of
 
 ![Four corner handles around a photographed page before straightening](../screenshots/scan.webp)
 
+## Image Studio {#image-studio}
+
+<AvailabilityNotice min="1.10.0" />
+
+Choose **Image Studio** on Home and open a picture. To finish a quick job, search for **Crop image** or **Resize image** to go straight to that control.
+
+![Image Studio with a picture on the canvas and its adjustment controls](../screenshots/image-studio.webp)
+
+1. Choose **Adjust**. Try **Auto enhance** and change the strength while you look at the picture. The graph shows how much of the preview is dark or bright.
+2. Choose **Annotate** to add text, pictures or shapes. Use **Layers** to pick an item, change its order, hide it or lock it in place. Select several to align or move them together.
+3. For private information, use an opaque cover. Check every cover again after turning or cropping the picture. If a change would lose a cover, the editor stops. Keep marked pictures out of Batch.
+4. Choose **Compress & export** to set the format and size limit. If a format cannot keep the limit, choose a compatible format or remove the limit yourself. Choose **Compare** and inspect the finished copy before saving.
+
+### Continue editing later
+
+On a saved picture, choose **Project → Save project** and give the file a new name ending in `.qhstudio`. Keep the original and placed pictures unchanged. Open the same original, choose **Project → Open project**, then select all the placed pictures together if asked. A project keeps the text and settings, including hidden items. Send the exported copy to others.
+
 ## Make a scan searchable (OCR) {#make-a-scan-searchable}
 
 Add an invisible text layer to scanned letters, receipts or handouts so you can search and copy names and numbers.

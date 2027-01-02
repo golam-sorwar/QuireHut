@@ -26,6 +26,7 @@ pub fn answer(input: &Input, ask: &MediaAsk) -> Result<Value> {
             let start = if start.is_finite() { start.clamp(0., end) } else { 0. };
             Ok(json!(mend::film(&source, *count, start, end)?))
         }
+        MediaAsk::Levels => levels(&source),
         MediaAsk::Wave { points } => Ok(json!(wave(&source, (*points).clamp(16, 4000) as usize)?)),
     }
 }
@@ -86,6 +87,69 @@ fn plan(source: &Source, format: &str, settings: &Value) -> Result<Value> {
     }))
 }
 
+/// Sample peaks in 50 ms blocks, and RMS across all channels of the first
+/// track. Unlike the overview, this preserves opposing stereo peaks. Only
+/// short listening samples need these measurements, never the full source.
+fn levels(source: &Source) -> Result<Value> {
+    let bad = || FfError::damaged("the sample levels could not be measured");
+    let track = source.tracks.iter().find(|t| t.kind == Kind::Audio).ok_or_else(bad)?;
+    if !(1..=8).contains(&track.channels) || !(1..=192000).contains(&track.rate) {
+        return Err(FfError::unsupported(
+            "the sample rate or channel count cannot be metered",
+        ));
+    }
+    let per_second = (track.rate * track.channels) as usize;
+    let mut cmd = engine("ffmpeg")?;
+    cmd.args(["-nostdin", "-xerror"]);
+    local_input(&mut cmd, &source.path)?;
+    cmd.args(["-map", "0:a:0", "-t", "5", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"]);
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let result = measure(child.stdout.take().ok_or(FfError::WorkerCrashed)?, per_second);
+    // Drop the pipe before waiting, including on malformed or oversized output.
+    if !child.wait()?.success() {
+        return Err(bad());
+    }
+    result
+}
+
+fn measure(mut from: impl Read, per_second: usize) -> Result<Value> {
+    let bad = || FfError::damaged("the sample levels could not be measured");
+    let mut blocks = [0u16; 100];
+    let mut energy = 0u64;
+    let mut count = 0usize;
+    let (mut buffer, mut odd) = (vec![0u8; 64 << 10], 0);
+    loop {
+        let n = from.read(&mut buffer[odd..])?;
+        if n == 0 {
+            break;
+        }
+        let full = odd + n;
+        for pair in buffer[..full].as_chunks::<2>().0 {
+            if count >= per_second * 5 {
+                return Err(bad());
+            }
+            let v = i16::from_le_bytes(*pair).unsigned_abs();
+            let block = &mut blocks[count * 20 / per_second];
+            *block = (*block).max(v);
+            energy += u64::from(v).pow(2);
+            count += 1;
+        }
+        odd = full % 2;
+        buffer[0] = buffer[full - 1];
+    }
+    if count == 0 || odd != 0 {
+        return Err(bad());
+    }
+    let peaks: Vec<f64> = blocks[..(count * 20).div_ceil(per_second)]
+        .iter()
+        .map(|&v| f64::from(v) / 32768.)
+        .collect();
+    Ok(json!({
+        "blocks": peaks,
+        "rms": (energy as f64 / count as f64).sqrt() / 32768.,
+    }))
+}
+
 /// The loudest moment in each of `points` equal stretches, from 0 to 100.
 fn wave(source: &Source, points: usize) -> Result<Vec<u8>> {
     const RATE: f64 = 8000.;
@@ -117,11 +181,9 @@ fn wave(source: &Source, points: usize) -> Result<Vec<u8>> {
             break;
         }
         let full = odd + n;
-        for pair in buffer[..full].as_chunks::<2>().0 {
-            let i = ((at as f64 / each) as usize).min(points - 1);
-            peaks[i] = peaks[i].max(i16::from_le_bytes(*pair).unsigned_abs());
-            at += 1;
-        }
+        let samples = buffer[..full].as_chunks::<2>().0;
+        add_peaks(&mut peaks, each, at, samples);
+        at += samples.len() as u64;
         odd = full % 2;
         buffer[0] = buffer[full - 1];
     }
@@ -134,9 +196,71 @@ fn wave(source: &Source, points: usize) -> Result<Vec<u8>> {
         .collect())
 }
 
+/// Reduce whole stretches at a time so long recordings need just a few divisions per
+/// column. Use the same division at the edges as for individual samples: rounding
+/// a fractional bucket width can otherwise move a transient into the next column.
+fn add_peaks(peaks: &mut [u16], each: f64, mut at: u64, mut samples: &[[u8; 2]]) {
+    let last = peaks.len() - 1;
+    let index = |n: u64| ((n as f64 / each) as usize).min(last);
+    while !samples.is_empty() {
+        let column = index(at);
+        let mut count = samples.len();
+        if index(at + count as u64 - 1) != column {
+            let end = ((column + 1) as f64 * each).ceil() as u64;
+            count = end.saturating_sub(at).clamp(1, count as u64) as usize;
+            while count > 1 && index(at + count as u64 - 1) != column {
+                count -= 1;
+            }
+            while count < samples.len() && index(at + count as u64) == column {
+                count += 1;
+            }
+        }
+        let (block, rest) = samples.split_at(count);
+        peaks[column] = block
+            .iter()
+            .fold(peaks[column], |peak, &v| peak.max(i16::from_le_bytes(v).unsigned_abs()));
+        at += count as u64;
+        samples = rest;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_columns_match_per_sample_peaks_across_reads() {
+        let mut samples: Vec<_> = (0..40027_u32)
+            .map(|i| (i.wrapping_mul(7919) as i16).to_le_bytes())
+            .collect();
+        samples[32767] = i16::MIN.to_le_bytes();
+        for each in [1., 1.01, 10.001, 15.4, 8007. / 13., 32768., 1e9] {
+            let mut reference = vec![0; 4000];
+            let mut peaks = vec![0; 4000];
+            for (i, &v) in samples.iter().enumerate() {
+                let col = ((i as f64 / each) as usize).min(3999);
+                reference[col] = reference[col].max(i16::from_le_bytes(v).unsigned_abs());
+            }
+            for (i, chunk) in samples.chunks(109).enumerate() {
+                add_peaks(&mut peaks, each, (i * 109) as u64, chunk);
+            }
+            assert_eq!(peaks, reference);
+        }
+    }
+
+    #[test]
+    fn sample_levels_preserve_stereo_peaks_and_reject_truncated_or_oversized_audio() {
+        let pcm: Vec<u8> = [i16::MIN, i16::MAX, 0, 0]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let levels = measure(pcm.as_slice(), 40).unwrap();
+        assert_eq!(levels["blocks"], json!([1., 0.]));
+        assert!((levels["rms"].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.0001);
+        assert!(measure(&pcm[..7], 40).is_err());
+        assert!(measure(&pcm[..0], 40).is_err());
+        assert!(measure(&[0u8; 402][..], 40).is_err());
+    }
 
     #[test]
     fn film_strip_clamps_inverted_and_non_finite_ranges() {
