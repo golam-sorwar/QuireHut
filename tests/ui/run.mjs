@@ -35,7 +35,19 @@ async function pdfButton(page, name, key = false) {
   await bar.waitFor();
   const button = bar.getByRole('button', { name: name === 'Pages' ? 'Organise pages' : name, exact: true });
   const more = bar.getByRole('button', { name: 'Show all tools' });
-  if (!(await button.isVisible()) && await more.isVisible()) await more.press('Enter');
+  // The row measures on the next frame and can drop its overflow button as the window resizes.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await until(async () => {
+    if (await button.isVisible()) return true;
+    if (await more.isVisible()) {
+      try {
+        await more.press('Enter', { timeout: 500 });
+      } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+      }
+    }
+    return button.isVisible();
+  }, `PDF tool "${name}" is visible`);
   if (key) await button.press('Enter');
   else await button.click();
   const less = bar.getByRole('button', { name: 'Show fewer tools' });
